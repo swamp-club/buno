@@ -361,6 +361,16 @@ const WINDOWS_ERRORS: Readonly<Record<string, readonly [number, string]>> = {
   ECONNREFUSED: [10061, "No connection could be made because the target machine actively refused it."],
 };
 
+/**
+ * Windows: the `code` Deno reports differs from libuv's for some Win32
+ * errors. Measured on Deno 2.9.8 (windows-latest CI): `readDir` on a file
+ * fails with Win32 error 267 and class `NotADirectory`, but `code: "ENOENT"`,
+ * where Bun reports `ENOTDIR`.
+ */
+const WINDOWS_DENO_CODE: Readonly<Record<string, string>> = {
+  ENOTDIR: "ENOENT",
+};
+
 const platform = process.platform;
 
 /** Platform errno number for a code (`os error <n>` in Deno messages). */
@@ -456,7 +466,7 @@ export function mapError(
   const message = formatOsErrorMessage(code, op, path, dest, err.errno);
   const Ctor = errorClassForCode(code);
   const mapped = new Ctor(message) as Error & { code?: string };
-  mapped.code = code;
+  mapped.code = platform === "win32" ? (WINDOWS_DENO_CODE[code] ?? code) : code;
   return mapped;
 }
 

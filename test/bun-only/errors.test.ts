@@ -56,7 +56,9 @@ describe("mapError", () => {
     for (const [code, cls] of Object.entries(table)) {
       const e = mapError({ code, errno: -1 }, "op", "/p") as Error & { code: string };
       expect(e.constructor.name).toBe(cls);
-      expect(e.code).toBe(code);
+      // Deno on Windows reports Win32 error 267 (ENOTDIR) with code ENOENT.
+      const expectedCode = process.platform === "win32" && code === "ENOTDIR" ? "ENOENT" : code;
+      expect(e.code).toBe(expectedCode);
       expect(errorClassForCode(code).name).toBe(cls);
     }
   });
