@@ -27,6 +27,25 @@ describe("parseJUnit", () => {
       ["t/b_test.ts", "b", "skipped"],
     ]);
   });
+
+  test("keeps cases after nested describe suites", () => {
+    const xml = `<testsuites><testsuite name="a.test.ts" file="a.test.ts">
+      <testcase name="first" classname="" file="a.test.ts" />
+      <testsuite name="outer" file="a.test.ts" line="3">
+        <testsuite name="inner" file="a.test.ts" line="4">
+          <testcase name="in1" classname="inner &gt; outer" file="a.test.ts" />
+        </testsuite>
+        <testcase name="after-inner" classname="outer"><failure message="boom" /></testcase>
+      </testsuite>
+      <testcase name="last" classname="" file="a.test.ts" />
+    </testsuite></testsuites>`;
+    expect(parseJUnit(xml, "file").map((c) => [c.file, c.name, c.outcome])).toEqual([
+      ["a.test.ts", "first", "passed"],
+      ["a.test.ts", "in1", "passed"],
+      ["a.test.ts", "after-inner", "failed"],
+      ["a.test.ts", "last", "passed"],
+    ]);
+  });
 });
 
 describe("triage", () => {
@@ -53,6 +72,20 @@ describe("triage", () => {
       ["deniesWrite", ["denies write"]],
       ["noneAtAll", ['permissions: "none"']],
       ["mentions", ["mentions NotCapable"]],
+    ]);
+  });
+
+  test("regex literals with quotes or comment markers do not hide later tests", () => {
+    const src = `
+      Deno.test(function a() { assertThrows(() => f(), Error, /can't/); });
+      Deno.test(function b() { Deno.readDirSync('src/*'); const r = /\\/*x/; const n = 4 / 2; });
+      Deno.test({ permissions: { write: false } }, function deniesWrite() {});
+      /** docs */
+      Deno.test({ permissions: { run: false } }, function deniesRun() {});
+    `;
+    expect(triageFile(src).map((h) => [h.name, h.reasons])).toEqual([
+      ["deniesWrite", ["denies write"]],
+      ["deniesRun", ["denies run"]],
     ]);
   });
 });

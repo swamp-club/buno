@@ -3,7 +3,8 @@
  *
  * - All overloads: `(name, fn)`, `(fn)`, `(def)`, `(name, opts, fn)`,
  *   `(opts, fn)`, plus `Deno.test.ignore` / `Deno.test.only`, with Deno
- *   2.9.8's validation messages (cli/js/40_test.js).
+ *   2.9.8's validation messages (cli/js/40_test.js). Names are escaped like
+ *   Deno's, and `only` fails the run after the `only` tests pass.
  * - `bun:test` is loaded lazily on the first call. Outside `bun test`, and
  *   while preloads run, it is unavailable; `Deno.test` is then a silent
  *   no-op, as it is on Deno outside `deno test`.
@@ -222,13 +223,18 @@ interface BunTestFn {
 }
 
 let bunTest: BunTestFn | null | undefined;
+let bunAfterAll: ((fn: () => unknown) => void) | undefined;
 
 function loadBunTest(): BunTestFn | null {
   if (bunTest !== undefined) return bunTest;
   try {
     const require = createRequire(import.meta.url);
-    const mod = require("bun:test") as { test: BunTestFn };
+    const mod = require("bun:test") as {
+      test: BunTestFn;
+      afterAll: (fn: () => unknown) => void;
+    };
     bunTest = mod.test;
+    bunAfterAll = mod.afterAll;
   } catch {
     // Not running under `bun test`, or still inside a preload. Do not cache
     // the failure: a preload that calls Deno.test early must not disable the
@@ -240,8 +246,17 @@ function loadBunTest(): BunTestFn | null {
 
 const thisFile = import.meta.path;
 
-/** File URL of the first stack frame outside this module (the test file). */
+/**
+ * File URL of the test module. Deno reports the module being tested, not the
+ * module that called `Deno.test` (a shared helper, `@std/testing/bdd`), and
+ * `@std/testing/snapshot` locates `__snapshots__/` from it. Under `bun test`,
+ * `Bun.main` is the test file being loaded; the first stack frame outside
+ * this module is the fallback.
+ */
 function callerOrigin(): string {
+  if (typeof Bun !== "undefined" && /^(?:\/|[A-Za-z]:[\\/])/.test(Bun.main ?? "")) {
+    return pathToFileURL(Bun.main).href;
+  }
   const stack = new Error().stack ?? "";
   for (const line of stack.split("\n").slice(1)) {
     const m = /\(?((?:file:\/\/)?(?:[A-Za-z]:)?[^():]+):\d+:\d+\)?\s*$/.exec(line);
@@ -310,7 +325,7 @@ function createContext(
         child.completed = true;
         return false;
       }
-      const childCtx = createContext(def.name, origin, ctx, child);
+      const childCtx = createContext(escapeName(def.name), origin, ctx, child);
       try {
         await def.fn(childCtx);
         assertStepsSettled(child);
@@ -324,6 +339,39 @@ function createContext(
     },
   };
   return ctx as TestContext;
+}
+
+/** Deno's `escapeName` (cli/js/40_test_common.js): control characters in test and step names are escaped. */
+function escapeName(name: string): string {
+  if (typeof name !== "string") return name;
+  let escaped = "";
+  let last = 0;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      escaped += name.slice(last, i) + escapeControlChar(code);
+      last = i + 1;
+    }
+  }
+  return last === 0 ? name : escaped + name.slice(last);
+}
+
+function escapeControlChar(code: number): string {
+  switch (code) {
+    case 0x08:
+      return "\\b";
+    case 0x09:
+      return "\\t";
+    case 0x0a:
+      return "\\n";
+    case 0x0b:
+      return "\\v";
+    case 0x0c:
+      return "\\f";
+    case 0x0d:
+      return "\\r";
+  }
+  return `\\x${code.toString(16).padStart(2, "0")}`;
 }
 
 function fullName(ctx: TestContext): string {
@@ -359,7 +407,7 @@ function register(
 
   const { name, fn, opts } = normalize(...args);
   const normalized: NormalizedTest = {
-    name,
+    name: escapeName(name),
     fn,
     ignore: !!(overrides.ignore ?? opts.ignore),
     only: !!(overrides.only ?? opts.only),
@@ -404,6 +452,23 @@ function register(
     if (isOutsideRunnerError(err)) return;
     throw err;
   }
+  if (normalized.only) failRunForOnly(normalized.origin);
+}
+
+const onlyReported = new Set<string>();
+
+/**
+ * Deno runs only the `only` tests and then fails the run with
+ * `Test failed because the "only" option was used`, so a stray `.only`
+ * cannot leave CI green. `bun:test` filters the same way but passes; a
+ * file-level `afterAll` that throws restores the failure.
+ */
+function failRunForOnly(origin: string): void {
+  if (!bunAfterAll || onlyReported.has(origin)) return;
+  onlyReported.add(origin);
+  bunAfterAll(() => {
+    throw new Error('Test failed because the "only" option was used');
+  });
 }
 
 function isOutsideRunnerError(err: unknown): boolean {

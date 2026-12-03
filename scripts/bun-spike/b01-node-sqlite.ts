@@ -190,15 +190,28 @@ check("error shape (errcode, code, message)", () => {
     // macOS CI: Bun links the system SQLite there, and a readOnly connection to a WAL database
     // with no other connection open fails on its first read. Probe the query_only workaround.
     ro.close();
-    const rw = new DatabaseSync(dbPath);
-    rw.exec("PRAGMA query_only = ON");
-    const queryOnlyWrite = sqliteError(() => rw.exec("INSERT INTO kv (k, v) VALUES ('qo', 'x')"));
-    const queryOnlyRead = sqliteError(() => rw.prepare("SELECT count(*) AS n FROM kv").get()) ?? "read ok";
-    rw.close();
+    // Guarded so a failure here is recorded alongside readError instead of replacing it.
+    let workaround: unknown;
+    let rw: DatabaseSync | undefined;
+    try {
+      rw = new DatabaseSync(dbPath);
+      rw.exec("PRAGMA query_only = ON");
+      const queryOnlyWrite = sqliteError(() => rw!.exec("INSERT INTO kv (k, v) VALUES ('qo', 'x')"));
+      const queryOnlyRead = sqliteError(() => rw!.prepare("SELECT count(*) AS n FROM kv").get()) ?? "read ok";
+      workaround = { queryOnlyWrite, queryOnlyRead };
+    } catch (we) {
+      workaround = { error: errMsg(we) };
+    } finally {
+      try {
+        rw?.close();
+      } catch {
+        // already closed
+      }
+    }
     assert(false, "readOnly connection can read a closed WAL database", {
       readError: errMsg(e),
       ...walState,
-      workaround: { queryOnlyWrite, queryOnlyRead },
+      workaround,
     });
   }
   const readOnlyWrite = sqliteError(() => ro.exec("INSERT INTO kv (k, v) VALUES ('ro', 'x')"));

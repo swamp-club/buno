@@ -49,6 +49,15 @@ export interface Manifest {
   files: Record<string, FileEntry>;
 }
 
+/**
+ * The manifest rule for a test name. Own keys only: `tests` is parsed JSON,
+ * so a test named "constructor" or "toString" would otherwise find an
+ * `Object.prototype` member and be treated as a skip entry.
+ */
+export function ruleFor(entry: FileEntry, name: string): TestRule | undefined {
+  return Object.hasOwn(entry.tests, name) ? entry.tests[name] : undefined;
+}
+
 /** Returns a list of schema problems (empty when valid). */
 export function validateManifest(m: Manifest): string[] {
   const problems: string[] = [];

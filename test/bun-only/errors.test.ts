@@ -21,6 +21,10 @@ describe("mapError", () => {
     expect(mapError("str")).toBe("str");
     expect(mapError(null)).toBe(null);
     expect(mapError({ code: "ERR_INVALID_ARG_TYPE" })).toEqual({ code: "ERR_INVALID_ARG_TYPE" });
+    for (const code of ["ENOTDIR", "EINVAL", "EXDEV"]) {
+      const mapped = mapError({ code }, "readdir", "/a");
+      expect(mapError(mapped, "stat", "/b")).toBe(mapped);
+    }
   });
 
   test("maps every documented code to its class", () => {

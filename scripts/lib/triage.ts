@@ -13,7 +13,55 @@ export interface TriageHit {
   reasons: string[];
 }
 
-/** Index just past the closing bracket matching `open` at `start`, skipping strings and comments. */
+const REGEX_KEYWORDS = /^(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/;
+
+/**
+ * True if the `/` at `i` (not `//` or `/*`) starts a regular expression
+ * literal rather than a division, judged from the previous significant
+ * character. Regex literals must be skipped like strings: a quote, `//`, or
+ * `/*` inside one (`/can't/`, `/\/*\/`) would otherwise desynchronize the
+ * scan and hide later tests' `permissions:` options.
+ */
+function isRegexStart(src: string, i: number): boolean {
+  let j = i - 1;
+  while (j >= 0 && /\s/.test(src[j]!)) j--;
+  if (j < 0) return true;
+  const prev = src[j]!;
+  if (/[(,=:[!&|?{};+\-*%<>~^]/.test(prev)) return true;
+  if (/[\w$]/.test(prev)) {
+    let k = j;
+    while (k >= 0 && /[\w$]/.test(src[k]!)) k--;
+    return REGEX_KEYWORDS.test(src.slice(k + 1, j + 1));
+  }
+  return false;
+}
+
+/** Index just past the regular expression literal starting at `i` (stops at a line end). */
+function skipRegex(src: string, i: number): number {
+  let j = i + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const c = src[j]!;
+    if (c === "\\") {
+      j += 2;
+      continue;
+    }
+    if (c === "\n") return j;
+    if (inClass) {
+      if (c === "]") inClass = false;
+    } else if (c === "[") {
+      inClass = true;
+    } else if (c === "/") {
+      j++;
+      while (j < src.length && /[A-Za-z]/.test(src[j]!)) j++;
+      return j;
+    }
+    j++;
+  }
+  return j;
+}
+
+/** Index just past the closing bracket matching `open` at `start`, skipping strings, regexes, and comments. */
 function matchBracket(src: string, start: number): number {
   const pairs: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
   const stack: string[] = [];
@@ -30,6 +78,10 @@ function matchBracket(src: string, start: number): number {
       i = src.indexOf("*/", i + 2);
       if (i < 0) return src.length;
       i += 2;
+      continue;
+    }
+    if (ch === "/" && isRegexStart(src, i)) {
+      i = skipRegex(src, i);
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -112,6 +164,11 @@ export function blankComments(src: string): string {
       const end = src.indexOf("*/", i + 2);
       const stop = end < 0 ? src.length : end + 2;
       out += src.slice(i, stop).replace(/[^\n]/g, " ");
+      i = stop;
+    } else if (ch === "/" && isRegexStart(out, i)) {
+      // `out` has the same offsets as `src`, with earlier comments blanked.
+      const stop = skipRegex(src, i);
+      out += src.slice(i, stop);
       i = stop;
     } else if (ch === '"' || ch === "'" || ch === "`") {
       let j = i + 1;

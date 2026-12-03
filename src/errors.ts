@@ -19,7 +19,6 @@
  */
 
 import { constants as osConstants } from "node:os";
-import { fileURLToPath } from "node:url";
 
 export class NotFound extends Error {
   constructor(msg?: string, opts?: ErrorOptions) {
@@ -430,6 +429,15 @@ interface ErrnoLike {
   errno?: number;
 }
 
+/** Errors produced by `mapError`, so a second pass returns them unchanged. */
+const mappedErrors = new WeakSet<object>();
+
+const denoErrorClasses: readonly ErrorCtor[] = Object.values(errorClasses);
+
+function isDenoError(err: object): boolean {
+  return denoErrorClasses.some((C) => err instanceof C);
+}
+
 function isErrnoLike(err: unknown): err is ErrnoLike {
   return (
     typeof err === "object" &&
@@ -461,12 +469,15 @@ export function mapError(
   path?: string | URL,
   dest?: string | URL,
 ): unknown {
-  if (!isErrnoLike(err)) return err;
+  // A mapped error carries an errno `code` too (on Windows ENOTDIR becomes
+  // "ENOENT"); mapping it again would rewrite its message and class.
+  if (!isErrnoLike(err) || mappedErrors.has(err) || isDenoError(err)) return err;
   const { code } = err;
   const message = formatOsErrorMessage(code, op, path, dest, err.errno);
   const Ctor = errorClassForCode(code);
   const mapped = new Ctor(message) as Error & { code?: string };
   mapped.code = platform === "win32" ? (WINDOWS_DENO_CODE[code] ?? code) : code;
+  mappedErrors.add(mapped);
   return mapped;
 }
 
@@ -481,16 +492,35 @@ export function pathFromURL(pathOrUrl: string | URL): string {
     if (pathOrUrl.protocol !== "file:") {
       throw new TypeError("Must be a file URL");
     }
-    if (platform !== "win32" && pathOrUrl.hostname !== "") {
-      throw new TypeError("Host must be empty");
-    }
-    if (platform === "win32") return fileURLToPath(pathOrUrl);
-    // Deno decodes percent-escapes but leaves malformed ones (`%zz`) as-is.
-    return decodeURIComponent(
-      pathOrUrl.pathname.replace(/%(?![0-9A-Fa-f]{2})/g, "%25"),
-    );
+    return platform === "win32" ? pathFromURLWin32(pathOrUrl) : pathFromURLPosix(pathOrUrl);
   }
   return pathOrUrl;
+}
+
+// Deno decodes percent-escapes but leaves malformed ones (`%zz`) as-is.
+const PERCENT_RE = /%(?![0-9A-Fa-f]{2})/g;
+
+function pathFromURLPosix(url: URL): string {
+  if (url.hostname !== "") {
+    throw new TypeError("Host must be empty");
+  }
+  return decodeURIComponent(url.pathname.replace(PERCENT_RE, "%25"));
+}
+
+/**
+ * Deno's `pathFromURLWin32` (runtime/js/06_util.js). Unlike Node's
+ * `fileURLToPath`, it accepts encoded separators (`%2F`) and drive-less
+ * paths (`file:///foo` → `\foo`).
+ */
+function pathFromURLWin32(url: URL): string {
+  let p = url.pathname.replace(/^\/*([A-Za-z]:)(\/|$)/, "$1/");
+  p = p.replace(/\//g, "\\");
+  p = p.replace(PERCENT_RE, "%25");
+  let path = decodeURIComponent(p);
+  if (url.hostname !== "") {
+    path = `\\\\${url.hostname}${path}`;
+  }
+  return path;
 }
 
 /** Alias kept for adapters that read better with a verb. */

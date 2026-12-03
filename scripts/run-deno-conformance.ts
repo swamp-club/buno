@@ -33,7 +33,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { type Manifest, type TestRule, validateManifest } from "../conformance/manifest.ts";
+import { type Manifest, ruleFor, type TestRule, validateManifest } from "../conformance/manifest.ts";
 import { parseJUnit } from "./lib/junit.ts";
 import { triageFile } from "./lib/triage.ts";
 
@@ -115,6 +115,17 @@ interface FileResult {
   seconds: number;
 }
 
+/** Reads a pipe as it arrives, so the text read so far survives an abandoned wait. */
+function collect(stream: ReadableStream<Uint8Array>): { state: { text: string }; done: Promise<void> } {
+  const state = { text: "" };
+  const decoder = new TextDecoder();
+  const done = (async () => {
+    for await (const chunk of stream) state.text += decoder.decode(chunk, { stream: true });
+    state.text += decoder.decode();
+  })().catch(() => {});
+  return { state, done };
+}
+
 /** Step 3–4: run one allowlisted file and judge it against the manifest. */
 async function runFile(file: string, runSkipped: boolean, fileTimeoutS: number, testTimeoutMs: number): Promise<FileResult> {
   const entry = manifest.files[file]!;
@@ -146,12 +157,23 @@ async function runFile(file: string, runSkipped: boolean, fileTimeoutS: number, 
     timedOut = true;
     proc.kill("SIGKILL");
   }, fileTimeoutS * 1000);
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
+  const out = collect(proc.stdout);
+  const err = collect(proc.stderr);
   const code = await proc.exited;
   clearTimeout(timer);
+  // A grandchild (e.g. a `deno` launcher a test spawned with inherited
+  // stderr) can hold the pipes open after bun test exits or is killed, so the
+  // wait for EOF is bounded; whatever was read so far is kept.
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all([out.done, err.done]),
+    new Promise<void>((r) => {
+      graceTimer = setTimeout(r, 5_000);
+    }),
+  ]);
+  clearTimeout(graceTimer);
+  const stdout = out.state.text;
+  const stderr = err.state.text;
   const seconds = (performance.now() - started) / 1000;
 
   const result: FileResult = {
@@ -178,7 +200,7 @@ async function runFile(file: string, runSkipped: boolean, fileTimeoutS: number, 
   const seen = new Set<string>();
   for (const c of cases) {
     seen.add(c.name);
-    const rule: TestRule | undefined = entry.tests[c.name];
+    const rule: TestRule | undefined = ruleFor(entry, c.name);
     const r: TestResult = { file, name: c.name, outcome: "passed", tag: rule?.tag };
     if (!rule) {
       if (c.outcome === "passed") r.outcome = "passed";

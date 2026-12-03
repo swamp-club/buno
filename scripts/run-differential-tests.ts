@@ -14,7 +14,7 @@
  * 2. Runs test/parity/os_errors.ts on both runtimes (Deno.* vs node:* +
  *    mapError) and fails on any difference.
  *
- * Usage: bun scripts/run-differential-tests.ts [--keep] [--deno <bin>] [--only <substring>]
+ * Usage: bun scripts/run-differential-tests.ts [--keep] [--deno <bin>] [--only <substring>] [--timeout <s>]
  */
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -51,17 +51,26 @@ function dropSteps(cases: Case[]): Case[] {
   });
 }
 
+/**
+ * Wall-clock limit per runtime invocation. Neither `deno test` nor the bridge
+ * has a default per-test timeout, so a hung test would otherwise hang CI.
+ */
+const RUN_TIMEOUT_MS = Number(option("--timeout") ?? 600) * 1000;
+
 function run(cmd: string[], cwd = repo): { code: number; stdout: string; stderr: string } {
   const p = Bun.spawnSync(cmd, {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
     env: { ...process.env, NO_COLOR: "1" },
+    timeout: RUN_TIMEOUT_MS,
+    killSignal: "SIGKILL",
   });
+  const killed = p.exitCode === null ? `\n(killed: exceeded the ${RUN_TIMEOUT_MS / 1000}s limit or signaled)` : "";
   return {
     code: p.exitCode ?? 1,
     stdout: p.stdout.toString(),
-    stderr: p.stderr.toString(),
+    stderr: p.stderr.toString() + killed,
   };
 }
 

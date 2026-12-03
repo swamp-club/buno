@@ -24,7 +24,7 @@
 import "../src/polyfill.ts";
 import { readFileSync } from "node:fs";
 import { setTestRegistrationHook } from "../src/test.ts";
-import type { Manifest } from "./manifest.ts";
+import { type Manifest, ruleFor } from "./manifest.ts";
 
 function denoGlobal(): Record<string, unknown> {
   return (globalThis as unknown as { Deno: Record<string, unknown> }).Deno;
@@ -46,7 +46,7 @@ if (manifestPath && fileName) {
   setTestRegistrationHook((t) => {
     if (filter && !filter.test(t.name)) return "drop";
     t.timeout ??= timeout;
-    const rule = entry.tests[t.name];
+    const rule = ruleFor(entry, t.name);
     if (!rule) return "run";
     if (rule.status === "expected-fail") return "failing";
     if (runSkipped && rule.tag !== "permission-model") return "run";

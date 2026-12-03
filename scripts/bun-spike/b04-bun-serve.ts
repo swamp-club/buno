@@ -199,6 +199,13 @@ async function h2ViaNode(port: number, caPem: string): Promise<{ stdout: string;
       resolve({ stdout: "", via: "node:http2", error: String(e) });
     });
     const req = client.request({ ":path": "/" });
+    // A failed connection also cancels the pending stream, which emits its own
+    // 'error'; unhandled, it would be an uncaught exception that kills the probe.
+    req.on("error", (e) => {
+      clearTimeout(timer);
+      client.destroy();
+      resolve({ stdout: "", via: "node:http2", error: String(e) });
+    });
     let body = "";
     req.setEncoding("utf8");
     req.on("data", (d: string) => (body += d));

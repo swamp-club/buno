@@ -97,6 +97,8 @@ async function main(argv: string[]): Promise<void> {
   mkdirSync(evalDir, { recursive: true });
   const file = join(evalDir, `$deno$eval-${process.pid}-${Date.now()}.ts`);
   writeFileSync(file, target);
+  // Code that ends with Deno.exit()/process.exit() never reaches `finally`.
+  process.on("exit", () => rmSync(file, { force: true }));
   try {
     await import(pathToFileURL(file).href);
   } finally {

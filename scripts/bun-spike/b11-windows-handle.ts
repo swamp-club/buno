@@ -94,7 +94,8 @@ check("fallback: CreateFileW handle + LockFileEx excludes another process", asyn
     const k32 = dlopen("kernel32.dll", ${k32Decl});
     const wpath = Buffer.from(${JSON.stringify(file)} + "\\0", "utf16le");
     const h = k32.symbols.CreateFileW(ptr(wpath), 0xC0000000, 0x7, null, 3, 0x80, null);
-    if (!h || Number(h) === -1) { console.log("B11RESULT " + JSON.stringify({ stage: "open", lastError: k32.symbols.GetLastError() })); process.exit(0); }
+    // bun:ffi returns INVALID_HANDLE_VALUE as the bigint 0xFFFFFFFFFFFFFFFFn, never -1.
+    if (!h || BigInt(h) === 0xFFFFFFFFFFFFFFFFn) { console.log("B11RESULT " + JSON.stringify({ stage: "open", lastError: k32.symbols.GetLastError() })); process.exit(0); }
     const ov = new Uint8Array(32);
     const ok = k32.symbols.LockFileEx(h, ${FLAGS}, 0, 1, 0, ov);
     console.log("B11RESULT " + JSON.stringify({ stage: "locked", ok, lastError: ok ? 0 : k32.symbols.GetLastError() }));
