@@ -11,7 +11,8 @@
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "bunx tsc --noEmit"
+    "typecheck": "bunx tsc --noEmit",
+    "spike": "bun scripts/bun-spike/run-all.ts"
   },
   "devDependencies": {
     "@std/assert": "npm:@jsr/std__assert@1.0.19",

@@ -1,0 +1,159 @@
+/**
+ * Runs every `bNN-*.ts` spike script in its own bun process, collects the
+ * results, writes `results/<platform>-<arch>-bun<version>.json`, and prints a
+ * Markdown summary table.
+ *
+ *   bun scripts/bun-spike/run-all.ts            # all rows
+ *   bun scripts/bun-spike/run-all.ts --only b04 # one or more rows (comma-separated); never writes results
+ *   bun scripts/bun-spike/run-all.ts --no-write # don't write the results file
+ *
+ * Exit status is 1 only when a script ERRORs (crash, timeout, unparsable
+ * output). A FAIL is a finding about Bun, not a harness error.
+ */
+import { readdirSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { RESULT_MARKER, type RowResult, type Status } from "./lib.ts";
+
+const here = import.meta.dir;
+const args = process.argv.slice(2);
+const onlyArg = args.includes("--only") ? args[args.indexOf("--only") + 1] : undefined;
+const only = onlyArg?.split(",").map((s) => s.trim().toLowerCase());
+const write = !only && !args.includes("--no-write");
+
+/** Per-script wall-clock limits; the default covers most rows. */
+const LIMITS: Record<string, number> = { b04: 240_000, b07: 180_000, b08: 180_000, b15: 600_000 };
+const DEFAULT_LIMIT = 90_000;
+
+type Verdict = Status | "PARTIAL" | "ERROR";
+
+interface ScriptOutcome {
+  script: string;
+  id: string;
+  verdict: Verdict;
+  ms: number;
+  result?: RowResult;
+  error?: string;
+  stderrTail?: string;
+}
+
+const scripts = readdirSync(here)
+  .filter((f) => /^b\d{2}-.*\.ts$/.test(f))
+  .sort()
+  .filter((f) => !only || only.some((o) => f.startsWith(o)));
+
+if (scripts.length === 0) {
+  console.error(`no spike scripts match ${onlyArg ?? "(all)"}`);
+  process.exit(2);
+}
+
+function verdictOf(r: RowResult): Verdict {
+  const s = r.checks.map((c) => c.status);
+  const has = (x: Status) => s.includes(x);
+  if (s.length === 0) return "ERROR";
+  if (has("FAIL")) return has("PASS") || has("INFO") ? "PARTIAL" : "FAIL";
+  if (has("PASS")) return "PASS";
+  if (has("INFO")) return "INFO";
+  return "SKIP";
+}
+
+async function runScript(script: string): Promise<ScriptOutcome> {
+  const id = script.slice(0, 3);
+  const limit = LIMITS[id] ?? DEFAULT_LIMIT;
+  const start = performance.now();
+  const proc = Bun.spawn([process.execPath, join(here, script)], {
+    cwd: here,
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+  });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill("SIGKILL");
+  }, limit);
+  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  await proc.exited;
+  clearTimeout(timer);
+  const ms = Math.round(performance.now() - start);
+  const stderrTail = stderr.trim().split("\n").slice(-15).join("\n") || undefined;
+  if (timedOut) return { script, id, verdict: "ERROR", ms, error: `timed out after ${limit} ms`, stderrTail };
+  const line = stdout.split("\n").find((l) => l.startsWith(RESULT_MARKER));
+  if (!line) {
+    return { script, id, verdict: "ERROR", ms, error: `no result line (exit ${proc.exitCode ?? proc.signalCode})`, stderrTail };
+  }
+  try {
+    const result = JSON.parse(line.slice(RESULT_MARKER.length)) as RowResult;
+    return { script, id, verdict: verdictOf(result), ms, result, stderrTail };
+  } catch (e) {
+    return { script, id, verdict: "ERROR", ms, error: `bad result JSON: ${String(e)}`, stderrTail };
+  }
+}
+
+async function libc(): Promise<string> {
+  if (process.platform !== "linux") return "n/a";
+  try {
+    const p = Bun.spawnSync(["ldd", "--version"], { stderr: "pipe" });
+    const text = (p.stdout.toString() + p.stderr.toString()).split("\n")[0] ?? "";
+    return /musl/i.test(text) ? "musl" : /glibc|GNU libc/i.test(text) ? `glibc ${text.match(/(\d+\.\d+)\s*$/)?.[1] ?? ""}`.trim() : text;
+  } catch {
+    return "unknown";
+  }
+}
+
+const outcomes: ScriptOutcome[] = [];
+for (const script of scripts) {
+  process.stderr.write(`running ${script} ... `);
+  const o = await runScript(script);
+  process.stderr.write(`${o.verdict} (${(o.ms / 1000).toFixed(1)} s)\n`);
+  outcomes.push(o);
+}
+
+const env = {
+  bun: Bun.version,
+  revision: Bun.revision,
+  platform: process.platform,
+  arch: process.arch,
+  libc: await libc(),
+  date: new Date().toISOString(),
+};
+
+const summarize = (o: ScriptOutcome): string => {
+  if (o.error) return o.error;
+  const checks = o.result?.checks ?? [];
+  const counts = (["PASS", "FAIL", "INFO", "SKIP"] as const)
+    .map((s) => [s, checks.filter((c) => c.status === s).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([s, n]) => `${n} ${s}`)
+    .join(", ");
+  const failed = checks.filter((c) => c.status === "FAIL").map((c) => c.name);
+  return failed.length ? `${counts}; failed: ${failed.join("; ")}` : counts;
+};
+
+const md = [
+  `Bun ${env.bun} (${env.revision.slice(0, 9)}), ${env.platform}-${env.arch}${env.libc !== "n/a" ? `, ${env.libc}` : ""}`,
+  "",
+  "| Row | Title | Verdict | Checks |",
+  "|---|---|---|---|",
+  ...outcomes.map((o) => `| ${o.id.toUpperCase()} | ${o.result?.title ?? o.script} | ${o.verdict} | ${summarize(o).replaceAll("|", "\\|")} |`),
+].join("\n");
+
+console.log(md);
+
+for (const o of outcomes.filter((x) => x.verdict === "ERROR")) {
+  console.error(`\n--- ${o.script}: ${o.error}\n${o.stderrTail ?? ""}`);
+}
+
+if (write) {
+  const file = join(here, "results", `${env.platform}-${env.arch}-bun${env.bun}.json`);
+  // Normalize machine-specific paths so the committed evidence is portable.
+  const repo = join(here, "..", "..");
+  const json = JSON.stringify({ env, rows: outcomes }, null, 2)
+    .replaceAll(repo, "<repo>")
+    .replaceAll(tmpdir(), "<tmp>")
+    .replaceAll(homedir(), "~");
+  await Bun.write(file, json + "\n");
+  console.error(`\nwrote ${file}`);
+}
+
+process.exit(outcomes.some((o) => o.verdict === "ERROR") ? 1 : 0);
