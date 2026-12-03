@@ -11,6 +11,7 @@ import pkg from "../package.json" with { type: "json" };
 export {
   createDenoNamespace,
   Deno,
+  env,
   installDenoGlobal,
   uninstallDenoGlobal,
 } from "./deno.ts";
@@ -23,7 +24,6 @@ export type {
   InstallOptions,
   PermissionPolicy,
 } from "./deno.ts";
-export { env } from "./env.ts";
 
 /** True: the running `Deno` namespace is buno's (item 46 §8.3 decision 4). */
 export const isBuno = true;

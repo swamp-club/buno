@@ -127,6 +127,3 @@ export function createEnv(): DenoEnv {
     delete: deleteEnv,
   };
 }
-
-/** The `Deno.env` object of the module-level namespace. */
-export const env: DenoEnv = createEnv();

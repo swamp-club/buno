@@ -35,8 +35,21 @@ export function unrefTimer(id: number): void {
   resolve(id)?.unref();
 }
 
+/**
+ * Copies the original's own properties (`util.promisify.custom`, `name`,
+ * `length`, …) so `util.promisify(setTimeout)` and friends keep working.
+ */
+function withOwnProperties<T extends object>(wrapper: T, original: object): T {
+  for (const key of Reflect.ownKeys(original)) {
+    if (key === "prototype") continue;
+    const d = Object.getOwnPropertyDescriptor(original, key);
+    if (d) Object.defineProperty(wrapper, key, d);
+  }
+  return wrapper;
+}
+
 function track<T extends (...args: never[]) => unknown>(original: T, once: boolean): T {
-  return function (this: unknown, ...args: Parameters<T>) {
+  return withOwnProperties(function (this: unknown, ...args: Parameters<T>) {
     let n = Number.NaN;
     const callback = args[0] as unknown;
     if (once && typeof callback === "function") {
@@ -50,15 +63,15 @@ function track<T extends (...args: never[]) => unknown>(original: T, once: boole
     n = Number(timer);
     if (Number.isFinite(n)) registry.set(n, timer);
     return timer;
-  } as unknown as T;
+  }, original) as unknown as T;
 }
 
 function untrack<T extends (...args: never[]) => unknown>(original: T): T {
-  return function (this: unknown, ...args: Parameters<T>) {
+  return withOwnProperties(function (this: unknown, ...args: Parameters<T>) {
     const id = args[0] as unknown;
     if (id !== undefined && id !== null) registry.delete(Number(id));
     return original.apply(this, args);
-  } as unknown as T;
+  }, original) as unknown as T;
 }
 
 /** Wraps the global timer functions so numeric ids can be resolved (InstallOptions.patchTimers). */

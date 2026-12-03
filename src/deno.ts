@@ -22,7 +22,7 @@
  */
 
 import { createErrorsNamespace } from "./errors.ts";
-import { createEnv } from "./env.ts";
+import { createEnv, type DenoEnv } from "./env.ts";
 import * as fs from "./fs/mod.ts";
 import { installGlobalEvents, uninstallGlobalEvents } from "./globals/events.ts";
 import { inspect } from "./inspect.ts";
@@ -313,6 +313,12 @@ export interface DenoNamespace {
 
 /** The module-level namespace (what `buno/polyfill` installs). */
 export const Deno: DenoNamespace = createDenoNamespace();
+
+/**
+ * The module-level namespace's `Deno.env` (the same object, so redefinitions
+ * of `Deno.env.get` & co. are seen through it).
+ */
+export const env: DenoEnv = Deno.env;
 
 /** Back-compat alias of the seed's type name. */
 export type DenoShim = DenoNamespace;

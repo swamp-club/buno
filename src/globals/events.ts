@@ -10,14 +10,19 @@
  *   program that does not listen keeps Bun's own reporting (including
  *   `bun test`'s). Each failure becomes a cancelable `ErrorEvent` /
  *   `PromiseRejectionEvent`; `preventDefault()` keeps the process alive. An
- *   event that is not prevented is re-raised with the bridge detached, so
- *   Bun's default (report once, exit 1) applies unchanged.
+ *   `error` that is not prevented is reported with its own stack and exits 1
+ *   (under `bun test` it is re-raised with the bridge detached so the runner
+ *   fails the test); an `unhandledrejection` is re-raised the same way, so
+ *   Bun's default (report once, exit 1) applies.
  * - `beforeunload` from `process.on("beforeExit")`; `unload` from
  *   `process.on("exit")` and from `Deno.exit()`, dispatched once.
  *
  * Known difference (B10): Deno reports a top-level module throw without
  * consulting `error` listeners; here a listener can prevent it.
  */
+
+import { writeSync } from "node:fs";
+import { createRequire } from "node:module";
 
 type Listener = ((ev: Event) => unknown) | { handleEvent(ev: Event): unknown };
 
@@ -82,8 +87,14 @@ interface BridgeState {
   definedPromiseRejectionEvent: boolean;
   originalAdd?: EventTarget["addEventListener"];
   originalRemove?: EventTarget["removeEventListener"];
-  definedHandlers: string[];
+  /** `on…` properties defined by the bridge, with the descriptor each replaced (if any). */
+  definedHandlers: [string, PropertyDescriptor | undefined][];
   listeners: Map<string, Set<string | Listener>>;
+  /**
+   * Per tracked key registered with `once` or `signal`: detaches the
+   * companion listeners that forget the key when the target drops it.
+   */
+  forgetters: Map<string, Map<string | Listener, () => void>>;
   handlerValues: Map<string, unknown>;
   errorAttached: boolean;
   rejectionAttached: boolean;
@@ -96,6 +107,10 @@ const state: BridgeState = {
   listeners: new Map([
     ["error", new Set()],
     ["unhandledrejection", new Set()],
+  ]),
+  forgetters: new Map([
+    ["error", new Map()],
+    ["unhandledrejection", new Map()],
   ]),
   handlerValues: new Map(),
   errorAttached: false,
@@ -124,8 +139,53 @@ function errorLocation(error: unknown): { filename: string; lineno: number; coln
   return { filename: m[1]!, lineno: Number(m[2]), colno: Number(m[3]) };
 }
 
-/** Re-raises an error with the bridge detached so Bun's default handling applies. */
+let underBunTest: boolean | undefined;
+
+/**
+ * Whether the process is `bun test`. `onTestFinished` throws "outside of the
+ * test runner" only in a plain `bun` process (Bun 1.4.5); inside the runner it
+ * succeeds (registering a no-op) or throws a different message. Any other
+ * outcome counts as the runner, which keeps the re-raise path.
+ */
+function isUnderBunTest(): boolean {
+  if (underBunTest !== undefined) return underBunTest;
+  try {
+    const mod = createRequire(import.meta.url)("bun:test") as { onTestFinished(fn: () => void): void };
+    mod.onTestFinished(() => {});
+    underBunTest = true;
+  } catch (e) {
+    underBunTest = !/outside of the test runner/.test(String((e as Error | undefined)?.message));
+  }
+  return underBunTest;
+}
+
+/** Bun's own uncaught-exception report (source excerpt, message, stack), minus the version footer. */
+function reportUncaught(error: unknown): void {
+  let text: string;
+  try {
+    text = error instanceof Error ? Bun.inspect(error) : `error: ${Bun.inspect(error)}`;
+  } catch {
+    text = "error: Uncaught";
+  }
+  try {
+    writeSync(2, text.endsWith("\n") ? text : `${text}\n`);
+  } catch {
+    // stderr is gone; the exit code still reports the failure.
+  }
+}
+
+/**
+ * Handles an error no `error` listener prevented. In a plain process it is
+ * reported with its own stack and the process exits 1, as Bun does natively
+ * (re-throwing would make Bun report the re-throw site instead). Under
+ * `bun test`, exiting would end the whole run, so the error is re-thrown with
+ * the bridge detached and the runner fails the current test.
+ */
 function reraiseUncaught(error: unknown): void {
+  if (!isUnderBunTest()) {
+    reportUncaught(error);
+    process.exit(1);
+  }
   detachError();
   setTimeout(() => {
     throw error;
@@ -231,6 +291,38 @@ function idOf(o: object): number {
   return id;
 }
 
+/** Stops tracking a listener key, detaching its `once`/`signal` companions. */
+function untrack(type: string, key: string | Listener): void {
+  state.listeners.get(type)!.delete(key);
+  const forgetters = state.forgetters.get(type)!;
+  const detach = forgetters.get(key);
+  if (detach) {
+    forgetters.delete(key);
+    detach();
+  }
+}
+
+/**
+ * `once` and `signal` remove a listener without calling removeEventListener,
+ * so companion listeners forget its key then and the bridge can detach.
+ */
+function trackRemovalOptions(type: string, key: string | Listener, options: AddEventListenerOptions): void {
+  const signal = options.signal;
+  if (!options.once && !signal) return;
+  const capture = !!options.capture;
+  const forget = () => {
+    untrack(type, key);
+    syncAttachments();
+  };
+  // Registered after the user's listener, so it runs later in the same dispatch.
+  if (options.once) state.originalAdd!.call(globalThis, type, forget, { once: true, capture });
+  signal?.addEventListener("abort", forget, { once: true });
+  state.forgetters.get(type)!.set(key, () => {
+    if (options.once) state.originalRemove!.call(globalThis, type, forget, { capture });
+    signal?.removeEventListener("abort", forget);
+  });
+}
+
 /** Installs the bridges (idempotent). */
 export function installGlobalEvents(): void {
   if (state.installed) return;
@@ -258,7 +350,16 @@ export function installGlobalEvents(): void {
   ): void {
     originalAdd.call(this ?? globalThis, type, listener as EventListener, options);
     if ((this === globalThis || this === undefined) && listener && state.listeners.has(type)) {
-      state.listeners.get(type)!.add(listenerKey(listener, options));
+      const opts = typeof options === "object" && options !== null ? options : undefined;
+      // An already-aborted signal means the target did not add the listener.
+      if (opts?.signal?.aborted) return;
+      const key = listenerKey(listener, options);
+      const set = state.listeners.get(type)!;
+      // A duplicate registration is ignored by the target, options included.
+      if (!set.has(key)) {
+        set.add(key);
+        if (opts) trackRemovalOptions(type, key, opts);
+      }
       syncAttachments();
     }
   };
@@ -270,7 +371,7 @@ export function installGlobalEvents(): void {
   ): void {
     originalRemove.call(this ?? globalThis, type, listener as EventListener, options);
     if ((this === globalThis || this === undefined) && listener && state.listeners.has(type)) {
-      state.listeners.get(type)!.delete(listenerKey(listener, options));
+      untrack(type, listenerKey(listener, options));
       syncAttachments();
     }
   };
@@ -288,9 +389,12 @@ export function installGlobalEvents(): void {
   });
 
   // Event handler attributes (`globalThis.onunload = …`), as in Deno.
+  // Bun 1.4.5 predefines `onerror` as an inert data property (`null`), which
+  // is replaced like a missing one; an accessor someone else defined is kept.
   for (const type of ["error", "unhandledrejection", "unload", "beforeunload", "load"]) {
     const prop = `on${type}`;
-    if (Object.getOwnPropertyDescriptor(globalThis, prop)) continue;
+    const previous = Object.getOwnPropertyDescriptor(globalThis, prop);
+    if (previous && (!("value" in previous) || !previous.configurable)) continue;
     let wrapper: ((ev: Event) => unknown) | undefined;
     Object.defineProperty(globalThis, prop, {
       get: () => state.handlerValues.get(type) ?? null,
@@ -312,7 +416,9 @@ export function installGlobalEvents(): void {
       enumerable: true,
       configurable: true,
     });
-    state.definedHandlers.push(prop);
+    state.definedHandlers.push([prop, previous]);
+    // A handler assigned before the bridge was installed carries over.
+    if (typeof previous?.value === "function") (globalThis as Record<string, unknown>)[prop] = previous.value;
   }
 
   process.on("beforeExit", onBeforeExit);
@@ -343,14 +449,18 @@ export function uninstallGlobalEvents(): void {
       configurable: true,
     });
   }
-  for (const prop of state.definedHandlers) {
+  for (const [prop, previous] of state.definedHandlers) {
     const type = prop.slice(2);
+    const handler = state.handlerValues.get(type) ?? null;
     (globalThis as Record<string, unknown>)[prop] = null;
     delete (globalThis as Record<string, unknown>)[prop];
+    if (previous) Object.defineProperty(globalThis, prop, { ...previous, value: handler });
     state.handlerValues.delete(type);
   }
   state.definedHandlers = [];
-  for (const set of state.listeners.values()) set.clear();
+  for (const [type, set] of state.listeners) {
+    for (const key of [...set]) untrack(type, key);
+  }
   if (state.definedPromiseRejectionEvent) {
     delete g.PromiseRejectionEvent;
     state.definedPromiseRejectionEvent = false;

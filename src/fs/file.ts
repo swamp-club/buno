@@ -86,6 +86,8 @@ export class FsFile implements Disposable {
   #queue: Promise<unknown> = Promise.resolve();
   #readable: ReadableStream<Uint8Array> | undefined;
   #writable: WritableStream<Uint8Array> | undefined;
+  /** The terminal stream `setRaw` toggles; reused so `setRaw(false)` restores the mode it saved. */
+  #tty: tty.ReadStream | undefined;
 
   constructor(fd: number, key?: symbol, append = false) {
     if (key !== fsFileConstructorKey) {
@@ -489,8 +491,11 @@ export class FsFile implements Disposable {
     if (!tty.isatty(fd)) {
       throw mapError(Object.assign(new Error("ENOTTY"), { code: "ENOTTY" }));
     }
-    const stream = new tty.ReadStream(fd);
-    stream.setRawMode(mode);
+    // A fresh tty.ReadStream starts in normal mode, so `setRawMode(false)` on
+    // a new one is a no-op and would leave the terminal raw. The stream uses
+    // `fd` itself (destroy() would close it), so it is never destroyed here.
+    this.#tty ??= new tty.ReadStream(fd);
+    this.#tty.setRawMode(!!mode);
   }
 
   #tryClose(): void {

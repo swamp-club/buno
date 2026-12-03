@@ -4,12 +4,22 @@
  *
  * An in-memory policy, **not a security boundary**: every descriptor is
  * `"granted"` unless `installDenoGlobal({ permissions })` supplies a policy;
- * `revoke` moves a descriptor to `"prompt"`, `request` back to `"granted"`
- * (unless the policy denies it). Validation, status caching (one
+ * `revoke` moves a descriptor to `"prompt"` (a whole permission, such as
+ * `{ name: "read" }`, with every descriptor of that name), `request` back to
+ * `"granted"` (unless the policy denies it), as an interactive Deno does when
+ * every prompt is answered "y" (granting a path also covers paths under it).
+ * Non-interactive Deno denies every prompt instead. As in Deno, revoking a
+ * single descriptor does nothing while the whole permission is granted (the
+ * default, like `--allow-read`); otherwise it drops each grant covering it.
+ * A function policy is consulted per descriptor, so its grants are revoked
+ * per descriptor, and `partial` is always false (Deno sets it when a granted
+ * permission has denied descriptors). Validation, status caching (one
  * `PermissionStatus` per descriptor key, a `change` event when its state
  * changes), and the illegal-constructor checks follow Deno 2.9.8's
  * runtime/js/10_permissions.js.
  */
+
+import { resolve, sep } from "node:path";
 
 import { pathFromURL } from "./errors.ts";
 
@@ -212,10 +222,32 @@ function policyState(desc: PermissionDescriptor, s: PolicyState): PermissionStat
   return "granted";
 }
 
+/**
+ * Whether the whole permission is granted (Deno's `granted_global`): by a
+ * granted rule (`--allow-read`) unless revoked, or by a `request` of it.
+ */
 function wholeGranted(name: PermissionName, s: PolicyState): boolean {
+  const override = s.overrides.get(`${name}$`);
+  if (override !== undefined) return override === "granted";
   const rule = s.policy[name];
-  if (rule !== undefined && rule !== true && rule !== "granted") return false;
-  return !s.overrides.has(`${name}$`);
+  return rule === undefined || rule === true || rule === "granted";
+}
+
+/**
+ * State of a descriptor, following Deno 2.9.8's permission model: a denial
+ * always wins; a granted whole permission covers every descriptor; otherwise
+ * a descriptor is granted by the policy (unless the whole permission was
+ * revoked) or by a `request` of it or of a descriptor covering it (a parent
+ * path, a host without port).
+ */
+function descriptorState(desc: PermissionDescriptor, key: string, s: PolicyState): PermissionState {
+  const base = policyState(desc, s);
+  if (base === "denied") return "denied";
+  const own = s.overrides.get(key);
+  if (own !== undefined) return own;
+  if (wholeGranted(desc.name, s)) return "granted";
+  if (coveredByGrant(s, desc)) return "granted";
+  return s.overrides.get(`${desc.name}$`) === "prompt" ? "prompt" : base;
 }
 
 function operate(
@@ -233,14 +265,95 @@ function operate(
   // permission is not granted (with `--allow-sys`/`-A` anything is granted).
   if (!wholeGranted(desc.name, s)) validate(desc);
   const key = cacheKey(desc);
-  const base = policyState(desc, s);
-  if (op === "revoke") {
-    if (base === "granted") s.overrides.set(key, "prompt");
-  } else if (op === "request") {
-    if (base !== "denied") s.overrides.delete(key);
+  const whole = `${desc.name}$`;
+  if (key === whole) {
+    const base = policyState(desc, s);
+    if (op === "revoke" && base !== "denied") {
+      // Deno clears the global grant and every per-descriptor grant; denials stay.
+      s.overrides.set(whole, "prompt");
+      clearDescriptorOverrides(s, desc.name);
+    } else if (op === "request" && base !== "denied") {
+      if (base === "granted" && typeof s.policy[desc.name] !== "function") s.overrides.delete(whole);
+      else s.overrides.set(whole, "granted");
+      clearDescriptorOverrides(s, desc.name);
+    }
+    return cache(s, key, { state: s.overrides.get(whole) ?? base, partial: false });
   }
-  const state = s.overrides.get(key) ?? base;
-  return cache(s, key, { state, partial: false });
+  if (op === "revoke" && !wholeGranted(desc.name, s)) {
+    // Under a granted whole permission Deno ignores a descriptor revoke.
+    // Otherwise it drops every grant covering the descriptor (the same or a
+    // parent path, a host without port); grants beneath it stay.
+    for (const [k, v] of [...s.overrides]) {
+      if (v === "granted" && grantCovers(k, desc)) s.overrides.delete(k);
+    }
+    // A function policy's grant is per descriptor: revoke that descriptor.
+    if (typeof s.policy[desc.name] === "function" && descriptorState(desc, key, s) === "granted") {
+      s.overrides.set(key, "prompt");
+    }
+  } else if (op === "request") {
+    const state = descriptorState(desc, key, s);
+    if (state === "prompt") s.overrides.set(key, "granted");
+  }
+  return cache(s, key, { state: descriptorState(desc, key, s), partial: false });
+}
+
+/** Whether a descriptor granted by `request` covers `desc`. */
+function coveredByGrant(s: PolicyState, desc: PermissionDescriptor): boolean {
+  for (const [k, v] of s.overrides) {
+    if (v === "granted" && grantCovers(k, desc)) return true;
+  }
+  return false;
+}
+
+/**
+ * Deno's `stronger_than`: whether the descriptor behind cache key `grantKey`
+ * covers `desc`. A path covers itself and the paths under it; a host without
+ * port covers every port of it; other values cover only themselves.
+ */
+function grantCovers(grantKey: string, desc: PermissionDescriptor): boolean {
+  const prefix = `${desc.name}-`;
+  if (!grantKey.startsWith(prefix) || !grantKey.endsWith("&")) return false;
+  const granted = grantKey.slice(prefix.length, -1);
+  const descKey = cacheKey(desc);
+  if (grantKey === descKey) return true;
+  switch (desc.name) {
+    case "read":
+    case "write":
+    case "ffi": {
+      if (desc.path === undefined) return false;
+      const target = resolvePath(desc.path);
+      const base = resolvePath(granted);
+      return target === base || target.startsWith(base.endsWith(sep) ? base : base + sep);
+    }
+    case "net":
+    case "import": {
+      if (desc.host === undefined) return false;
+      return !hasPort(granted) && hostname(desc.host) === granted;
+    }
+    default:
+      return false;
+  }
+}
+
+function hasPort(host: string): boolean {
+  return /:\d+$/.test(host) && (!host.startsWith("[") || host.includes("]:"));
+}
+
+function hostname(host: string): string {
+  return hasPort(host) ? host.slice(0, host.lastIndexOf(":")) : host;
+}
+
+function resolvePath(p: string | URL): string {
+  const str = String(p);
+  return resolve(str.startsWith("file:") ? pathFromURL(str) : str);
+}
+
+/** Drops every per-descriptor override of a permission. */
+function clearDescriptorOverrides(s: PolicyState, name: PermissionName): void {
+  const prefix = `${name}-`;
+  for (const k of [...s.overrides.keys()]) {
+    if (k.startsWith(prefix)) s.overrides.delete(k);
+  }
 }
 
 function cache(s: PolicyState, key: string, raw: RawStatus): PermissionStatus {

@@ -147,6 +147,8 @@ function toNodeOptions(o: InspectOptions): Record<string, unknown> {
 }
 
 let depthOfCalls = 0;
+/** The options of the innermost `Deno.inspect` call, passed to nested custom inspectors. */
+let activeOptions: InspectOptions = {};
 
 /**
  * While formatting, an `Object.prototype` getter for Node's custom-inspect
@@ -154,6 +156,16 @@ let depthOfCalls = 0;
  * one, so nested values are covered too. It is removed afterwards.
  */
 function withDenoCustomInspect<T>(options: InspectOptions, fn: () => T): T {
+  const outerOptions = activeOptions;
+  activeOptions = options;
+  try {
+    return withPrototypeGetter(fn);
+  } finally {
+    activeOptions = outerOptions;
+  }
+}
+
+function withPrototypeGetter<T>(fn: () => T): T {
   const proto = Object.prototype as Record<symbol, unknown>;
   const existing = Object.getOwnPropertyDescriptor(proto, nodeCustomInspect);
   if (existing || depthOfCalls > 0) {
@@ -177,6 +189,7 @@ function withDenoCustomInspect<T>(options: InspectOptions, fn: () => T): T {
       }
       if (typeof custom !== "function") return undefined;
       const self = this;
+      const options = activeOptions;
       return () => (custom as (i: typeof inspect, o: InspectOptions) => unknown).call(self, inspect, options);
     },
   });

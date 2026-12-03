@@ -9,8 +9,8 @@
  *   defaults match neither, so all three are always passed.
  * - `output()`/`outputSync()` with `stdin: "piped"` throw `TypeError`.
  * - A missing executable throws `NotFound` (`Failed to spawn '<cmd>':
- *   entity not found`) synchronously from `spawn()`/`outputSync()` and as a
- *   rejection from `output()`.
+ *   entity not found`) synchronously from `spawn()`, `output()`, and
+ *   `outputSync()` (Deno's `output()` spawns before it returns a promise).
  * - `status` and the output's `success`/`code`/`signal` come from a
  *   null-prototype object; a signal death reports `code: 128 + signo`.
  * - A pre-aborted `signal` is ignored by `spawn()` (the child runs) and

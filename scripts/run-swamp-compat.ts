@@ -15,8 +15,8 @@
  *    .cache/swamp-compat/extensions (git-ignored, inside the repo so zod,
  *    fast-check and @std/* resolve from buno's pinned devDependencies) and
  *    every `*_test.ts` runs with `bun test --isolate --preload`. Every test
- *    must pass, and the per-file pass counts must equal `deno test` on the
- *    original tree.
+ *    must pass, every file must be reported, and the total pass count must
+ *    equal `deno test` on the original tree.
  *
  * Usage: bun scripts/run-swamp-compat.ts [--swamp <dir>] [--deno <bin>] [--no-deno] [--require]
  *   --swamp    the Swamp checkout (default: ../swamp next to this repo)

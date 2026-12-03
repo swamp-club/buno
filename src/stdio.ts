@@ -125,14 +125,9 @@ export class Stdin {
   }
 
   close(): void {
-    // Deno's `core.tryClose`: closing stdin twice is not an error.
-    if (this.#closed) return;
+    // Deno's `core.tryClose`: closing stdin twice is not an error. The
+    // descriptor stays open (see StdWriter.close).
     this.#closed = true;
-    try {
-      fs.closeSync(this.#rid);
-    } catch {
-      // ignore
-    }
   }
 
   get readable(): ReadableStream<Uint8Array> {
@@ -179,6 +174,63 @@ export class Stdin {
   }
 }
 
+/**
+ * Console methods that print to each stream, from Deno 2.9.8: once
+ * `Deno.stdout` / `Deno.stderr` is closed, they throw BadResource. `group` and
+ * `groupCollapsed` print only with a label, `assert` only on failure.
+ * Not covered: Deno's label warnings (`timeEnd` / `countReset` of an unknown
+ * label throw only when stderr is closed); Bun's console keeps the labels.
+ */
+const CONSOLE_METHODS: Record<1 | 2, Record<string, (args: unknown[]) => boolean>> = {
+  1: {
+    log: () => true,
+    info: () => true,
+    debug: () => true,
+    dir: () => true,
+    dirxml: () => true,
+    table: () => true,
+    count: () => true,
+    timeLog: () => true,
+    timeEnd: () => true,
+    group: (args) => args.length > 0,
+    groupCollapsed: (args) => args.length > 0,
+  },
+  2: {
+    error: () => true,
+    warn: () => true,
+    trace: () => true,
+    assert: (args) => !args[0],
+  },
+};
+
+/**
+ * Makes the console methods that print to fd 1 or 2 throw BadResource, as
+ * Deno's do once that stream is closed. Bun's console writes to the
+ * descriptor directly, so without this it would keep printing.
+ */
+function closeConsoleStream(rid: number): void {
+  const methods = CONSOLE_METHODS[rid as 1 | 2];
+  if (!methods) return;
+  const target = console as unknown as Record<string, unknown>;
+  for (const [name, prints] of Object.entries(methods)) {
+    const original = target[name];
+    if (typeof original !== "function") continue;
+    const wrapped = {
+      [name](this: unknown, ...args: unknown[]): unknown {
+        if (prints(args)) throw badResource();
+        return Reflect.apply(original, this, args);
+      },
+    }[name]!;
+    const desc = Object.getOwnPropertyDescriptor(target, name);
+    Object.defineProperty(target, name, {
+      value: wrapped,
+      writable: desc?.writable ?? true,
+      enumerable: desc?.enumerable ?? true,
+      configurable: true,
+    });
+  }
+}
+
 class StdWriter {
   #rid: number;
   #closed = false;
@@ -193,7 +245,13 @@ class StdWriter {
   }
 
   write(p: Uint8Array): Promise<number> {
-    const buf = toBytes(p);
+    let buf: Uint8Array;
+    try {
+      buf = toBytes(p);
+    } catch (err) {
+      // Deno's write is an async op: invalid input rejects.
+      return Promise.reject(err);
+    }
     if (this.#closed) return Promise.reject(badResource());
     if (buf.byteLength === 0) return Promise.resolve(0);
     return writeFd(this.#rid, buf);
@@ -208,12 +266,12 @@ class StdWriter {
 
   close(): void {
     if (this.#closed) throw badResource();
+    // Only the resource is closed, as in Deno (fds 0-2 stay open until exit,
+    // so a pipe reader sees EOF only then). Closing the OS descriptor would
+    // let the next open() reuse fd 1/2, and Bun's console.log would then
+    // write into that file. Console output to the stream throws instead.
     this.#closed = true;
-    try {
-      fs.closeSync(this.#rid);
-    } catch (err) {
-      throw mapError(err);
-    }
+    closeConsoleStream(this.#rid);
   }
 
   get writable(): WritableStream<Uint8Array> {
@@ -268,8 +326,15 @@ function sizeOf(fd: number): { columns: number; rows: number } | undefined {
   try {
     if (fd === 1 && process.stdout.isTTY) return { columns: process.stdout.columns, rows: process.stdout.rows };
     if (fd === 2 && process.stderr.isTTY) return { columns: process.stderr.columns, rows: process.stderr.rows };
-    const [columns, rows] = new tty.WriteStream(fd).getWindowSize();
-    return { columns, rows };
+    // The stream holds a descriptor of its own (released by destroy(), which
+    // leaves `fd` open); a fresh one per call also reads the current size.
+    const ws = new tty.WriteStream(fd);
+    try {
+      const [columns, rows] = ws.getWindowSize();
+      return { columns, rows };
+    } finally {
+      ws.destroy();
+    }
   } catch {
     return undefined;
   }
