@@ -1,6 +1,6 @@
 /**
  * Runs every `bNN-*.ts` spike script in its own bun process, collects the
- * results, writes `results/<platform>-<arch>-bun<version>.json`, and prints a
+ * results, writes `results/<platform>-<arch>[-musl]-bun<version>.json`, and prints a
  * Markdown summary table.
  *
  *   bun scripts/bun-spike/run-all.ts            # all rows
@@ -154,7 +154,8 @@ for (const o of outcomes.filter((x) => x.verdict === "ERROR")) {
 }
 
 if (write) {
-  const file = join(here, "results", `${env.platform}-${env.arch}-bun${env.bun}.json`);
+  const libcSuffix = env.libc === "musl" ? "-musl" : "";
+  const file = join(here, "results", `${env.platform}-${env.arch}${libcSuffix}-bun${env.bun}.json`);
   // Normalize machine-specific paths so the committed evidence is portable. Paths appear in the JSON
   // text as written, JSON-escaped (Windows backslashes are doubled) and with forward slashes (file URLs).
   const repo = join(here, "..", "..");

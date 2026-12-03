@@ -11,6 +11,8 @@
   },
   "scripts": {
     "test": "bun test",
+    "test:differential": "bun scripts/run-differential-tests.ts",
+    "test:conformance": "bun scripts/run-deno-conformance.ts",
     "typecheck": "bunx tsc --noEmit",
     "spike": "bun scripts/bun-spike/run-all.ts"
   },
@@ -25,5 +27,8 @@
     "@std/testing": "npm:@jsr/std__testing@1.0.17",
     "@types/bun": "latest",
     "typescript": "^5.8.0"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
   }
 }

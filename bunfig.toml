@@ -1,2 +1,7 @@
 [install.scopes]
 "@jsr" = "https://npm.jsr.io"
+
+[test]
+# test/differential/ needs the polyfill preload and --isolate; it runs through
+# scripts/run-differential-tests.ts. Plain `bun test` covers Bun-only tests.
+root = "test/bun-only"

@@ -1,0 +1,21 @@
+{
+  "$comment": "Upstream Deno unit conformance manifest (item 46 §7.1). Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime.",
+  "deno": "v2.9.8",
+  "repository": "https://github.com/denoland/deno.git",
+  "fixtures": [
+    "tests/testdata/tls/",
+    "tests/testdata/assets/",
+    "tests/testdata/subdir/",
+    "tests/testdata/symlink_to_subdir",
+    "tests/testdata/run/textproto.ts",
+    "tests/testdata/too_big_a_file.txt",
+    "tests/testdata/too_big_a_file_2.txt"
+  ],
+  "files": {
+    "error_test.ts": {
+      "subsystem": "errors",
+      "phase": 0,
+      "tests": {}
+    }
+  }
+}

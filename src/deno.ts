@@ -1,3 +1,6 @@
+import { createErrorsNamespace } from "./errors.ts";
+import { test } from "./test.ts";
+
 export interface DenoEnv {
   get(key: string): string | undefined;
   set(key: string, value: string): void;
@@ -42,6 +45,8 @@ export const Deno = {
     process.exit(code);
   },
   env,
+  errors: createErrorsNamespace(),
+  test,
 };
 
 export type DenoShim = typeof Deno;

@@ -31,8 +31,24 @@ bun --preload buno/polyfill ./your-script.ts
 
 ## Development
 
+Requires Bun (>= 1.4.5) and Deno 2.9.8 (the reference runtime).
+
 ```bash
 bun install
-bun test
+bun test                      # Bun-only unit tests (test/bun-only/)
 bun run typecheck
+bun run test:differential     # test/differential/ under deno test AND bun test, compared per test
+bun run test:conformance      # upstream denoland/deno tests/unit (pinned tag) against the shim
+bun run spike                 # Bun assumption probes B1–B15 (scripts/bun-spike/)
 ```
+
+- `test/differential/` files use only `Deno.*` globals and `./_assert.ts`; they run
+  under `deno test -A` and `bun test --isolate --preload ./src/polyfill.ts`, and
+  any per-test divergence fails. `test/parity/os_errors.ts` compares real OS
+  errors from `Deno.*` with `node:*` + `mapError()`.
+- The conformance runner sparse-checks-out the pinned Deno tests into
+  `.cache/deno/<tag>/`, runs each file allowlisted in
+  `conformance/deno-unit-manifest.json` in its own `bun test` process, enforces
+  the manifest, and writes `.cache/conformance/scorecard.md`. Use
+  `--triage <file>` to list permission-denial tests before allowlisting a file,
+  and `--run-skipped` to audit `skip` entries.

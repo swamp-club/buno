@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Deno, installDenoGlobal } from "../src/index.ts";
+import { Deno, installDenoGlobal } from "../../src/index.ts";
 
 describe("buno", () => {
   test("Deno.cwd() matches process.cwd()", () => {
