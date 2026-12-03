@@ -170,11 +170,18 @@ function checkCwd(p: Prepared): void {
   try {
     st = statSync(p.cwd);
   } catch {
-    throw new NotFound(`Failed to spawn '${p.cmd[0]}': No such cwd '${p.cwd}'`);
+    throw cwdNotFound(`Failed to spawn '${p.cmd[0]}': No such cwd '${p.cwd}'`);
   }
   if (!st.isDirectory()) {
-    throw new NotFound(`Failed to spawn '${p.cmd[0]}': cwd is not a directory '${p.cwd}'`);
+    throw cwdNotFound(`Failed to spawn '${p.cmd[0]}': cwd is not a directory '${p.cwd}'`);
   }
+}
+
+/** Deno reports both cwd failures as `NotFound` with `code: "ENOENT"`. */
+function cwdNotFound(message: string): NotFound {
+  const err = new NotFound(message) as NotFound & { code?: string };
+  err.code = "ENOENT";
+  return err;
 }
 
 /** Deno's spawn failure: `Failed to spawn '<cmd>': <reason>`. */
@@ -267,23 +274,33 @@ async function collect(stream: { getReader(): unknown }): Promise<Uint8Array<Arr
   return out;
 }
 
-function wrapReadable(source: ReadableStream<Uint8Array>): ReadableStreamWithCollectors {
+/**
+ * `source` is read lazily: on Bun 1.4.5 merely materializing
+ * `Subprocess.stdout`/`stderr` refs the event loop until the pipe closes,
+ * whatever `unref()` says, so it is touched only when a consumer reads.
+ */
+function wrapReadable(source: () => ReadableStream<Uint8Array>): ReadableStreamWithCollectors {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const getReader = () => (reader ??= source.getReader() as unknown as ReadableStreamDefaultReader<Uint8Array>);
-  return new ReadableStreamWithCollectors({
-    async pull(controller) {
-      try {
-        const { done, value } = await getReader().read();
-        if (done) controller.close();
-        else controller.enqueue(plainBytes(value));
-      } catch (err) {
-        controller.error(err);
-      }
+  const getReader = () => (reader ??= source().getReader() as unknown as ReadableStreamDefaultReader<Uint8Array>);
+  return new ReadableStreamWithCollectors(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await getReader().read();
+          if (done) controller.close();
+          else controller.enqueue(plainBytes(value));
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+      async cancel(reason) {
+        await getReader().cancel(reason).catch(() => {});
+      },
     },
-    async cancel(reason) {
-      await getReader().cancel(reason).catch(() => {});
-    },
-  });
+    // No read until a consumer asks: a pending read of the pipe keeps the
+    // event loop alive, so `ChildProcess.unref()` could not let the process exit.
+    { highWaterMark: 0 },
+  );
 }
 
 function wrapWritable(sink: Bun.FileSink): WritableStream<Uint8Array> {
@@ -352,8 +369,8 @@ export class ChildProcess implements AsyncDisposable {
     this.#proc = proc;
     this.#pid = proc.pid;
     if (spec.stdin === "piped") this.#stdin = wrapWritable(proc.stdin as Bun.FileSink);
-    if (spec.stdout === "piped") this.#stdout = wrapReadable(proc.stdout as ReadableStream<Uint8Array>);
-    if (spec.stderr === "piped") this.#stderr = wrapReadable(proc.stderr as ReadableStream<Uint8Array>);
+    if (spec.stdout === "piped") this.#stdout = wrapReadable(() => proc.stdout as ReadableStream<Uint8Array>);
+    if (spec.stderr === "piped") this.#stderr = wrapReadable(() => proc.stderr as ReadableStream<Uint8Array>);
 
     const onAbort = () => {
       try {

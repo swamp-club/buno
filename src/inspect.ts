@@ -6,7 +6,8 @@
  * labels). Adjustments toward Deno 2.9.8's output:
  * - Deno's defaults: `depth: 4`, `breakLength: 80`, `iterableLimit: 100`.
  * - Strings: Node's literal (single quotes, uppercase `\xNN`) is decoded in
- *   the `stylize` hook and re-quoted with Deno's rules (`quoteString`).
+ *   the `stylize` hook (with `colors`, which bypasses that hook, from the
+ *   colored output) and re-quoted with Deno's rules (`quoteString`).
  * - `Symbol.for("Deno.customInspect")` is honored at any depth, called as
  *   `value[customInspect](inspect, options)`; `Symbol.for("nodejs.util.
  *   inspect.custom")` is honored natively.
@@ -113,20 +114,44 @@ function quoteString(str: string, quotes: readonly string[], escapeSequences: bo
 function makeStylize(o: InspectOptions): (s: string, style: string) => string {
   const quotes = Array.isArray(o.quotes) && o.quotes.length > 0 ? o.quotes.map(String) : DEFAULT_QUOTES;
   const escapeSequences = o.escapeSequences ?? true;
-  const restyle = (s: string, style: string): string => {
+  return (s: string, style: string): string => {
     if (style !== "string") return s;
     const decoded = decodeNodeString(s);
     return decoded === undefined ? s : quoteString(decoded, quotes, escapeSequences);
   };
-  if (!o.colors) return restyle;
-  return (s, style) => {
-    const text = restyle(s, style);
-    const styleName = (util.inspect.styles as unknown as Record<string, string | undefined>)[style];
-    if (!styleName) return text;
-    const color = (util.inspect.colors as Record<string, [number, number] | undefined>)[styleName];
-    if (!color) return text;
-    return `\u001b[${color[0]}m${text}\u001b[${color[1]}m`;
-  };
+}
+
+/**
+ * With `colors`, `util.inspect` replaces the `stylize` hook with its own
+ * colorizer, so string literals come out Node-quoted. They are re-quoted
+ * here: each run wrapped in the string style's color codes is one literal
+ * (a literal cannot contain a raw ESC; Node escapes it). Index loops, no
+ * regular expressions (upstream inspectWithPrototypePollution).
+ */
+function restyleColoredStrings(text: string, o: InspectOptions): string {
+  const styleName = (util.inspect.styles as unknown as Record<string, string | undefined>).string;
+  const color = styleName ? (util.inspect.colors as Record<string, [number, number] | undefined>)[styleName] : undefined;
+  if (!color) return text;
+  const open = `\u001b[${color[0]}m`;
+  const close = `\u001b[${color[1]}m`;
+  const restyle = makeStylize(o);
+  let out = "";
+  let i = 0;
+  for (;;) {
+    const start = text.indexOf(open, i);
+    if (start < 0) break;
+    const bodyStart = start + open.length;
+    const end = text.indexOf(close, bodyStart);
+    if (end < 0) break;
+    out += text.slice(i, bodyStart) + restyle(text.slice(bodyStart, end), "string") + close;
+    i = end + close.length;
+  }
+  return out + text.slice(i);
+}
+
+function format(value: unknown, o: InspectOptions, nodeOptions: Record<string, unknown>): string {
+  const text = util.inspect(value, nodeOptions);
+  return o.colors ? restyleColoredStrings(text, o) : text;
 }
 
 function toNodeOptions(o: InspectOptions): Record<string, unknown> {
@@ -217,9 +242,9 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
       }
       if (typeof custom === "function") {
         const r = (custom as (i: typeof inspect, o: InspectOptions) => unknown).call(value, inspect, options ?? {});
-        return typeof r === "string" ? r : util.inspect(r, nodeOptions);
+        return typeof r === "string" ? r : format(r, options ?? {}, nodeOptions);
       }
     }
-    return util.inspect(value, nodeOptions);
+    return format(value, options ?? {}, nodeOptions);
   });
 }

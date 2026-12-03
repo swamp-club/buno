@@ -19,9 +19,15 @@ const isWindows = process.platform === "win32";
 // ---------------------------------------------------------------------------
 // args, cwd, chdir, exit, exitCode, pid, ppid, execPath, mainModule
 
-/** `Deno.args`: script arguments. In a compiled binary argv[0] is "bun" and argv[1] the virtual entry (B8). */
+let args: string[] | undefined;
+
+/**
+ * `Deno.args`: script arguments. In a compiled binary argv[0] is "bun" and
+ * argv[1] the virtual entry (B8). One array for the whole process, as in Deno
+ * (`Deno.args === Deno.args`, and `Deno.args.shift()` persists).
+ */
 export function getArgs(): string[] {
-  return Bun.argv.slice(2);
+  return (args ??= Bun.argv.slice(2));
 }
 
 export function cwd(): string {

@@ -15,7 +15,12 @@
  *   fails the test); an `unhandledrejection` is re-raised the same way, so
  *   Bun's default (report once, exit 1) applies.
  * - `beforeunload` from `process.on("beforeExit")`; `unload` from
- *   `process.on("exit")` and from `Deno.exit()`, dispatched once.
+ *   `process.on("exit")` and from `Deno.exit()`, dispatched once. As in Deno,
+ *   a process ending on an uncaught error or rejection does not dispatch
+ *   `unload` (except a rejection with no `unhandledrejection` listener, which
+ *   Bun ends without a hook the bridge could observe).
+ * - `on…` handler properties receive the event; their return value is
+ *   ignored, as on Deno's main thread.
  *
  * Known difference (B10): Deno reports a top-level module throw without
  * consulting `error` listeners; here a listener can prevent it.
@@ -34,8 +39,11 @@ interface PromiseRejectionEventInit {
   reason?: unknown;
 }
 
-/** Minimal `PromiseRejectionEvent` (HTML spec shape). */
-export class PromiseRejectionEventPolyfill extends Event {
+/**
+ * Minimal `PromiseRejectionEvent` (HTML spec shape). Named like the real
+ * class so `constructor.name`, `Deno.inspect`, and `String(ev)` match Deno.
+ */
+class PromiseRejectionEvent extends Event {
   #promise: Promise<unknown>;
   #reason: unknown;
   constructor(type: string, init: PromiseRejectionEventInit) {
@@ -54,13 +62,24 @@ export class PromiseRejectionEventPolyfill extends Event {
   get reason(): unknown {
     return this.#reason;
   }
+  get [Symbol.toStringTag](): string {
+    return "PromiseRejectionEvent";
+  }
 }
+
+export { PromiseRejectionEvent as PromiseRejectionEventPolyfill };
 
 const g = globalThis as unknown as Record<string, unknown> & {
   addEventListener: EventTarget["addEventListener"];
   removeEventListener: EventTarget["removeEventListener"];
   dispatchEvent: EventTarget["dispatchEvent"];
 };
+
+/**
+ * The runtime's own `setTimeout`, captured at load: the re-raise paths must
+ * still run when a test replaces the global one (`@std/testing` FakeTime).
+ */
+const nativeSetTimeout: typeof setTimeout = globalThis.setTimeout;
 
 function dispatch(ev: Event): boolean {
   if (typeof g.dispatchEvent !== "function") return true;
@@ -77,6 +96,14 @@ export function dispatchUnloadOnce(): void {
   if (g[UNLOAD_FLAG as unknown as string]) return;
   g[UNLOAD_FLAG as unknown as string] = true;
   dispatch(new Event("unload"));
+}
+
+/**
+ * Deno does not dispatch `unload` when the process dies of an uncaught error
+ * or rejection; marking it dispatched keeps the `exit` bridge from firing it.
+ */
+function suppressUnload(): void {
+  g[UNLOAD_FLAG as unknown as string] = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -184,21 +211,34 @@ function reportUncaught(error: unknown): void {
 function reraiseUncaught(error: unknown): void {
   if (!isUnderBunTest()) {
     reportUncaught(error);
+    suppressUnload();
     process.exit(1);
   }
   detachError();
-  setTimeout(() => {
+  nativeSetTimeout(() => {
     throw error;
   }, 0);
-  setTimeout(() => syncAttachments(), 0);
+  nativeSetTimeout(() => syncAttachments(), 0);
 }
 
 function reraiseRejection(reason: unknown): void {
   detachRejection();
-  setTimeout(() => {
+  nativeSetTimeout(() => {
+    // With no other `unhandledRejection` listener, Bun's default ends the
+    // process (exit 1), where Deno would not dispatch `unload`.
+    if (!isUnderBunTest() && process.listenerCount("unhandledRejection") === 0) suppressUnload();
     void Promise.reject(reason);
-    setTimeout(() => syncAttachments(), 0);
+    nativeSetTimeout(() => syncAttachments(), 0);
   }, 0);
+}
+
+/**
+ * Runs before Bun's own handling of an uncaught exception. With no
+ * `uncaughtException` listener at all (the bridge detaches when `globalThis`
+ * has no `error` listener), the process is about to die.
+ */
+function onUncaughtExceptionMonitor(): void {
+  if (process.listenerCount("uncaughtException") === 0 && !isUnderBunTest()) suppressUnload();
 }
 
 function onUncaughtException(error: unknown): void {
@@ -218,8 +258,8 @@ function onUncaughtException(error: unknown): void {
 }
 
 function onUnhandledRejection(reason: unknown, promise: Promise<unknown>): void {
-  const Ctor = (g.PromiseRejectionEvent as typeof PromiseRejectionEventPolyfill | undefined) ??
-    PromiseRejectionEventPolyfill;
+  const Ctor = (g.PromiseRejectionEvent as typeof PromiseRejectionEvent | undefined) ??
+    PromiseRejectionEvent;
   const ev = new Ctor("unhandledrejection", { reason, promise, cancelable: true });
   let notPrevented: boolean;
   try {
@@ -330,7 +370,7 @@ export function installGlobalEvents(): void {
 
   if (typeof g.PromiseRejectionEvent !== "function") {
     Object.defineProperty(globalThis, "PromiseRejectionEvent", {
-      value: PromiseRejectionEventPolyfill,
+      value: PromiseRejectionEvent,
       writable: true,
       enumerable: false,
       configurable: true,
@@ -403,11 +443,11 @@ export function installGlobalEvents(): void {
         wrapper = undefined;
         state.handlerValues.set(type, typeof fn === "function" ? fn : null);
         if (typeof fn === "function") {
+          // Deno's main-thread handlers get the event and their return value
+          // is ignored: unlike HTML, `onerror` returning true (or another
+          // handler returning false) does not cancel the event.
           wrapper = function (this: unknown, ev: Event) {
-            const r = (fn as (e: Event) => unknown).call(globalThis, ev);
-            // HTML: an `onerror` handler returning true cancels the event.
-            if (type === "error" ? r === true : r === false) ev.preventDefault();
-            return r;
+            return (fn as (e: Event) => unknown).call(globalThis, ev);
           };
           originalAdd.call(globalThis, type, wrapper);
         }
@@ -423,6 +463,9 @@ export function installGlobalEvents(): void {
 
   process.on("beforeExit", onBeforeExit);
   process.on("exit", onExit);
+  process.on("uncaughtExceptionMonitor", onUncaughtExceptionMonitor);
+  // Listeners tracked before an uninstall are still registered on globalThis.
+  syncAttachments();
 }
 
 /** Removes every bridge installed by installGlobalEvents(). */
@@ -433,6 +476,7 @@ export function uninstallGlobalEvents(): void {
   detachRejection();
   process.off("beforeExit", onBeforeExit);
   process.off("exit", onExit);
+  process.off("uncaughtExceptionMonitor", onUncaughtExceptionMonitor);
   if (state.originalAdd) {
     Object.defineProperty(globalThis, "addEventListener", {
       value: state.originalAdd,
@@ -458,9 +502,9 @@ export function uninstallGlobalEvents(): void {
     state.handlerValues.delete(type);
   }
   state.definedHandlers = [];
-  for (const [type, set] of state.listeners) {
-    for (const key of [...set]) untrack(type, key);
-  }
+  // Tracked listeners stay tracked: they remain registered on globalThis, and
+  // a later install (e.g. `installDenoGlobal({ force: true })`) must bridge
+  // events to them again.
   if (state.definedPromiseRejectionEvent) {
     delete g.PromiseRejectionEvent;
     state.definedPromiseRejectionEvent = false;

@@ -526,6 +526,20 @@ function checkOpenOptions(options: OpenOptions): void {
   }
 }
 
+/**
+ * Rust's `OpenOptions` refuses `append` with `truncate` (unless `createNew`)
+ * before opening; O_APPEND|O_TRUNC would otherwise truncate the file.
+ */
+function checkAppendTruncate(o: OpenOptions, path: string): void {
+  if (o.append && o.truncate && !o.createNew) {
+    const err = new TypeError(
+      `creating or truncating a file requires write or append access: open '${path}'`,
+    ) as TypeError & { code?: string };
+    err.code = "EINVAL";
+    throw err;
+  }
+}
+
 function resolveOptions(options: OpenOptions | undefined): OpenOptions {
   if (options) {
     checkOpenOptions(options);
@@ -537,6 +551,7 @@ function resolveOptions(options: OpenOptions | undefined): OpenOptions {
 export function openSync(path: string | URL, options?: OpenOptions): FsFile {
   const o = resolveOptions(options);
   const p = toPath(path, "open");
+  checkAppendTruncate(o, p);
   let fd: number;
   try {
     fd = fs.openSync(p, openFlags(o), o.mode ?? 0o666);
@@ -549,6 +564,7 @@ export function openSync(path: string | URL, options?: OpenOptions): FsFile {
 export async function open(path: string | URL, options?: OpenOptions): Promise<FsFile> {
   const o = resolveOptions(options);
   const p = toPath(path, "open");
+  checkAppendTruncate(o, p);
   const fd = await new Promise<number>((resolve, reject) =>
     fs.open(p, openFlags(o), o.mode ?? 0o666, (err, fd) => (err ? reject(mapError(err, "open", p)) : resolve(fd)))
   );

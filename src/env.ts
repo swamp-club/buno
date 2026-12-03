@@ -89,7 +89,9 @@ function checkKey(key: string, emptyMessage: boolean): void {
 function getEnv(key: string): string | undefined {
   const k = String(key);
   checkKey(k, true);
-  return process.env[k];
+  // `process.env` inherits from Object.prototype: without the own-property
+  // check, `get("toString")` would return a function.
+  return Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined;
 }
 
 function setEnv(key: string, value: string): void {

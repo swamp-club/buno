@@ -345,7 +345,9 @@ export function installDenoGlobal(options: InstallOptions = {}): DenoNamespace {
   if ("Deno" in g && g.Deno !== undefined && !options.force) {
     return g.Deno as DenoNamespace;
   }
-  if (installed) uninstallDenoGlobal();
+  // A forced reinstall keeps the program's signal listeners (they belong to
+  // the shared namespace, which stays in place).
+  if (installed) teardown(false);
 
   // Overrides apply to the shared namespace object; uninstall restores them.
   const overridden: [PropertyKey, PropertyDescriptor | undefined][] = [];
@@ -375,13 +377,17 @@ export function installDenoGlobal(options: InstallOptions = {}): DenoNamespace {
 
 /** Removes what `installDenoGlobal()` installed, restoring a replaced `globalThis.Deno`. */
 export function uninstallDenoGlobal(): void {
+  teardown(true);
+}
+
+function teardown(removeSignalListeners: boolean): void {
   if (!installed) return;
   const g = globalThis as Record<string, unknown>;
   const state = installed;
   installed = undefined;
   if (state.globalEvents) uninstallGlobalEvents();
   if (state.timers) uninstallTimerRegistry();
-  proc.removeAllSignalListeners();
+  if (removeSignalListeners) proc.removeAllSignalListeners();
   for (const [name, desc] of state.overridden.reverse()) {
     if (desc) Object.defineProperty(state.installed, name, desc);
     else Reflect.deleteProperty(state.installed, name);

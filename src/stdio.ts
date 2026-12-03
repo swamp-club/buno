@@ -276,12 +276,19 @@ class StdWriter {
 
   get writable(): WritableStream<Uint8Array> {
     if (this.#writable === undefined) {
+      // Closing or aborting the stream closes the resource, as Deno's
+      // `writableStreamForRid` does (later writes and console output throw).
+      const closeResource = () => {
+        if (!this.#closed) this.close();
+      };
       this.#writable = new WritableStream<Uint8Array>({
         write: async (chunk) => {
           const buf = toBytes(chunk);
           let off = 0;
           while (off < buf.byteLength) off += await this.write(buf.subarray(off));
         },
+        close: closeResource,
+        abort: closeResource,
       });
     }
     return this.#writable;
