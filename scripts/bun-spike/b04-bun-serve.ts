@@ -185,6 +185,33 @@ check(
 
 // --- HTTP/2 + HTTP/1.1 upgrade on one TLS server ---------------------------------
 
+/** HTTP/2 GET through node:http2; mirrors curl's `-w "\\n%{http_version}"` output shape. */
+async function h2ViaNode(port: number, caPem: string): Promise<{ stdout: string; via: string; alpn?: string; error?: string }> {
+  const http2 = await import("node:http2");
+  return await new Promise((resolve) => {
+    const client = http2.connect(`https://localhost:${port}`, { ca: caPem });
+    const timer = setTimeout(() => {
+      client.destroy();
+      resolve({ stdout: "", via: "node:http2", error: "timeout" });
+    }, 10_000);
+    client.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ stdout: "", via: "node:http2", error: String(e) });
+    });
+    const req = client.request({ ":path": "/" });
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (d: string) => (body += d));
+    req.on("end", () => {
+      clearTimeout(timer);
+      const alpn = client.alpnProtocol;
+      client.close();
+      resolve({ stdout: `${body}\n${alpn === "h2" ? "2" : String(alpn)}`, via: "node:http2", alpn });
+    });
+    req.end();
+  });
+}
+
 check(
   "http2: true serves HTTP/2 (ALPN) and HTTP/1.1 WebSocket upgrades on one server",
   async () => {
@@ -205,6 +232,10 @@ check(
       const r = await run([curl, "-sS", "--http2", "--cacert", fixtures.caCert, "-w", "\\n%{http_version}", `https://localhost:${srv.port}/`], { timeoutMs: 10_000 });
       h2 = { stdout: r.stdout.trim(), stderr: r.stderr.trim(), exit: r.exitCode };
     }
+    // The Windows runner's curl.exe is built without HTTP/2; use node:http2 as the client there.
+    if (!curl || /does not support/i.test((h2 as { stderr?: string }).stderr ?? "")) {
+      h2 = await h2ViaNode(srv.port!, ca);
+    }
     const ws = await new Promise<string>((resolve) => {
       const sock = new WebSocket(`wss://localhost:${srv.port}/`, { tls: { ca } } as any);
       const t = setTimeout(() => resolve("timeout"), 5000);
@@ -218,11 +249,10 @@ check(
         resolve(`error: ${(e as ErrorEvent).message ?? e.type}`);
       };
     });
-    if (!curl) throw new Skip(`curl missing; ws over same server: ${ws}`);
     const httpVersion = String((h2 as { stdout: string }).stdout).split("\n").at(-1);
     assert(httpVersion === "2", "HTTP/2 negotiated", h2);
     assert(ws === "ws-ok", "HTTP/1.1 WebSocket upgrade on the same server", ws);
-    return { curl: h2, websocket: ws };
+    return { h2client: h2, websocket: ws };
   },
   { timeoutMs: 20_000 },
 );

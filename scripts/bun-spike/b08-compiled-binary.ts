@@ -90,11 +90,14 @@ check(
     source = parse(s.stdout);
     assert(compiled, "compiled app printed info", { stdout: c.stdout, stderr: c.stderr.slice(-600) });
     // Compare resolved paths: on macOS the temp dir is under the /var → /private/var symlink and execPath is resolved.
+    // On Windows, os.tmpdir() can be an 8.3 short path (RUNNER~1) while execPath is the long
+    // path; realpathSync.native resolves both, and the comparison is case-insensitive there.
     const sameFile = (a: string, b: string) => {
+      const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
       try {
-        return realpathSync(a) === realpathSync(b);
+        return norm(realpathSync.native(a)) === norm(realpathSync.native(b));
       } catch {
-        return a === b;
+        return norm(a) === norm(b);
       }
     };
     assert(typeof compiled.execPath === "string" && sameFile(compiled.execPath, exe), "process.execPath is the binary", { execPath: compiled.execPath, exe });

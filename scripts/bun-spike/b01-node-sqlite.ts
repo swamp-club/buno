@@ -2,7 +2,7 @@
  * B1 — `node:sqlite` covers Swamp datastore v3's usage.
  * Modeled on ../swamp/src/infrastructure/datastore_v3/* and persistence/catalog_store.ts.
  */
-import { renameSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { assert, check, done, info, row, tmpDir } from "./lib.ts";
@@ -167,7 +167,21 @@ check("error shape (errcode, code, message)", () => {
   const constraint = sqliteError(() => db.exec("INSERT INTO kv (k, v) VALUES ('a', NULL)"));
   const prepConstraint = sqliteError(() => db.prepare("INSERT INTO kv (k, v) VALUES (?, NULL)").run("z"));
   db.close();
-  const ro = new DatabaseSync(dbPath, { readOnly: true });
+  let ro: DatabaseSync;
+  try {
+    ro = new DatabaseSync(dbPath, { readOnly: true });
+  } catch (e) {
+    // macOS CI (Bun links the system SQLite there): readOnly open of the WAL database failed.
+    const exists = (ext: string) => existsSync(dbPath + ext);
+    assert(false, "readOnly open of a closed WAL database succeeds", {
+      error: String(e),
+      walExists: exists("-wal"),
+      shmExists: exists("-shm"),
+      syntax,
+      constraint,
+      prepConstraint,
+    });
+  }
   const readOnlyWrite = sqliteError(() => ro.exec("INSERT INTO kv (k, v) VALUES ('ro', 'x')"));
   const roRead = ro.prepare("SELECT count(*) AS n FROM kv").get();
   ro.close();
