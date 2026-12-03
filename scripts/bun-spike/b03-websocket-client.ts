@@ -166,7 +166,13 @@ check("explicit { proxy } option routes WebSocket through a proxy", async () => 
 check("Host override reaches the server; which option bypasses env proxy", async () => {
   const c = await childResult();
   const variants = {
-    noOption: { client: c.hostNoOption, serverSaw: hs("/host-noopt"), viaProxy: hitsFor("/host-noopt").length > 0 || hitsFor(`127.0.0.1:${rawPort}`).length > 0 },
+    // Only path-bearing proxy hits are attributable; a CONNECT tunnel to 127.0.0.1:<port> could be any variant
+    // (a proxied variant shows up as a missing serverSaw instead).
+    noOption: {
+      client: c.hostNoOption,
+      serverSaw: hs("/host-noopt"),
+      viaProxy: hitsFor("/host-noopt").length > 0 ? true : hs("/host-noopt") ? false : "unknown (server never saw it; possibly a CONNECT tunnel)",
+    },
     proxyFalse: { client: c.hostProxyFalse, serverSaw: hs("/host-proxy-false") },
     proxyEmpty: { client: c.hostProxyEmpty, serverSaw: hs("/host-proxy-empty") },
   };

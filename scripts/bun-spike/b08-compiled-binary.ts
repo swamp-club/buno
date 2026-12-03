@@ -1,6 +1,7 @@
 /**
  * B8 — `bun build --compile` facts for Deno.execPath/mainModule/build.standalone and the FFI worker.
  */
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { assert, check, done, platform, row, run, runBun, tmpDir } from "./lib.ts";
 
@@ -88,7 +89,15 @@ check(
     const s = await runBun([join(dir, "app.ts"), "extra-arg", onDisk], { cwd: dir, timeoutMs: 20_000 });
     source = parse(s.stdout);
     assert(compiled, "compiled app printed info", { stdout: c.stdout, stderr: c.stderr.slice(-600) });
-    assert(compiled.execPath === exe, "process.execPath is the binary", compiled.execPath);
+    // Compare resolved paths: on macOS the temp dir is under the /var → /private/var symlink and execPath is resolved.
+    const sameFile = (a: string, b: string) => {
+      try {
+        return realpathSync(a) === realpathSync(b);
+      } catch {
+        return a === b;
+      }
+    };
+    assert(typeof compiled.execPath === "string" && sameFile(compiled.execPath, exe), "process.execPath is the binary", { execPath: compiled.execPath, exe });
     const pick = (o: Record<string, any> | null) =>
       o && { BunMain: o.BunMain, importMetaMain: o.importMetaMain, importMetaUrl: o.importMetaUrl, execPath: o.execPath, argv: o.argv, embeddedFiles: o.embeddedFiles };
     return { compiled: pick(compiled), source: pick(source) };

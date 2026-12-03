@@ -215,7 +215,7 @@ check("ATTACH DATABASE (Swamp avoids it under Deno; observe Bun)", () => {
   const db = new DatabaseSync(dbPath);
   const other = join(dir, "other.db");
   const err = sqliteError(() => {
-    db.exec(`ATTACH DATABASE '${other}' AS other`);
+    db.exec(`ATTACH DATABASE '${other.replaceAll("'", "''")}' AS other`);
     db.exec("CREATE TABLE other.t (x); INSERT INTO other.t VALUES (1);");
   });
   let cross: unknown = null;

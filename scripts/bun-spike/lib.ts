@@ -215,9 +215,10 @@ export async function run(
     timedOut = true;
     proc.kill("SIGKILL");
   }, opts.timeoutMs ?? 30_000);
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  const output = captureOutput(proc);
   await proc.exited;
   clearTimeout(timer);
+  const [stdout, stderr] = await drainOutput(output);
   return {
     exitCode: proc.exitCode,
     signalCode: proc.signalCode,
@@ -226,6 +227,48 @@ export async function run(
     timedOut,
     ms: Math.round(performance.now() - start),
   };
+}
+
+/** A child's stdout/stderr, read as it arrives so that what was read survives an abandoned wait. */
+export interface CapturedOutput {
+  done: Promise<unknown>;
+  text(): [string, string];
+}
+
+/** Start reading a piped child's stdout and stderr right away (so a full pipe never blocks the child). */
+export function captureOutput(proc: { stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array> }): CapturedOutput {
+  const collect = (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    const state = { text: "" };
+    const done = (async () => {
+      for await (const chunk of stream) state.text += decoder.decode(chunk, { stream: true });
+      state.text += decoder.decode();
+    })();
+    return { state, done };
+  };
+  const out = collect(proc.stdout);
+  const err = collect(proc.stderr);
+  return { done: Promise.all([out.done, err.done]), text: () => [out.state.text, err.state.text] };
+}
+
+/**
+ * Wait for a child's captured output after it exited. A descendant that inherited the pipes can hold
+ * them open past the child's exit (or SIGKILL), so the wait is bounded instead of hanging the run;
+ * on timeout the output read so far is returned, with a note appended to stderr.
+ */
+export async function drainOutput(output: CapturedOutput, graceMs = 5_000): Promise<[string, string]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), graceMs);
+  });
+  try {
+    const winner = await Promise.race([output.done.then(() => "done" as const, () => "done" as const), timedOut]);
+    const [stdout, stderr] = output.text();
+    if (winner === "done") return [stdout, stderr];
+    return [stdout, `${stderr}\n(output truncated: pipes still open ${graceMs} ms after exit, held by a descendant)`];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Run a TypeScript/JS file (or `-e` code) with the current bun binary. */

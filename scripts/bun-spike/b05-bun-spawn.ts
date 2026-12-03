@@ -116,7 +116,9 @@ check("pre-aborted AbortSignal", async () => {
     // ignores the signal (status { success: true, code: 0 }); Command#output() starts it and kills it with
     // SIGTERM ({ code: 143, signal: "SIGTERM" }). Neither throws.
     denoBaseline: { spawn: "ignores pre-aborted signal, child runs to completion", output: "child killed: code 143, signal SIGTERM" },
-    note: "Bun throws AbortError synchronously; the shim must catch it and emulate Deno (spawn then kill, never throw)",
+    note: syncThrow
+      ? "Bun throws synchronously; the shim must catch it and emulate Deno (spawn then kill, never throw)"
+      : "Bun does not throw; compare the spawned child's fate above with the Deno baseline",
   });
 });
 

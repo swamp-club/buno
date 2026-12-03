@@ -10,15 +10,23 @@
  * Exit status is 1 only when a script ERRORs (crash, timeout, unparsable
  * output). A FAIL is a finding about Bun, not a harness error.
  */
-import { readdirSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { RESULT_MARKER, type RowResult, type Status } from "./lib.ts";
+import { captureOutput, drainOutput, RESULT_MARKER, type RowResult, type Status } from "./lib.ts";
 
 const here = import.meta.dir;
 const args = process.argv.slice(2);
-const onlyArg = args.includes("--only") ? args[args.indexOf("--only") + 1] : undefined;
-const only = onlyArg?.split(",").map((s) => s.trim().toLowerCase());
+const onlyIdx = args.indexOf("--only");
+const onlyArg = onlyIdx >= 0 ? args[onlyIdx + 1] : undefined;
+if (onlyIdx >= 0 && (!onlyArg || onlyArg.startsWith("--"))) {
+  console.error("--only needs a comma-separated list of rows, e.g. --only b04,b07");
+  process.exit(2);
+}
+const only = onlyArg
+  ?.split(",")
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
 const write = !only && !args.includes("--no-write");
 
 /** Per-script wall-clock limits; the default covers most rows. */
@@ -72,9 +80,10 @@ async function runScript(script: string): Promise<ScriptOutcome> {
     timedOut = true;
     proc.kill("SIGKILL");
   }, limit);
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  const output = captureOutput(proc);
   await proc.exited;
   clearTimeout(timer);
+  const [stdout, stderr] = await drainOutput(output);
   const ms = Math.round(performance.now() - start);
   const stderrTail = stderr.trim().split("\n").slice(-15).join("\n") || undefined;
   if (timedOut) return { script, id, verdict: "ERROR", ms, error: `timed out after ${limit} ms`, stderrTail };
@@ -146,12 +155,28 @@ for (const o of outcomes.filter((x) => x.verdict === "ERROR")) {
 
 if (write) {
   const file = join(here, "results", `${env.platform}-${env.arch}-bun${env.bun}.json`);
-  // Normalize machine-specific paths so the committed evidence is portable.
+  // Normalize machine-specific paths so the committed evidence is portable. Paths appear in the JSON
+  // text as written, JSON-escaped (Windows backslashes are doubled) and with forward slashes (file URLs).
   const repo = join(here, "..", "..");
-  const json = JSON.stringify({ env, rows: outcomes }, null, 2)
-    .replaceAll(repo, "<repo>")
-    .replaceAll(tmpdir(), "<tmp>")
-    .replaceAll(homedir(), "~");
+  const normalize = (text: string, path: string, token: string) => {
+    let out = text;
+    for (const form of new Set([JSON.stringify(path).slice(1, -1), path, path.replaceAll("\\", "/")])) out = out.replaceAll(form, token);
+    return out;
+  };
+  // Resolved forms first: on macOS tmpdir() is /var/folders/... but children often report /private/var/folders/...,
+  // which would otherwise normalize to "/private<tmp>".
+  const real = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return path;
+    }
+  };
+  let json = JSON.stringify({ env, rows: outcomes }, null, 2);
+  for (const [path, token] of [[repo, "<repo>"], [tmpdir(), "<tmp>"], [homedir(), "~"]] as const) {
+    json = normalize(json, real(path), token);
+    json = normalize(json, path, token);
+  }
   await Bun.write(file, json + "\n");
   console.error(`\nwrote ${file}`);
 }

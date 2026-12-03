@@ -116,9 +116,17 @@ check("tls.ca adds to or replaces the default roots", async () => {
     await res.arrayBuffer();
     return info({ caReplacesDefaultRoots: false, note: "public site still verifies with tls.ca set → additive" });
   } catch (e) {
+    const message = (e as Error).message;
+    const code = String((e as { code?: unknown }).code ?? "");
+    // Only a verification failure says the roots were replaced; anything else (timeout, reset) is inconclusive.
+    // A hostname/altname mismatch mentions "certificate" too but says nothing about which roots are trusted.
+    const certFailure = /certificate|issuer|verify|self[- ]signed/i.test(message) || /CERT|ISSUER/i.test(code);
+    if (!certFailure || /altname|hostname/i.test(`${message} ${code}`)) {
+      return info({ caReplacesDefaultRoots: "inconclusive", error: message, code, note: "public fetch failed for a non-certificate reason" });
+    }
     return info({
       caReplacesDefaultRoots: true,
-      error: (e as Error).message,
+      error: message,
       note: "tls.ca replaces roots; shim must pass [...tls.rootCertificates, ...caCerts] to match Deno's additive caCerts",
     });
   }

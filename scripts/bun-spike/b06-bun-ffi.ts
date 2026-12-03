@@ -29,15 +29,22 @@ function tryDlopen(lib: string, symbols: Record<string, unknown>): { ok: true; l
 check("Deno type names accepted by bun:ffi (usize, isize, buffer, pointer, u64, i64)", () => {
   const lib = platform.windows ? "kernel32.dll" : platform.darwin ? "libSystem.B.dylib" : LIBC;
   const sym = platform.windows ? "GetCurrentProcessId" : "getpid";
-  const names = ["i32", "u32", "i64", "u64", "usize", "isize", "pointer", "buffer"];
+  // The roles Swamp's tables use each name in (results: i32/u32/i64/isize/pointer; params: + buffer/u64/usize).
+  const resultNames = ["i32", "u32", "i64", "u64", "usize", "isize", "pointer"];
+  const paramNames = ["i32", "u32", "u64", "usize", "pointer", "buffer"];
   const out: Record<string, string> = {};
-  for (const t of names) {
-    const asParam = tryDlopen(lib, { [sym]: { args: [], returns: t } });
-    out[`result:${t}`] = asParam.ok ? "ok" : asParam.error;
-    if (asParam.ok) asParam.lib.close();
-  }
-  const isizeOk = out["result:isize"] === "ok";
-  return isizeOk ? out : info({ ...out, note: "isize not accepted → shim maps isize→i64 (and usize→u64)" });
+  const probe = (key: string, def: { args: string[]; returns: string }) => {
+    // Binding only; the symbol is never called with the probe signature.
+    const r = tryDlopen(lib, { [sym]: def });
+    out[key] = r.ok ? "ok" : r.error;
+    if (r.ok) r.lib.close();
+  };
+  for (const t of resultNames) probe(`result:${t}`, { args: [], returns: t });
+  for (const t of paramNames) probe(`param:${t}`, { args: [t], returns: "i32" });
+  const rejected = Object.entries(out)
+    .filter(([, v]) => v !== "ok")
+    .map(([k]) => k);
+  return rejected.length === 0 ? out : info({ ...out, rejected, note: "rejected names need a translation in the shim (e.g. isize→i64, usize→u64)" });
 });
 
 // --- Linux tables (process.ts / process_ancestry.ts) ---------------------------------------
@@ -158,7 +165,7 @@ check("null for a pointer argument; 'ptr' params accept TypedArray or null (buff
   return { subarrayOffsetKept: offsetKept, timeNull: t, ptrParamTypedArray: viaTyped, ptrParamNull: viaNull, workaround: "declare Deno 'buffer' params as 'ptr' in Bun so null passes through" };
 });
 
-check("missing library throws; lib.close() then call", () => {
+check("missing library throws", () => {
   let missing: string;
   try {
     dlopen("libdefinitely-not-here.so.9", { x: { args: [], returns: "void" } });
@@ -256,8 +263,9 @@ check("macOS process_ancestry LIBPROC_SYMBOLS (proc_pidinfo u64 0n, proc_pidpath
   const pl = lib.symbols.proc_pidpath(process.pid, path, path.length);
   lib.close();
   const dv = new DataView(info136.buffer);
-  const pid = dv.getUint32(16, true); // pbi_pid
-  const ppid = dv.getUint32(20, true); // pbi_ppid
+  // struct proc_bsdinfo: pbi_flags, pbi_status, pbi_xstatus, pbi_pid (12), pbi_ppid (16); Swamp's PBI_PID_OFFSET = 12.
+  const pid = dv.getUint32(12, true); // pbi_pid
+  const ppid = dv.getUint32(16, true); // pbi_ppid
   assert(n === 136 && pid === process.pid, "proc_pidinfo", { n, pid });
   return { pid, ppid, path: new TextDecoder().decode(path.subarray(0, pl)) };
 });

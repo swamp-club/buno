@@ -105,16 +105,21 @@ const rec = (path, missing, kind) => {
   if (missing) t.missing = true;
 };
 const osMap = { win32: "windows", darwin: "darwin", linux: "linux" };
+const targetSuffix = { win32: "pc-windows-msvc", darwin: "apple-darwin", linux: "unknown-linux-gnu" };
+const buildArch = process.arch === "arm64" ? "aarch64" : "x86_64";
 const backing = {};
 Object.defineProperties(backing, Object.getOwnPropertyDescriptors(seed));
+// The seed's args getter would expose this sniffer's own argv (spec, mode, smoke) to the packages.
+Object.defineProperty(backing, "args", { value: [], writable: true, enumerable: true, configurable: true });
 Object.assign(backing, {
   version: { deno: "2.9.8", v8: "14.0.0", typescript: "5.9.2" },
-  build: { os: osMap[process.platform] ?? process.platform, arch: process.arch === "arm64" ? "aarch64" : "x86_64", target: "x86_64-unknown-linux-gnu", standalone: false },
+  build: { os: osMap[process.platform] ?? process.platform, arch: buildArch, target: buildArch + "-" + (targetSuffix[process.platform] ?? "unknown"), standalone: false },
   pid: process.pid,
   noColor: !!process.env.NO_COLOR,
   execPath: () => process.execPath,
 });
 const wrapped = new WeakMap();
+const unwrapped = new WeakMap();
 function wrap(target, path) {
   if (wrapped.has(target)) return wrapped.get(target);
   const p = new Proxy(target, {
@@ -137,10 +142,12 @@ function wrap(target, path) {
     },
     apply(t, thisArg, args) {
       rec(path + "()", false, "call");
-      return Reflect.apply(t, wrapped.get(thisArg) === thisArg ? thisArg : thisArg, args);
+      // Call with the real receiver: methods using private fields or internal slots reject a Proxy receiver.
+      return Reflect.apply(t, unwrapped.get(thisArg) ?? thisArg, args);
     },
   });
   wrapped.set(target, p);
+  unwrapped.set(p, target);
   return p;
 }
 if (mode === "deno") Object.defineProperty(globalThis, "Deno", { value: wrap(backing, ""), writable: true, configurable: true, enumerable: false });
@@ -215,9 +222,15 @@ check(
     const brokenByDeno = Object.entries(results)
       .filter(([, r]) => r.none?.imported && (!r.deno?.imported || (r.none.smoke === "ok" && r.deno?.smoke !== "ok")))
       .map(([spec, r]) => ({ spec, importError: r.deno?.importError, smoke: r.deno?.smoke }));
+    // Import or smoke failures without Deno too (e.g. Deno-only @std packages): not counted as broken by Deno,
+    // but reported with the error seen under the partial Deno.
     const failsEitherWay = Object.entries(results)
-      .filter(([, r]) => !r.none?.imported)
-      .map(([spec, r]) => ({ spec, error: r.none?.importError }));
+      .filter(([, r]) => !r.none?.imported || (r.none.smoke !== undefined && r.none.smoke !== "ok"))
+      .map(([spec, r]) => ({
+        spec,
+        withoutDeno: r.none?.imported ? r.none.smoke : r.none?.importError,
+        withDeno: r.deno?.imported ? r.deno.smoke : r.deno?.importError,
+      }));
     assert(brokenByDeno.length === 0, "no package breaks only because globalThis.Deno exists", { brokenByDeno });
     return { probed: PROBES.length, brokenByDeno, failsWithoutDenoToo: failsEitherWay };
   },
