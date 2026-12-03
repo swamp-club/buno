@@ -94,3 +94,43 @@ export function assertThrows(
   }
   throw new AssertionError("expected function to throw");
 }
+
+export async function assertRejects(
+  fn: () => Promise<unknown>,
+  // deno-lint-ignore no-explicit-any
+  ctor?: abstract new (...args: any[]) => unknown,
+  msgIncludes?: string,
+): Promise<unknown> {
+  let promise: Promise<unknown>;
+  try {
+    promise = fn();
+  } catch (err) {
+    throw new AssertionError(`expected a rejection, but the function threw synchronously: ${String(err)}`);
+  }
+  try {
+    await promise;
+  } catch (err) {
+    if (ctor && !(err instanceof ctor)) {
+      throw new AssertionError(`expected ${ctor.name} to be rejected, got ${show(err)} (${String(err)})`);
+    }
+    if (msgIncludes !== undefined) {
+      const m = err instanceof Error ? err.message : String(err);
+      if (!m.includes(msgIncludes)) {
+        throw new AssertionError(`expected error message to include ${show(msgIncludes)}, got ${show(m)}`);
+      }
+    }
+    return err;
+  }
+  throw new AssertionError("expected promise to reject");
+}
+
+/** The thrown error's class name and message, for exact comparisons. */
+export function errorShape(fn: () => unknown): [string, string] {
+  try {
+    fn();
+  } catch (err) {
+    const e = err as Error;
+    return [e?.constructor?.name ?? typeof err, e?.message ?? String(err)];
+  }
+  throw new AssertionError("expected function to throw");
+}

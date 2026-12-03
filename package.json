@@ -14,7 +14,9 @@
     "test:differential": "bun scripts/run-differential-tests.ts",
     "test:conformance": "bun scripts/run-deno-conformance.ts",
     "typecheck": "bunx tsc --noEmit",
-    "spike": "bun scripts/bun-spike/run-all.ts"
+    "spike": "bun scripts/bun-spike/run-all.ts",
+    "test:swamp-compat": "bun scripts/run-swamp-compat.ts",
+    "audit:surface": "bun scripts/audit-surface.ts"
   },
   "devDependencies": {
     "@std/assert": "npm:@jsr/std__assert@1.0.19",
@@ -26,7 +28,9 @@
     "@std/path": "npm:@jsr/std__path@1.1.4",
     "@std/testing": "npm:@jsr/std__testing@1.0.17",
     "@types/bun": "latest",
-    "typescript": "^5.8.0"
+    "fast-check": "3.23.2",
+    "typescript": "^5.8.0",
+    "zod": "4.6.7"
   },
   "engines": {
     "bun": ">=1.4.5"

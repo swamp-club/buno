@@ -1,5 +1,5 @@
 {
-  "$comment": "Upstream Deno unit conformance manifest (item 46 §7.1). Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime.",
+  "$comment": "Upstream Deno unit conformance manifest (item 46 \u00a77.1). Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime.",
   "deno": "v2.9.8",
   "repository": "https://github.com/denoland/deno.git",
   "fixtures": [
@@ -9,13 +9,902 @@
     "tests/testdata/symlink_to_subdir",
     "tests/testdata/run/textproto.ts",
     "tests/testdata/too_big_a_file.txt",
-    "tests/testdata/too_big_a_file_2.txt"
+    "tests/testdata/too_big_a_file_2.txt",
+    "README.md",
+    "cli/main.rs"
   ],
   "files": {
     "error_test.ts": {
       "subsystem": "errors",
       "phase": 0,
       "tests": {}
+    },
+    "read_file_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "readFileSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "readFilePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "read_text_file_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "readTextFileSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "readTextFilePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "write_file_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "writeFileSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "writeFilePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "write_text_file_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "writeTextFileSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "writeTextFilePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "files_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "openSyncChangingOptionsChecksConvertedAccess": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "openChangingOptionsChecksConvertedAccess": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "writePermFailure": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "readPermFailure": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "readWritePermFailure": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "fsFileLockFileSync": {
+          "status": "skip",
+          "tag": "hang",
+          "reason": "FsFile locks arrive in Phase 2 (item 29); the locking child never returns"
+        },
+        "fsFileLockFileAsync": {
+          "status": "skip",
+          "tag": "hang",
+          "reason": "FsFile locks arrive in Phase 2 (item 29); the locking child never returns"
+        },
+        "fsFileTryLockSync": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "FsFile.tryLock/unlock arrive in Phase 2 (item 29)"
+        },
+        "fsFileTryLockAsync": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "FsFile.tryLock/unlock arrive in Phase 2 (item 29)"
+        },
+        "fsFileTryLockSharedSync": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "FsFile.tryLock/unlock arrive in Phase 2 (item 29)"
+        }
+      }
+    },
+    "stat_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "statSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "lstatSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "statPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "lstatPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "fsFileStatFailPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "mkdir_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "mkdirSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "remove_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "removePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "removeAllPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "removeUnixSocketSuccess": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listen (Unix transport), which arrives in Phase 2 (item 28)"
+        }
+      }
+    },
+    "rename_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "renameSyncReadPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "renameSyncWritePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "copy_file_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "copyFileSyncPerm1": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "copyFileSyncPerm2": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "copyFilePerm1": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "copyFilePerm2": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "copyFileProc": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        }
+      }
+    },
+    "chmod_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "chmodSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "chmodPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "chown_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "chownNoWritePermission": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "utime_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "fsFileUtimeFailPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "fsFileUtimeSyncFailPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "utimeSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "truncate_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "truncateSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "truncatePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "link_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "linkSyncReadPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "linkSyncWritePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "linkReadPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "linkWritePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "symlink_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "symlinkSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "symlinkNoFullWritePermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "symlinkNoFullReadPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        }
+      }
+    },
+    "read_link_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "readLinkSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "readLinkPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "real_path_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "realPathSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "realPathPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "read_dir_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "readDirSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "readDirPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "make_temp_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {
+        "makeTempDirSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "makeTempFileSyncPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "dir_test.ts": {
+      "subsystem": "fs",
+      "phase": 1,
+      "tests": {}
+    },
+    "os_test.ts": {
+      "subsystem": "process-os",
+      "phase": 1,
+      "tests": {
+        "envPerm1": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "envPerm2": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "execPath": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "procRequiresAllowAll": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "loadavgPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "hostnamePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "releasePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "osUptimePerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
+    },
+    "build_test.ts": {
+      "subsystem": "process-os",
+      "phase": 1,
+      "tests": {}
+    },
+    "version_test.ts": {
+      "subsystem": "process-os",
+      "phase": 1,
+      "tests": {}
+    },
+    "umask_test.ts": {
+      "subsystem": "process-os",
+      "phase": 1,
+      "tests": {
+        "umaskRequiresSysPermission": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "processUmaskRequiresSysPermission": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "workerWithoutSysPermissionCannotUseUmask": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        }
+      }
+    },
+    "network_interfaces_test.ts": {
+      "subsystem": "process-os",
+      "phase": 1,
+      "tests": {}
+    },
+    "command_test.ts": {
+      "subsystem": "process-os",
+      "phase": 1,
+      "tests": {
+        "commandPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "commandSyncPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "commandLoaderEnvValueValidation": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "commandWithCwdIsAsync": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses FsFile.lock, which arrives in Phase 2 (item 29)"
+        }
+      }
+    },
+    "signal_test.ts": {
+      "subsystem": "process-os",
+      "phase": 1,
+      "tests": {
+        "workerSignalListenerIsRemovedOnTerminate": {
+          "status": "skip",
+          "tag": "hang",
+          "reason": "Bun Workers do not get the Deno namespace (no preload in workers), so the worker never registers and the child waits forever"
+        }
+      }
+    },
+    "tty_test.ts": {
+      "subsystem": "stdio-inspect-timers-permissions",
+      "phase": 1,
+      "tests": {}
+    },
+    "tty_color_test.ts": {
+      "subsystem": "stdio-inspect-timers-permissions",
+      "phase": 1,
+      "tests": {}
+    },
+    "stdio_test.ts": {
+      "subsystem": "stdio-inspect-timers-permissions",
+      "phase": 1,
+      "tests": {}
+    },
+    "console_test.ts": {
+      "subsystem": "stdio-inspect-timers-permissions",
+      "phase": 1,
+      "tests": {
+        "consoleHasRightInstance": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestAssertShouldNotThrowError": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyComplexObjects": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyComplexObjectsWithEscapedSequences": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyQuotes": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyLongStrings": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyCircular": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyToStringTagGetterThrows": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyMultipleCircular": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyFunctionWithPrototypeRemoved": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyFunctionWithProperties": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyWithDepth": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyLargeObject": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyIterable": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyIterableWhenGrouped": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestIteratorValueAreNotConsumed": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyPromises": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestStringifyIntlLocale": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithCustomInspector": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithCustomInspectorUsingInspectFunc": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithCustomInspectorError": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithCustomInspectFunction": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithIntegerFormatSpecifier": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithFloatFormatSpecifier": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithStringFormatSpecifier": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithObjectFormatSpecifier": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithJsonFormatSpecifier": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithStyleSpecifier": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleParseCssColor": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleParseCss": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleCssToAnsi": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWithVariousOrInvalidFormatSpecifier": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestCallToStringOnLabel": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestError": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestClear": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleDetachedLog": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleGroup": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleGroupDir": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleGroupWarn": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleGroupForwardsLabelToWrappedLog": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTable": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowError": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInvalidCssColorsAreGiven": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInvalidDateIsPassed": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInputIsProxiedSet": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInputIsProxiedMap": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInputIsProxiedTypedArray": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogWhenCauseIsAssignedShouldNotPrintCauseTwice": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogCauseNotFilteredOnNonError": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInputIsProxiedRegExp": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInputIsProxiedDate": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleLogShouldNotThrowErrorWhenInputIsProxiedError": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleDir": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleDirXml": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTrace": {
+          "status": "skip",
+          "tag": "deno-internal",
+          "reason": "needs a Deno[Deno.internal] helper (Console, inspectArgs, parseCss, cssToAnsi) that buno does not expose"
+        },
+        "consoleTestWeakSetAndWeakMapWithShowHidden": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node's formatter cannot show WeakSet/WeakMap entries (showHidden)"
+        },
+        "inspectTrailingComma": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node's formatter has no trailingComma option"
+        },
+        "inspectDeepEmptyArray": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node's formatter has no trailingComma option"
+        },
+        "inspectAggregateError": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node prints an AggregateError's stack and errors differently"
+        },
+        "inspectLargeArrayBuffer": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "JavaScriptCore cannot allocate an ArrayBuffer over 4 GiB (RangeError: Out of memory)"
+        }
+      }
+    },
+    "permissions_test.ts": {
+      "subsystem": "stdio-inspect-timers-permissions",
+      "phase": 1,
+      "tests": {
+        "permissionDevTtyWriteBlocked": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "permissionNetInvalidHost": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "runs with net/sys withheld (permissions: { net: [] }); Deno validates hosts and kinds only then, and buno's default is allow-all"
+        },
+        "permissionNetInvalidHostSync": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "runs with net/sys withheld (permissions: { net: [] }); Deno validates hosts and kinds only then, and buno's default is allow-all"
+        },
+        "permissionSysInvalidKind": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "runs with net/sys withheld (permissions: { net: [] }); Deno validates hosts and kinds only then, and buno's default is allow-all"
+        },
+        "permissionSysInvalidKindSync": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "runs with net/sys withheld (permissions: { net: [] }); Deno validates hosts and kinds only then, and buno's default is allow-all"
+        }
+      }
+    },
+    "timers_test.ts": {
+      "subsystem": "stdio-inspect-timers-permissions",
+      "phase": 1,
+      "tests": {},
+      "filter": "^unrefTimer"
     }
   }
 }

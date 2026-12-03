@@ -1,0 +1,586 @@
+/**
+ * `Deno.Command`, `Deno.ChildProcess`, `Deno.spawn`, `Deno.spawnAndWait`,
+ * `Deno.spawnAndWaitSync`, and `Deno.kill` over `Bun.spawn` /
+ * `Bun.spawnSync` (item 46 §3.5, B5). Loaded lazily by src/deno.ts.
+ *
+ * Measured on Deno 2.9.8:
+ * - `output()`/`outputSync()` default to `stdin: "null"`, `stdout`/`stderr:
+ *   "piped"`; `spawn()` defaults all three to `"inherit"`. Bun's own
+ *   defaults match neither, so all three are always passed.
+ * - `output()`/`outputSync()` with `stdin: "piped"` throw `TypeError`.
+ * - A missing executable throws `NotFound` (`Failed to spawn '<cmd>':
+ *   entity not found`) synchronously from `spawn()`/`outputSync()` and as a
+ *   rejection from `output()`.
+ * - `status` and the output's `success`/`code`/`signal` come from a
+ *   null-prototype object; a signal death reports `code: 128 + signo`.
+ * - A pre-aborted `signal` is ignored by `spawn()` (the child runs) and
+ *   kills the child from `output()`; Bun's `spawn` would throw instead.
+ * - Reading an unpiped `stdout`/`stderr` throws `TypeError`.
+ */
+
+import { type Stats, statSync } from "node:fs";
+import { isAbsolute, resolve as resolvePath } from "node:path";
+import { errorClassForCode, formatOsErrorMessage, NotFound, pathFromURL } from "./errors.ts";
+import { kill as processKill, signalNumber } from "./process.ts";
+
+type Stdio = "inherit" | "piped" | "null";
+
+export interface CommandOptions {
+  args?: string[];
+  cwd?: string | URL;
+  clearEnv?: boolean;
+  env?: Record<string, string>;
+  uid?: number;
+  gid?: number;
+  signal?: AbortSignal;
+  stdin?: Stdio;
+  stdout?: Stdio;
+  stderr?: Stdio;
+  windowsRawArguments?: boolean;
+  detached?: boolean;
+}
+
+export interface CommandStatus {
+  success: boolean;
+  code: number;
+  signal: string | null;
+}
+
+export interface CommandOutput extends CommandStatus {
+  readonly stdout: Uint8Array;
+  readonly stderr: Uint8Array;
+}
+
+const isWindows = process.platform === "win32";
+
+function bunStdio(v: Stdio | undefined, fallback: Stdio): "inherit" | "pipe" | "ignore" {
+  const s = v ?? fallback;
+  switch (s) {
+    case "inherit":
+      return "inherit";
+    case "piped":
+      return "pipe";
+    case "null":
+      return "ignore";
+    default:
+      throw new TypeError(`Invalid stdio option: ${String(s)}`);
+  }
+}
+
+function makeStatus(exitCode: number | null, signalCode: string | null): CommandStatus {
+  const status = Object.create(null) as CommandStatus;
+  if (signalCode) {
+    const signo = signalNumber(signalCode) ?? 0;
+    status.success = false;
+    status.code = 128 + signo;
+    status.signal = signalCode;
+  } else {
+    status.success = exitCode === 0;
+    status.code = exitCode ?? 1;
+    status.signal = null;
+  }
+  return status;
+}
+
+function makeOutput(status: CommandStatus, stdout: Uint8Array | null, stderr: Uint8Array | null): CommandOutput {
+  return {
+    success: status.success,
+    code: status.code,
+    signal: status.signal,
+    get stdout(): Uint8Array {
+      if (stdout == null) throw new TypeError("Cannot get 'stdout': 'stdout' is not piped");
+      return stdout;
+    },
+    get stderr(): Uint8Array {
+      if (stderr == null) throw new TypeError("Cannot get 'stderr': 'stderr' is not piped");
+      return stderr;
+    },
+  };
+}
+
+function plainBytes(buf: Uint8Array | undefined | null): Uint8Array {
+  if (!buf) return new Uint8Array(0);
+  if (Object.getPrototypeOf(buf) === Uint8Array.prototype) return buf;
+  return new Uint8Array(buf.buffer as ArrayBuffer, buf.byteOffset, buf.byteLength);
+}
+
+interface Prepared {
+  cmd: string[];
+  cwd: string | undefined;
+  env: Record<string, string>;
+  original: string;
+  options: CommandOptions;
+}
+
+// The output path must survive user code that replaces `Promise.prototype.then`
+// or `Array.prototype[Symbol.iterator]` (upstream commandWithPrototypePollution),
+// so it uses index loops and `await`, never spreads, destructuring, `for…of`
+// over arrays, `Promise.all`, or `.then`.
+
+function ownEntries(o: Record<string, unknown>): [string, unknown][] {
+  const keys = Object.keys(o);
+  const out: [string, unknown][] = [];
+  for (let i = 0; i < keys.length; i++) out[out.length] = [keys[i]!, o[keys[i]!]];
+  return out;
+}
+
+function prepare(command: string | URL, options: CommandOptions | undefined): Prepared {
+  const o = options ?? {};
+  const original = command instanceof URL ? pathFromURL(command) : String(command);
+  const rawArgs = o.args ?? [];
+  const cwd = o.cwd === undefined ? undefined : pathFromURL(o.cwd);
+  // Deno passes the environment as it is now (including Deno.env.set and
+  // deletions), so it is always built from process.env; Bun would otherwise
+  // inherit the environment the process started with.
+  const env: Record<string, string> = {};
+  if (!o.clearEnv) {
+    const base = ownEntries(process.env as Record<string, unknown>);
+    for (let i = 0; i < base.length; i++) {
+      const v = base[i]![1];
+      if (v !== undefined) env[base[i]![0]] = String(v);
+    }
+  }
+  if (o.env) {
+    const extra = ownEntries(o.env);
+    for (let i = 0; i < extra.length; i++) env[extra[i]![0]] = String(extra[i]![1]);
+  }
+  let resolved = original;
+  if (!/[\\/]/.test(original)) {
+    // A bare name is looked up on the child's PATH, falling back to ours (as
+    // Deno does when a cleared environment has no PATH).
+    const PATH = env.PATH ?? env.Path ?? process.env.PATH ?? process.env.Path;
+    const found = Bun.which(original, { PATH, cwd });
+    if (found) resolved = found;
+  } else if (cwd !== undefined && !isAbsolute(original)) {
+    // A relative path with a separator is relative to the child's cwd.
+    resolved = resolvePath(cwd, original);
+  }
+  const cmd: string[] = [resolved];
+  for (let i = 0; i < rawArgs.length; i++) cmd[cmd.length] = String(rawArgs[i]);
+  return { cmd, cwd, env, original, options: o };
+}
+
+/**
+ * The async spawn paths (`spawn()`, `output()`) check `cwd` first and report
+ * `NotFound` with Deno's wording; `outputSync()` reports the OS error.
+ */
+function checkCwd(p: Prepared): void {
+  if (p.cwd === undefined) return;
+  let st: Stats;
+  try {
+    st = statSync(p.cwd);
+  } catch {
+    throw new NotFound(`Failed to spawn '${p.cmd[0]}': No such cwd '${p.cwd}'`);
+  }
+  if (!st.isDirectory()) {
+    throw new NotFound(`Failed to spawn '${p.cmd[0]}': cwd is not a directory '${p.cwd}'`);
+  }
+}
+
+/** Deno's spawn failure: `Failed to spawn '<cmd>': <reason>`. */
+function spawnError(err: unknown, p: Prepared): unknown {
+  const e = err as { code?: string; errno?: number; message?: string };
+  const code = typeof e?.code === "string" ? e.code : undefined;
+  if (!code) return err;
+  let message: string;
+  if (/^Executable not found/.test(e.message ?? "")) {
+    message = `Failed to spawn '${p.original}': entity not found`;
+  } else {
+    message = `Failed to spawn '${p.cmd[0]}': ${formatOsErrorMessage(code, undefined, undefined, undefined, e.errno)}`;
+  }
+  const Ctor = errorClassForCode(code);
+  const mapped = new Ctor(message) as Error & { code?: string };
+  mapped.code = code;
+  return mapped;
+}
+
+interface SpawnSpec {
+  stdin: Stdio;
+  stdout: Stdio;
+  stderr: Stdio;
+}
+
+function bunSpawn(p: Prepared, spec: SpawnSpec): Bun.Subprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore"> {
+  const o = p.options;
+  const opts: Record<string, unknown> = {
+    cwd: p.cwd,
+    env: p.env,
+    stdin: bunStdio(spec.stdin, spec.stdin),
+    stdout: bunStdio(spec.stdout, spec.stdout),
+    stderr: bunStdio(spec.stderr, spec.stderr),
+    windowsVerbatimArguments: !!o.windowsRawArguments,
+    detached: !!o.detached,
+  };
+  if (!isWindows) {
+    if (o.uid !== undefined) opts.uid = o.uid;
+    if (o.gid !== undefined) opts.gid = o.gid;
+  }
+  try {
+    // deno-lint-ignore no-explicit-any
+    return Bun.spawn(p.cmd, opts as any) as any;
+  } catch (err) {
+    throw spawnError(err, p);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ReadableStreamWithCollectors
+
+export class ReadableStreamWithCollectors extends ReadableStream<Uint8Array> {
+  async arrayBuffer(): Promise<ArrayBuffer> {
+    const bytes = await collect(this);
+    return bytes.buffer.byteLength === bytes.byteLength
+      ? (bytes.buffer as ArrayBuffer)
+      : (bytes.slice().buffer as ArrayBuffer);
+  }
+  async bytes(): Promise<Uint8Array<ArrayBuffer>> {
+    return await collect(this);
+  }
+  async json(): Promise<unknown> {
+    return JSON.parse(new TextDecoder().decode(await collect(this)));
+  }
+  async text(): Promise<string> {
+    return new TextDecoder().decode(await collect(this));
+  }
+}
+
+async function collect(stream: { getReader(): unknown }): Promise<Uint8Array<ArrayBuffer>> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = stream.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return out;
+}
+
+function wrapReadable(source: ReadableStream<Uint8Array>): ReadableStreamWithCollectors {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const getReader = () => (reader ??= source.getReader() as unknown as ReadableStreamDefaultReader<Uint8Array>);
+  return new ReadableStreamWithCollectors({
+    async pull(controller) {
+      try {
+        const { done, value } = await getReader().read();
+        if (done) controller.close();
+        else controller.enqueue(plainBytes(value));
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+    async cancel(reason) {
+      await getReader().cancel(reason).catch(() => {});
+    },
+  });
+}
+
+function wrapWritable(sink: Bun.FileSink): WritableStream<Uint8Array> {
+  return new WritableStream<Uint8Array>({
+    async write(chunk) {
+      sink.write(chunk);
+      await sink.flush();
+    },
+    async close() {
+      await sink.end();
+    },
+    async abort() {
+      try {
+        await sink.end();
+      } catch {
+        // ignore
+      }
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// ChildProcess
+
+const illegalConstructorKey = Symbol("illegalConstructorKey");
+
+interface ChildInit {
+  proc: Bun.Subprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore">;
+  spec: SpawnSpec;
+  signal: AbortSignal | undefined;
+}
+
+export class ChildProcess implements AsyncDisposable {
+  #proc: ChildInit["proc"];
+  #pid: number;
+  #stdin: WritableStream<Uint8Array> | null = null;
+  #stdout: ReadableStreamWithCollectors | null = null;
+  #stderr: ReadableStreamWithCollectors | null = null;
+  #status: Promise<CommandStatus>;
+  #waitComplete = false;
+
+  get pid(): number {
+    return this.#pid;
+  }
+
+  get stdin(): WritableStream<Uint8Array> {
+    if (this.#stdin == null) throw new TypeError("Cannot get 'stdin': 'stdin' is not piped");
+    return this.#stdin;
+  }
+
+  get stdout(): ReadableStreamWithCollectors {
+    if (this.#stdout == null) throw new TypeError("Cannot get 'stdout': 'stdout' is not piped");
+    return this.#stdout;
+  }
+
+  get stderr(): ReadableStreamWithCollectors {
+    if (this.#stderr == null) throw new TypeError("Cannot get 'stderr': 'stderr' is not piped");
+    return this.#stderr;
+  }
+
+  constructor(key: unknown = null, init: ChildInit | null = null) {
+    if (key !== illegalConstructorKey || !init) {
+      throw new TypeError("Illegal constructor");
+    }
+    const { proc, spec, signal } = init;
+    this.#proc = proc;
+    this.#pid = proc.pid;
+    if (spec.stdin === "piped") this.#stdin = wrapWritable(proc.stdin as Bun.FileSink);
+    if (spec.stdout === "piped") this.#stdout = wrapReadable(proc.stdout as ReadableStream<Uint8Array>);
+    if (spec.stderr === "piped") this.#stderr = wrapReadable(proc.stderr as ReadableStream<Uint8Array>);
+
+    const onAbort = () => {
+      try {
+        this.kill("SIGTERM");
+      } catch {
+        // ignore (denoland/deno#27112)
+      }
+    };
+    // Like Deno, a signal that is already aborted is ignored by spawn().
+    if (signal && !signal.aborted) signal.addEventListener("abort", onAbort, { once: true });
+    this.#status = proc.exited.then(() => {
+      signal?.removeEventListener("abort", onAbort);
+      this.#waitComplete = true;
+      return makeStatus(proc.exitCode, proc.signalCode === null ? null : String(proc.signalCode));
+    });
+  }
+
+  get status(): Promise<CommandStatus> {
+    return this.#status;
+  }
+
+  async output(): Promise<CommandOutput> {
+    if (this.#stdout?.locked) throw new TypeError("Cannot collect output: 'stdout' is locked");
+    if (this.#stderr?.locked) throw new TypeError("Cannot collect output: 'stderr' is locked");
+    const [status, stdout, stderr] = await Promise.all([
+      this.#status,
+      this.#stdout ? collect(this.#stdout) : null,
+      this.#stderr ? collect(this.#stderr) : null,
+    ]);
+    return makeOutput(status, stdout, stderr);
+  }
+
+  kill(signo: string | number = "SIGTERM"): void {
+    if (this.#waitComplete) throw new TypeError("Child process has already terminated");
+    let n: number;
+    if (typeof signo === "number") n = signo;
+    else {
+      const s = signalNumber(String(signo));
+      if (s === undefined) throw new TypeError(`Invalid signal: ${String(signo)}`);
+      n = s;
+    }
+    this.#proc.kill(n);
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    try {
+      if (!this.#waitComplete) this.#proc.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+    await this.#status;
+  }
+
+  ref(): void {
+    this.#proc.ref();
+  }
+
+  unref(): void {
+    this.#proc.unref();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Command
+
+function spawnChild(command: string | URL, options: CommandOptions | undefined): ChildProcess {
+  const p = prepare(command, options);
+  checkCwd(p);
+  const spec: SpawnSpec = {
+    stdin: options?.stdin ?? "inherit",
+    stdout: options?.stdout ?? "inherit",
+    stderr: options?.stderr ?? "inherit",
+  };
+  const proc = bunSpawn(p, spec);
+  return new ChildProcess(illegalConstructorKey, { proc, spec, signal: options?.signal });
+}
+
+/**
+ * `Command#output()`: the child is spawned synchronously, so a spawn failure
+ * throws from `output()` itself (as Deno's op does), and the rest is async.
+ */
+function spawnOutput(command: string | URL, options: CommandOptions | undefined): Promise<CommandOutput> {
+  const p = prepare(command, options);
+  checkCwd(p);
+  const spec: SpawnSpec = {
+    stdin: options?.stdin ?? "null",
+    stdout: options?.stdout ?? "piped",
+    stderr: options?.stderr ?? "piped",
+  };
+  const proc = bunSpawn(p, spec);
+  const signal = options?.signal;
+  let onAbort: (() => void) | undefined;
+  if (signal) {
+    onAbort = () => {
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // ignore (denoland/deno#27112)
+      }
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  // Start both readers before waiting so a full pipe cannot stall the child.
+  const stdoutP = spec.stdout === "piped" ? readAll(proc.stdout as ReadableStream<Uint8Array>) : null;
+  const stderrP = spec.stderr === "piped" ? readAll(proc.stderr as ReadableStream<Uint8Array>) : null;
+  return finishOutput(proc, stdoutP, stderrP, signal, onAbort);
+}
+
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  return plainBytes(await Bun.readableStreamToBytes(stream));
+}
+
+async function finishOutput(
+  proc: ChildInit["proc"],
+  stdoutP: Promise<Uint8Array> | null,
+  stderrP: Promise<Uint8Array> | null,
+  signal: AbortSignal | undefined,
+  onAbort: (() => void) | undefined,
+): Promise<CommandOutput> {
+  await proc.exited;
+  const stdout = stdoutP ? await stdoutP : null;
+  const stderr = stderrP ? await stderrP : null;
+  if (onAbort) signal!.removeEventListener("abort", onAbort);
+  const sig = proc.signalCode === null ? null : String(proc.signalCode);
+  return makeOutput(makeStatus(proc.exitCode, sig), stdout, stderr);
+}
+
+function spawnOutputSync(command: string | URL, options: CommandOptions | undefined): CommandOutput {
+  const p = prepare(command, options);
+  const o = p.options;
+  const spec: SpawnSpec = {
+    stdin: o.stdin ?? "null",
+    stdout: o.stdout ?? "piped",
+    stderr: o.stderr ?? "piped",
+  };
+  const opts: Record<string, unknown> = {
+    cwd: p.cwd,
+    env: p.env,
+    stdin: bunStdio(spec.stdin, spec.stdin),
+    stdout: bunStdio(spec.stdout, spec.stdout),
+    stderr: bunStdio(spec.stderr, spec.stderr),
+    windowsVerbatimArguments: !!o.windowsRawArguments,
+  };
+  if (!isWindows) {
+    if (o.uid !== undefined) opts.uid = o.uid;
+    if (o.gid !== undefined) opts.gid = o.gid;
+  }
+  let r: Bun.SyncSubprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore">;
+  try {
+    // deno-lint-ignore no-explicit-any
+    r = Bun.spawnSync(p.cmd, opts as any) as any;
+  } catch (err) {
+    throw spawnError(err, p);
+  }
+  const signal = (r as { signalCode?: string | null }).signalCode ?? null;
+  return makeOutput(
+    makeStatus(r.exitCode, signal),
+    spec.stdout === "piped" ? plainBytes(r.stdout as Uint8Array) : null,
+    spec.stderr === "piped" ? plainBytes(r.stderr as Uint8Array) : null,
+  );
+}
+
+export class Command {
+  #command: string | URL;
+  #options: CommandOptions | undefined;
+
+  constructor(command: string | URL, options?: CommandOptions) {
+    this.#command = command;
+    this.#options = options;
+  }
+
+  output(): Promise<CommandOutput> {
+    if (this.#options?.stdin === "piped") {
+      throw new TypeError(
+        "Piped stdin is not supported for this function, use 'Deno.Command.spawn()' instead",
+      );
+    }
+    return spawnOutput(this.#command, this.#options);
+  }
+
+  outputSync(): CommandOutput {
+    if (this.#options?.stdin === "piped") {
+      throw new TypeError(
+        "Piped stdin is not supported for this function, use 'Deno.Command.spawn()' instead",
+      );
+    }
+    return spawnOutputSync(this.#command, this.#options);
+  }
+
+  spawn(): ChildProcess {
+    return spawnChild(this.#command, this.#options);
+  }
+}
+
+function withArgs(argsOrOptions: unknown, maybeOptions: CommandOptions | undefined): CommandOptions | undefined {
+  if (Array.isArray(argsOrOptions)) {
+    const options = maybeOptions ?? {};
+    if (options.args !== undefined) {
+      throw new TypeError(
+        "Passing 'args' in options is not allowed when args are passed as a separate argument",
+      );
+    }
+    return { ...options, args: argsOrOptions };
+  }
+  return argsOrOptions as CommandOptions | undefined;
+}
+
+export function spawn(command: string | URL, argsOrOptions?: string[] | CommandOptions, maybeOptions?: CommandOptions): ChildProcess {
+  return new Command(command, withArgs(argsOrOptions, maybeOptions)).spawn();
+}
+
+export function spawnAndWait(
+  command: string | URL,
+  argsOrOptions?: string[] | CommandOptions,
+  maybeOptions?: CommandOptions,
+): Promise<CommandOutput> {
+  return new Command(command, withArgs(argsOrOptions, maybeOptions)).output();
+}
+
+export function spawnAndWaitSync(
+  command: string | URL,
+  argsOrOptions?: string[] | CommandOptions,
+  maybeOptions?: CommandOptions,
+): CommandOutput {
+  return new Command(command, withArgs(argsOrOptions, maybeOptions)).outputSync();
+}
+
+export const kill = processKill;
+

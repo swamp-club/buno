@@ -1,4 +1,4 @@
-# Phase 0 CI matrix (item 46 §6 Phase 0, §7.6): Swamp's build matrix with both
+# CI matrix (item 46 §6 Phases 0–1, §7.6): Swamp's build matrix with both
 # runtimes installed.
 name: ci
 
@@ -53,6 +53,15 @@ jobs:
 
       - name: Differential tests (deno test vs bun test --isolate --preload)
         run: bun run test:differential
+
+      - name: Deno namespace surface audit
+        run: bun run audit:surface
+
+      # Swamp contract tests on both runtimes. The bundled-extension and
+      # extension-test steps need a Swamp checkout (--swamp <dir>) and are
+      # skipped here without one.
+      - name: Swamp compatibility
+        run: bun run test:swamp-compat
 
       - name: Cache upstream Deno checkout
         uses: actions/cache@v4

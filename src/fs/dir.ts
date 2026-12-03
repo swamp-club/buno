@@ -1,0 +1,216 @@
+/**
+ * `mkdir*`, `remove*`, `rename*`, `copyFile*`, `readDir*` (item 46 §3.3).
+ *
+ * Measured on Deno 2.9.8: `mkdir` on an existing path throws
+ * `AlreadyExists` unless `recursive`; `remove` without `recursive` removes
+ * files and empty directories, throws a plain `Error` for a non-empty
+ * directory and `NotFound` for a missing path; `copyFile` from a directory
+ * throws a `TypeError` with `code: "EINVAL"`; `readDir` yields
+ * `{ name, isFile, isDirectory, isSymlink }` and throws `NotADirectory` for a
+ * file (the sync form at the call, the async form on the first `next()`).
+ */
+
+import * as fs from "node:fs";
+import { Busy, mapError } from "../errors.ts";
+import { async, isWindows, sync, toPath, toPathPair } from "./_util.ts";
+
+export interface MkdirOptions {
+  recursive?: boolean;
+  mode?: number;
+}
+
+export interface RemoveOptions {
+  recursive?: boolean;
+}
+
+export interface DirEntry {
+  name: string;
+  isFile: boolean;
+  isDirectory: boolean;
+  isSymlink: boolean;
+}
+
+export function mkdirSync(path: string | URL, options?: MkdirOptions): void {
+  const p = toPath(path, "mkdir");
+  sync(() => fs.mkdirSync(p, { recursive: options?.recursive ?? false, mode: options?.mode ?? 0o777 }), "mkdir", p);
+}
+
+export async function mkdir(path: string | URL, options?: MkdirOptions): Promise<void> {
+  const p = toPath(path, "mkdir");
+  await async(
+    () => fs.promises.mkdir(p, { recursive: options?.recursive ?? false, mode: options?.mode ?? 0o777 }),
+    "mkdir",
+    p,
+  );
+}
+
+function removeTargetSync(p: string, recursive: boolean): void {
+  const st = fs.lstatSync(p);
+  if (st.isDirectory()) {
+    if (recursive) fs.rmSync(p, { recursive: true, force: false });
+    else fs.rmdirSync(p);
+  } else if (isWindows && st.isSymbolicLink()) {
+    // A directory symlink or junction on Windows is removed with rmdir.
+    try {
+      fs.unlinkSync(p);
+    } catch {
+      fs.rmdirSync(p);
+    }
+  } else {
+    fs.unlinkSync(p);
+  }
+}
+
+export function removeSync(path: string | URL, options: RemoveOptions = {}): void {
+  const p = toPath(path, "remove");
+  sync(() => removeTargetSync(p, !!options.recursive), "remove", p);
+}
+
+export async function remove(path: string | URL, options: RemoveOptions = {}): Promise<void> {
+  const p = toPath(path, "remove");
+  const recursive = !!options.recursive;
+  await async(async () => {
+    const st = await fs.promises.lstat(p);
+    if (st.isDirectory()) {
+      if (recursive) await fs.promises.rm(p, { recursive: true, force: false });
+      else await fs.promises.rmdir(p);
+    } else if (isWindows && st.isSymbolicLink()) {
+      try {
+        await fs.promises.unlink(p);
+      } catch {
+        await fs.promises.rmdir(p);
+      }
+    } else {
+      await fs.promises.unlink(p);
+    }
+  }, "remove", p);
+}
+
+export function renameSync(oldpath: string | URL, newpath: string | URL): void {
+  const [from, to] = toPathPair(oldpath, newpath, "rename");
+  sync(() => fs.renameSync(from, to), "rename", from, to);
+}
+
+export async function rename(oldpath: string | URL, newpath: string | URL): Promise<void> {
+  const [from, to] = toPathPair(oldpath, newpath, "rename");
+  await async(() => fs.promises.rename(from, to), "rename", from, to);
+}
+
+function notRegularFile(from: string, to: string): TypeError {
+  const err = new TypeError(
+    `the source path is neither a regular file nor a symlink to a regular file: copy '${from}' -> '${to}'`,
+  ) as TypeError & { code?: string };
+  err.code = "EINVAL";
+  return err;
+}
+
+function sameFile(from: string, to: string): TypeError {
+  const err = new TypeError(
+    `Source and destination paths refer to the same file: copy '${from}' -> '${to}'`,
+  ) as TypeError & { code?: string };
+  err.code = "EINVAL";
+  return err;
+}
+
+function isSameFile(a: fs.Stats, b: fs.Stats | undefined): boolean {
+  return !!b && a.dev === b.dev && a.ino === b.ino && a.ino !== 0;
+}
+
+function copyError(err: unknown, from: string, to: string): unknown {
+  const code = (err as { code?: string }).code;
+  if (code === "EISDIR" || code === "ENOTSUP") {
+    try {
+      if (!fs.statSync(from).isFile()) return notRegularFile(from, to);
+    } catch {
+      // fall through
+    }
+  }
+  return mapError(err, "copy", from, to);
+}
+
+export function copyFileSync(fromPath: string | URL, toPath_: string | URL): void {
+  const [from, to] = toPathPair(fromPath, toPath_, "copy");
+  try {
+    const src = fs.statSync(from);
+    if (src.isDirectory()) throw notRegularFile(from, to);
+    // Copying a file onto itself would truncate it.
+    if (isSameFile(src, fs.statSync(to, { throwIfNoEntry: false }))) throw sameFile(from, to);
+    fs.copyFileSync(from, to);
+  } catch (err) {
+    if (err instanceof TypeError) throw err;
+    throw copyError(err, from, to);
+  }
+}
+
+export async function copyFile(fromPath: string | URL, toPath_: string | URL): Promise<void> {
+  const [from, to] = toPathPair(fromPath, toPath_, "copy");
+  try {
+    const src = await fs.promises.stat(from);
+    if (src.isDirectory()) throw notRegularFile(from, to);
+    const dst = await fs.promises.stat(to).catch(() => undefined);
+    if (isSameFile(src, dst)) throw sameFile(from, to);
+    await fs.promises.copyFile(from, to);
+  } catch (err) {
+    if (err instanceof TypeError) throw err;
+    throw copyError(err, from, to);
+  }
+}
+
+/** Deno's entries come straight from an op: null-prototype objects. */
+function toEntry(d: fs.Dirent): DirEntry {
+  const e: DirEntry = Object.create(null);
+  e.name = d.name;
+  e.isFile = d.isFile();
+  e.isDirectory = d.isDirectory();
+  e.isSymlink = d.isSymbolicLink();
+  return e;
+}
+
+export function readDirSync(path: string | URL): IteratorObject<DirEntry> {
+  const p = toPath(path, "readdir");
+  const entries = sync(() => fs.readdirSync(p, { withFileTypes: true }), "readdir", p);
+  return entries.map(toEntry)[Symbol.iterator]();
+}
+
+export function readDir(path: string | URL): AsyncIterable<DirEntry> {
+  const p = toPath(path, "readdir");
+  return {
+    [Symbol.asyncIterator](): AsyncIterableIterator<DirEntry> {
+      let entries: DirEntry[] | undefined;
+      let i = 0;
+      let finished = false;
+      let pending = false;
+      const it: AsyncIterableIterator<DirEntry> = {
+        async next(): Promise<IteratorResult<DirEntry>> {
+          if (finished) return { value: undefined, done: true };
+          if (entries === undefined) {
+            // Deno runs each next() as an op on one resource; a second call
+            // while the directory is being read fails with Busy.
+            if (pending) throw new Busy("Resource is unavailable because it is in use by a promise");
+            pending = true;
+            try {
+              entries = (await async(() => fs.promises.readdir(p, { withFileTypes: true }), "readdir", p)).map(
+                toEntry,
+              );
+            } finally {
+              pending = false;
+            }
+          }
+          if (i >= entries.length) {
+            finished = true;
+            return { value: undefined, done: true };
+          }
+          return { value: entries[i++]!, done: false };
+        },
+        async return(value?: unknown): Promise<IteratorResult<DirEntry>> {
+          finished = true;
+          return { value: value as DirEntry, done: true };
+        },
+        [Symbol.asyncIterator]() {
+          return it;
+        },
+      };
+      return it;
+    },
+  };
+}

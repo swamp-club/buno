@@ -26,6 +26,7 @@
   ],
   "exclude": [
     "test/differential/**",
-    "test/parity/**"
+    "test/parity/**",
+    "test/swamp-compat/**"
   ]
 }

@@ -21,6 +21,7 @@
  *   BUNO_CONFORMANCE_RUN_SKIPPED  "1" to run `skip` entries except permission-model
  */
 
+import "./env_reset.ts";
 import "../src/polyfill.ts";
 import { readFileSync } from "node:fs";
 import { setTestRegistrationHook } from "../src/test.ts";

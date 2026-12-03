@@ -8,11 +8,12 @@
  * platform, B8), and conformance/preload.ts points `Deno.execPath()` at it.
  *
  * Supported:
- *   deno eval [flags] <code> [args...]
+ *   deno eval [flags] [-p|--print] <code> [args...]
  *   deno run  [flags] <file> [args...]
+ *   deno -v | -V | --version
  * Ignored flags: -A, --allow-*, --deny-*, -R/-W/-N/-E/-S, --unstable*,
  *   --no-config, --no-prompt, -q/--quiet.
- * Anything else (another subcommand, --watch, --print, …) exits with code
+ * Anything else (another subcommand, --watch, …) exits with code
  * UNSUPPORTED_EXIT and a "buno deno_cli: unsupported" message, so tests that
  * depend on it are recognizable and carry the `deno-cli` tag.
  */
@@ -67,8 +68,14 @@ function setArgs(args: string[]): void {
 
 async function main(argv: string[]): Promise<void> {
   const [sub, ...rest] = argv;
+  if (sub === "-v" || sub === "-V" || sub === "--version") {
+    const v = (denoGlobal().version as { deno: string; v8: string; typescript: string });
+    console.log(`deno ${v.deno}\nv8 ${v.v8}\ntypescript ${v.typescript}`);
+    return;
+  }
   if (sub !== "eval" && sub !== "run") unsupported(`subcommand '${sub ?? ""}'`);
 
+  let print = false;
   let i = 0;
   for (; i < rest.length; i++) {
     const a = rest[i]!;
@@ -77,6 +84,10 @@ async function main(argv: string[]): Promise<void> {
       break;
     }
     if (!a.startsWith("-")) break;
+    if (sub === "eval" && (a === "-p" || a === "--print")) {
+      print = true;
+      continue;
+    }
     if (!isIgnoredFlag(a)) unsupported(`flag '${a}' for 'deno ${sub}'`);
   }
   const target = rest[i];
@@ -96,7 +107,12 @@ async function main(argv: string[]): Promise<void> {
   const evalDir = join(dirname(process.execPath), "..", ".eval");
   mkdirSync(evalDir, { recursive: true });
   const file = join(evalDir, `$deno$eval-${process.pid}-${Date.now()}.ts`);
-  writeFileSync(file, target);
+  // `--print` logs the value of the last expression; evaluating the code as a
+  // classic script with indirect eval gives that completion value.
+  writeFileSync(
+    file,
+    print ? `console.log((0, eval)(${JSON.stringify(target)}));\n` : target,
+  );
   // Code that ends with Deno.exit()/process.exit() never reaches `finally`.
   process.on("exit", () => rmSync(file, { force: true }));
   try {
