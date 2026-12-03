@@ -1,0 +1,1822 @@
+{
+  "env": {
+    "bun": "1.4.5",
+    "revision": "a7733435cf40429e3b35c36072769df2052b80f1",
+    "platform": "linux",
+    "arch": "x64",
+    "libc": "musl",
+    "date": "2026-12-03T20:51:41.517Z"
+  },
+  "rows": [
+    {
+      "script": "b01-node-sqlite.ts",
+      "id": "b01",
+      "verdict": "PASS",
+      "ms": 4253,
+      "result": {
+        "id": "b01",
+        "title": "node:sqlite (Swamp datastore v3 surface)",
+        "checks": [
+          {
+            "name": "open + multi-statement exec (trigger, upsert)",
+            "status": "PASS",
+            "detail": {
+              "kv": [
+                {
+                  "k": "a",
+                  "v": "2",
+                  "updated": 1
+                }
+              ],
+              "log": [
+                "ins",
+                "upd"
+              ]
+            },
+            "ms": 51
+          },
+          {
+            "name": "PRAGMAs used by Swamp",
+            "status": "PASS",
+            "detail": {
+              "busy": {
+                "timeout": 5000
+              },
+              "before": {
+                "journal_mode": "delete"
+              },
+              "after": {
+                "journal_mode": "wal"
+              },
+              "syncFull": {
+                "synchronous": 2
+              },
+              "syncNormal": {
+                "synchronous": 1
+              },
+              "autockpt": {
+                "wal_autocheckpoint": 0
+              },
+              "ckpt": {
+                "busy": 0,
+                "log": 0,
+                "checkpointed": 0
+              },
+              "uv0": {
+                "user_version": 0
+              },
+              "uv1": {
+                "user_version": 7
+              },
+              "quick": {
+                "quick_check": "ok"
+              },
+              "pages": {
+                "page_count": 5
+              }
+            },
+            "ms": 8
+          },
+          {
+            "name": "transactions, savepoints, isTransaction",
+            "status": "PASS",
+            "detail": {
+              "states": {
+                "idle": false,
+                "afterBeginImmediate": true,
+                "afterRelease": true,
+                "afterCommit": false,
+                "afterRollback": false
+              },
+              "keys": [
+                "a",
+                "tx1"
+              ]
+            },
+            "ms": 6
+          },
+          {
+            "name": "statement API: cached reuse, run/get/all/iterate",
+            "status": "PASS",
+            "detail": {
+              "runResults": [
+                {
+                  "changes": 1,
+                  "lastInsertRowid": 1
+                },
+                {
+                  "changes": 1,
+                  "lastInsertRowid": 2
+                },
+                {
+                  "changes": 1,
+                  "lastInsertRowid": 3
+                }
+              ],
+              "changesType": "number",
+              "lastInsertRowidType": "number",
+              "numbered": [
+                {
+                  "id": 1
+                },
+                {
+                  "id": 2
+                }
+              ],
+              "getNoRow": "undefined",
+              "seqFallback": 0
+            },
+            "ms": 4
+          },
+          {
+            "name": "setReadBigInts + bigint round trip (> 2^53)",
+            "status": "PASS",
+            "detail": {
+              "idType": "bigint",
+              "value": "4611686018427400249n",
+              "readWithoutBigInts": {
+                "message": "Value is too large to be represented as a JavaScript number: 4611686018427400249",
+                "code": "ERR_OUT_OF_RANGE"
+              }
+            },
+            "ms": 4
+          },
+          {
+            "name": "bind null/number/bigint/string/Uint8Array; BLOB read back",
+            "status": "PASS",
+            "detail": {
+              "blobCtor": "Uint8Array",
+              "typeofE": "blob",
+              "randomblobCtor": "Uint8Array"
+            },
+            "ms": 3
+          },
+          {
+            "name": "error shape (errcode, code, message)",
+            "status": "PASS",
+            "detail": {
+              "syntax": {
+                "message": "near \"SELEC\": syntax error",
+                "code": "ERR_SQLITE_ERROR",
+                "errcode": 1,
+                "errstr": "SQL logic error"
+              },
+              "constraint": {
+                "message": "NOT NULL constraint failed: kv.v",
+                "code": "ERR_SQLITE_ERROR",
+                "errcode": 1299,
+                "errstr": "constraint failed"
+              },
+              "prepConstraint": {
+                "message": "NOT NULL constraint failed: kv.v",
+                "code": "ERR_SQLITE_ERROR",
+                "errcode": 1299,
+                "errstr": "constraint failed"
+              },
+              "readOnlyWrite": {
+                "message": "attempt to write a readonly database",
+                "code": "ERR_SQLITE_ERROR",
+                "errcode": 8,
+                "errstr": "attempt to write a readonly database"
+              },
+              "readOnlyErrcodeIs8": true,
+              "roRead": {
+                "n": 2
+              },
+              "walExists": false,
+              "shmExists": false
+            },
+            "ms": 1
+          },
+          {
+            "name": "double close throws; close → rename → reopen",
+            "status": "PASS",
+            "detail": {
+              "secondClose": {
+                "message": "database is not open",
+                "code": "ERR_INVALID_STATE"
+              },
+              "rowsAfterReopen": {
+                "n": 2
+              }
+            },
+            "ms": 1
+          },
+          {
+            "name": "ATTACH DATABASE (Swamp avoids it under Deno; observe Bun)",
+            "status": "INFO",
+            "detail": {
+              "attachAllowed": true,
+              "error": null,
+              "cross": {
+                "main_rows": 2,
+                "other_rows": 1
+              }
+            },
+            "ms": 4
+          },
+          {
+            "name": "Atomics.wait on the main thread (sqlite_wal.ts retry sleep)",
+            "status": "PASS",
+            "detail": {
+              "result": "timed-out",
+              "ms": 50
+            },
+            "ms": 50
+          },
+          {
+            "name": "cross-process busy_timeout waits for BEGIN IMMEDIATE holder",
+            "status": "PASS",
+            "detail": {
+              "waitedMs": 1532
+            },
+            "ms": 1547
+          },
+          {
+            "name": "busy_timeout expires with 'database is locked' (and errcode)",
+            "status": "PASS",
+            "detail": {
+              "waitedMs": 303,
+              "busyError": {
+                "message": "database is locked",
+                "code": "ERR_SQLITE_ERROR",
+                "errcode": 5,
+                "errstr": "database is locked"
+              },
+              "journalModeSwitchUnderLock": {
+                "message": "database is locked",
+                "code": "ERR_SQLITE_ERROR",
+                "errcode": 5,
+                "errstr": "database is locked"
+              }
+            },
+            "ms": 2537
+          }
+        ]
+      }
+    },
+    {
+      "script": "b02-fetch-client.ts",
+      "id": "b02",
+      "verdict": "PASS",
+      "ms": 1879,
+      "result": {
+        "id": "b02",
+        "title": "fetch client options (tls.ca, direct TCP, FetchSession)",
+        "checks": [
+          {
+            "name": "tls.ca trusts a private CA",
+            "status": "PASS",
+            "detail": {
+              "withoutCa": "rejected: unable to verify the first certificate",
+              "withCa": "tls-ok"
+            },
+            "ms": 4
+          },
+          {
+            "name": "tls.ca adds to or replaces the default roots",
+            "status": "INFO",
+            "detail": {
+              "caReplacesDefaultRoots": true,
+              "error": "unable to get local issuer certificate",
+              "note": "tls.ca replaces roots; shim must pass [...tls.rootCertificates, ...caCerts] to match Deno's additive caCerts"
+            },
+            "ms": 51
+          },
+          {
+            "name": "tls.ca = [...tls.rootCertificates, privateCA] works for both",
+            "status": "PASS",
+            "detail": {
+              "rootCertificates": 118,
+              "private": "tls-ok",
+              "public": "status 200"
+            },
+            "ms": 61
+          },
+          {
+            "name": "env proxy is honored without an option (control)",
+            "status": "PASS",
+            "detail": {
+              "control": {
+                "status": 200,
+                "body": "via-proxy"
+              },
+              "loopbackWithoutOption": "went via env proxy"
+            },
+            "ms": 1715
+          },
+          {
+            "name": "direct TCP: Host preserved, proxy:false bypasses env proxy",
+            "status": "PASS",
+            "detail": {
+              "response": {
+                "status": 200,
+                "body": "origin:/direct"
+              },
+              "originSaw": {
+                "path": "/direct",
+                "rawUrl": "/direct?x=1",
+                "host": "original.example:8080",
+                "remotePort": 38160
+              }
+            },
+            "ms": 0
+          },
+          {
+            "name": "direct TCP: streaming request body (duplex: half)",
+            "status": "PASS",
+            "detail": {
+              "originSaw": {
+                "path": "/upload",
+                "rawUrl": "/upload",
+                "host": "original.example:8080",
+                "remotePort": 38160,
+                "te": "chunked",
+                "bytes": 3000,
+                "chunkTimes": [
+                  201,
+                  402,
+                  602
+                ]
+              }
+            },
+            "ms": 0
+          },
+          {
+            "name": "direct TCP: streaming response body",
+            "status": "PASS",
+            "detail": {
+              "status": 200,
+              "chunkArrivalMs": [
+                254,
+                503,
+                754,
+                1004
+              ]
+            },
+            "ms": 0
+          },
+          {
+            "name": "direct TCP: redirects",
+            "status": "INFO",
+            "detail": {
+              "relative": {
+                "client": {
+                  "status": 200,
+                  "url": "http://127.0.0.1:46069/final-rel",
+                  "redirected": true,
+                  "body": "origin:/final-rel"
+                },
+                "followUpHostSeen": "original.example:8080"
+              },
+              "absoluteToOriginalHost": {
+                "error": "getaddrinfo ENOTFOUND original.example",
+                "code": "ENOTFOUND"
+              },
+              "manual": {
+                "status": 302,
+                "location": "http://original.example:8080/final-abs"
+              },
+              "note": "Deno's proxy.transport=tcp sends every hop to the fixed endpoint; Bun resolves the redirect target itself, so the shim must use redirect:'manual' and follow hops"
+            },
+            "ms": 0
+          },
+          {
+            "name": "FetchSession isolates connection pools",
+            "status": "PASS",
+            "detail": {
+              "s1a": 38194,
+              "s1b": 38194,
+              "s1c": 38194,
+              "s2a": 38202,
+              "plainA": 38184,
+              "plainB": 38184
+            },
+            "ms": 0
+          },
+          {
+            "name": "FetchSession({ proxy: false }) bypasses env proxy",
+            "status": "PASS",
+            "detail": {
+              "response": {
+                "status": 200,
+                "body": "origin:/session-proxy-false"
+              },
+              "hostSeen": "original.example:8080"
+            },
+            "ms": 0
+          }
+        ]
+      }
+    },
+    {
+      "script": "b03-websocket-client.ts",
+      "id": "b03",
+      "verdict": "PARTIAL",
+      "ms": 331,
+      "result": {
+        "id": "b03",
+        "title": "WebSocket client options (Host, proxy bypass, subprotocols, instanceof, tls.ca)",
+        "checks": [
+          {
+            "name": "env proxies honored by WebSocket (Deno: yes for ws: and wss:)",
+            "status": "INFO",
+            "detail": {
+              "wsUsesHttpProxy": false,
+              "wssUsesHttpsProxy": false,
+              "clients": {
+                "ws": {
+                  "url": "ws://direct.example.test/ctl",
+                  "error": "WebSocket connection to 'ws://direct.example.test/ctl' failed: Failed to connect",
+                  "close": {
+                    "code": 1006,
+                    "reason": ""
+                  }
+                },
+                "wss": {
+                  "url": "wss://direct.example.test/ctl-tls",
+                  "error": "WebSocket connection to 'wss://direct.example.test/ctl-tls' failed: Failed to connect",
+                  "close": {
+                    "code": 1006,
+                    "reason": ""
+                  }
+                }
+              },
+              "note": "where Bun skips the env proxy, the WebSocket patch must resolve HTTP(S)_PROXY/NO_PROXY itself and pass { proxy } to match Deno"
+            },
+            "ms": 278
+          },
+          {
+            "name": "explicit { proxy } option routes WebSocket through a proxy",
+            "status": "PASS",
+            "detail": {
+              "ws": [
+                "CONNECT explicit.example.test:80"
+              ],
+              "wss": [
+                "CONNECT explicit.example.test:443"
+              ]
+            },
+            "ms": 0
+          },
+          {
+            "name": "Host override reaches the server; which option bypasses env proxy",
+            "status": "PASS",
+            "detail": {
+              "directVariants": [
+                "noOption",
+                "proxyFalse",
+                "proxyEmpty"
+              ],
+              "hostPreserved": [
+                "noOption",
+                "proxyFalse",
+                "proxyEmpty"
+              ],
+              "variants": {
+                "noOption": {
+                  "client": {
+                    "url": "ws://127.0.0.1:38401/host-noopt",
+                    "opened": true,
+                    "protocol": "",
+                    "message": "hello"
+                  },
+                  "serverSaw": {
+                    "path": "/host-noopt",
+                    "host": "original.example:8080"
+                  },
+                  "viaProxy": false
+                },
+                "proxyFalse": {
+                  "client": {
+                    "url": "ws://127.0.0.1:38401/host-proxy-false",
+                    "opened": true,
+                    "protocol": "",
+                    "message": "hello"
+                  },
+                  "serverSaw": {
+                    "path": "/host-proxy-false",
+                    "host": "original.example:8080"
+                  }
+                },
+                "proxyEmpty": {
+                  "client": {
+                    "url": "ws://127.0.0.1:38401/host-proxy-empty",
+                    "opened": true,
+                    "protocol": "",
+                    "message": "hello"
+                  },
+                  "serverSaw": {
+                    "path": "/host-proxy-empty",
+                    "host": "original.example:8080"
+                  }
+                }
+              }
+            },
+            "ms": 0
+          },
+          {
+            "name": "server selects no subprotocol (client offered a, b) — Deno opens with protocol ''",
+            "status": "FAIL",
+            "error": "connection opens like Deno",
+            "detail": {
+              "url": "ws://127.0.0.1:38401/no-proto",
+              "error": "WebSocket connection to 'ws://127.0.0.1:38401/no-proto' failed: Missing client protocol",
+              "close": {
+                "code": 1006,
+                "reason": ""
+              }
+            },
+            "ms": 0
+          },
+          {
+            "name": "server selects an offered / unoffered subprotocol",
+            "status": "INFO",
+            "detail": {
+              "offered": {
+                "url": "ws://127.0.0.1:38401/pick-b",
+                "opened": true,
+                "protocol": "b",
+                "message": "hello"
+              },
+              "unoffered": {
+                "url": "ws://127.0.0.1:38401/pick-unoffered",
+                "error": "WebSocket connection to 'ws://127.0.0.1:38401/pick-unoffered' failed: Mismatch client protocol",
+                "close": {
+                  "code": 1006,
+                  "reason": ""
+                }
+              },
+              "positionalProtocolsArg": {
+                "url": "ws://127.0.0.1:38401/pick-b",
+                "opened": true,
+                "protocol": "b",
+                "message": "hello"
+              }
+            },
+            "ms": 0
+          },
+          {
+            "name": "instanceof after wrapping globalThis.WebSocket",
+            "status": "PASS",
+            "detail": {
+              "subclass": {
+                "instanceofWrapped": true,
+                "instanceofNative": true,
+                "OPEN": 1,
+                "CLOSED": 3,
+                "name": "Wrapped"
+              },
+              "proxy": {
+                "instanceofProxy": true,
+                "instanceofNative": true,
+                "OPEN": 1,
+                "prototypeSame": true,
+                "name": "WebSocket"
+              }
+            },
+            "ms": 0
+          },
+          {
+            "name": "wss: with tls.ca trusts a private CA",
+            "status": "PASS",
+            "detail": {
+              "withCa": {
+                "url": "wss://localhost:33313/tls",
+                "opened": true,
+                "protocol": "",
+                "message": "tls-hello",
+                "close": {
+                  "code": 1005,
+                  "reason": ""
+                }
+              },
+              "withoutCa": {
+                "url": "wss://localhost:33313/tls",
+                "error": "WebSocket connection to 'wss://localhost:33313/tls' failed: TLS handshake failed: unable to verify the first certificate",
+                "close": {
+                  "code": 1006,
+                  "reason": ""
+                }
+              }
+            },
+            "ms": 0
+          }
+        ]
+      }
+    },
+    {
+      "script": "b04-bun-serve.ts",
+      "id": "b04",
+      "verdict": "PASS",
+      "ms": 23909,
+      "result": {
+        "id": "b04",
+        "title": "Bun.serve (timeouts, body limits, HTTP/2, WS payloads, subprotocols, stop, upgrade orderings)",
+        "checks": [
+          {
+            "name": "idleTimeout: stalled stream and slow (long-poll) handler stalled 20 s (default 10 s + coarse timer ≈ 12 s), default vs idleTimeout: 0",
+            "status": "PASS",
+            "detail": {
+              "streamDefault": {
+                "error": "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
+                "ms": 12002
+              },
+              "streamOff": {
+                "status": 200,
+                "body": "first\nsecond\n",
+                "ms": 20003
+              },
+              "handlerDefault": {
+                "error": "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
+                "ms": 12002
+              },
+              "handlerOff": {
+                "status": 200,
+                "body": "late",
+                "ms": 20003
+              },
+              "defaultCutsStalledStream": true,
+              "defaultCutsSlowHandler": true
+            },
+            "ms": 20006
+          },
+          {
+            "name": "maxRequestBodySize: default rejects 129 MiB; raised limit accepts it",
+            "status": "PASS",
+            "detail": {
+              "defaultFixed": {
+                "status": 413,
+                "body": ""
+              },
+              "defaultChunked": {
+                "status": 413,
+                "body": ""
+              },
+              "raisedFixed": {
+                "status": 200,
+                "body": "135266304"
+              },
+              "raisedChunked": {
+                "status": 200,
+                "body": "135266304"
+              },
+              "infinityAccepted": {
+                "status": 200,
+                "body": "135266304"
+              }
+            },
+            "ms": 486
+          },
+          {
+            "name": "http2: true serves HTTP/2 (ALPN) and HTTP/1.1 WebSocket upgrades on one server",
+            "status": "PASS",
+            "detail": {
+              "h2client": {
+                "stdout": "h-ok\n2",
+                "stderr": "",
+                "exit": 0
+              },
+              "websocket": "ws-ok"
+            },
+            "ms": 16
+          },
+          {
+            "name": "64 MiB WebSocket message with raised maxPayloadLength (default 16 MiB rejects)",
+            "status": "PASS",
+            "detail": {
+              "raised": {
+                "echoedLength": 67108864
+              },
+              "default": {
+                "closed": 1009,
+                "reason": "Received too big message"
+              }
+            },
+            "ms": 189
+          },
+          {
+            "name": "Sec-WebSocket-Protocol: default echo vs explicit decline (empty header)",
+            "status": "PASS",
+            "detail": {
+              "default": {
+                "status": "HTTP/1.1 101 Switching Protocols",
+                "protocol": "a"
+              },
+              "decline": {
+                "status": "HTTP/1.1 101 Switching Protocols",
+                "protocol": null
+              },
+              "pickB": {
+                "status": "HTTP/1.1 101 Switching Protocols",
+                "protocol": "b"
+              },
+              "defaultAutoEchoes": true
+            },
+            "ms": 913
+          },
+          {
+            "name": "stop() drains in-flight requests and refuses new connections",
+            "status": "PASS",
+            "detail": {
+              "inflight": {
+                "body": "slow-done"
+              },
+              "afterStop": {
+                "error": "ECONNREFUSED: Unable to connect. Is the computer able to access the url?"
+              },
+              "stopResolvedAfterMs": 0
+            },
+            "ms": 802
+          },
+          {
+            "name": "upgrade orderings: after await; then throw; then return another Response",
+            "status": "INFO",
+            "detail": {
+              "afterAwait": {
+                "status": "HTTP/1.1 101 Switching Protocols",
+                "firstFrameText": "hello /after-await",
+                "closedByServer": false
+              },
+              "thenThrow": {
+                "status": "HTTP/1.1 101 Switching Protocols",
+                "firstFrameText": "hello /then-throw",
+                "closedByServer": false
+              },
+              "thenResponse": {
+                "status": "HTTP/1.1 101 Switching Protocols",
+                "firstFrameText": "hello /then-response",
+                "closedByServer": false
+              },
+              "twice": {
+                "status": "HTTP/1.1 101 Switching Protocols",
+                "firstFrameText": "hello /twice",
+                "closedByServer": false
+              },
+              "upgradeOnPlainGet": "upgrade on plain GET → false",
+              "serverEvents": [
+                "open /after-await",
+                "close /after-await 1006",
+                "open /then-throw",
+                "close /then-throw 1006",
+                "open /then-response",
+                "close /then-response 1006",
+                "open /twice",
+                "twice: first=true second=false",
+                "close /twice 1006"
+              ]
+            },
+            "ms": 1459
+          }
+        ]
+      },
+      "stderrTail": "warn: Bun.serve() timed out a request after 10 seconds. Pass `idleTimeout` to configure.\n358 |         await sleep(50);\n359 |         return s.upgrade(req, { data: path }) ? undefined : new Response(\"upgrade failed\", { status: 400 });\n360 |       }\n361 |       if (path === \"/then-throw\") {\n362 |         s.upgrade(req, { data: path });\n363 |         throw new Error(\"boom after upgrade\");\n                        ^\nerror: boom after upgrade\n      at fetch (<repo>/scripts/bun-spike/b04-bun-serve.ts:363:19)"
+    },
+    {
+      "script": "b05-bun-spawn.ts",
+      "id": "b05",
+      "verdict": "PASS",
+      "ms": 1685,
+      "result": {
+        "id": "b05",
+        "title": "Bun.spawn (detached, signal exit status, pre-aborted signal)",
+        "checks": [
+          {
+            "name": "detached child outlives its parent",
+            "status": "PASS",
+            "detail": {
+              "pid": 86,
+              "survived": true,
+              "intermediateExitMs": 16,
+              "pgidSid": ""
+            },
+            "ms": 522
+          },
+          {
+            "name": "non-detached child is killed with its parent? (observation)",
+            "status": "INFO",
+            "detail": {
+              "attachedChildSurvivesParentExit": true
+            },
+            "ms": 511
+          },
+          {
+            "name": "exit status after signal death",
+            "status": "PASS",
+            "detail": {
+              "sigterm": {
+                "exitedValue": 143,
+                "exitCode": null,
+                "signalCode": "SIGTERM",
+                "killed": true
+              },
+              "sigkill": {
+                "exitedValue": 137,
+                "exitCode": null,
+                "signalCode": "SIGKILL"
+              },
+              "spawnSyncSelfTerm": {
+                "exitCode": null,
+                "signalCode": "SIGTERM",
+                "success": false
+              },
+              "note": "Deno ChildProcess.status → { success:false, code: 128+signo, signal: 'SIGTERM' }; shim derives code from signalCode"
+            },
+            "ms": 412
+          },
+          {
+            "name": "pre-aborted AbortSignal",
+            "status": "INFO",
+            "detail": {
+              "preAborted": {
+                "threwSynchronously": "AbortError: The operation was aborted"
+              },
+              "abortWhileRunning": {
+                "exited": 143,
+                "signalCode": "SIGTERM"
+              },
+              "denoBaseline": {
+                "spawn": "ignores pre-aborted signal, child runs to completion",
+                "output": "child killed: code 143, signal SIGTERM"
+              },
+              "note": "Bun throws synchronously; the shim must catch it and emulate Deno (spawn then kill, never throw)"
+            },
+            "ms": 203
+          }
+        ]
+      }
+    },
+    {
+      "script": "b06-bun-ffi.ts",
+      "id": "b06",
+      "verdict": "PARTIAL",
+      "ms": 45,
+      "result": {
+        "id": "b06",
+        "title": "bun:ffi (Swamp's symbol tables, bigint results, null buffers, Worker)",
+        "checks": [
+          {
+            "name": "Deno type names accepted by bun:ffi (usize, isize, buffer, pointer, u64, i64)",
+            "status": "PASS",
+            "detail": {
+              "result:i32": "ok",
+              "result:u32": "ok",
+              "result:i64": "ok",
+              "result:u64": "ok",
+              "result:usize": "ok",
+              "result:isize": "ok",
+              "result:pointer": "ok",
+              "param:i32": "ok",
+              "param:u32": "ok",
+              "param:u64": "ok",
+              "param:usize": "ok",
+              "param:pointer": "ok",
+              "param:buffer": "ok"
+            },
+            "ms": 1
+          },
+          {
+            "name": "process.ts LINUX_LIBC_SYMBOLS: access + readlink(usize bigint) → isize",
+            "status": "PASS",
+            "detail": {
+              "access": 0,
+              "readlinkResult": "16n",
+              "readlinkResultType": "bigint",
+              "usizeAsNumberAlsoWorks": true,
+              "link": "pid:[4026532274]"
+            },
+            "ms": 0
+          },
+          {
+            "name": "process.ts getrlimit/setrlimit with BigUint64Array buffer",
+            "status": "PASS",
+            "detail": {
+              "soft": "65536n",
+              "hard": "65536n",
+              "hardIsInfinity": false
+            },
+            "ms": 0
+          },
+          {
+            "name": "process_ancestry.ts LIBC_SYMBOLS: open/read into subarray/close/readlink/sysconf(i64)",
+            "status": "PASS",
+            "detail": {
+              "fd": 5,
+              "bytes": 283,
+              "statPrefix": "100 (bun) R 18 1 1 0 -1 419456",
+              "exe": "/usr/local/bin/bun",
+              "sysconfClkTck": "100n",
+              "sysconfType": "bigint"
+            },
+            "ms": 0
+          },
+          {
+            "name": "64-bit result types (u64/i64/usize) and *_fast variants",
+            "status": "PASS",
+            "detail": {
+              "results": {
+                "u64": "bigint 5",
+                "i64": "bigint 5",
+                "usize": "bigint 5",
+                "u64_fast": "number 5",
+                "i64_fast": "number 5"
+              },
+              "denoContract": "u64/i64/usize/isize always bigint; narrower ints number"
+            },
+            "ms": 0
+          },
+          {
+            "name": "null for a buffer argument (Swamp sysctl/CreateJobObjectW pass null)",
+            "status": "FAIL",
+            "error": "access(NULL) → -1 (EFAULT), i.e. null accepted for buffer",
+            "detail": "threw: bun:ffi 'buffer' argument must be a TypedArray or DataView",
+            "ms": 0
+          },
+          {
+            "name": "null for a pointer argument; 'ptr' params accept TypedArray or null (buffer workaround)",
+            "status": "PASS",
+            "detail": {
+              "subarrayOffsetKept": true,
+              "timeNull": "1796331082n",
+              "ptrParamTypedArray": 0,
+              "ptrParamNull": -1,
+              "workaround": "declare Deno 'buffer' params as 'ptr' in Bun so null passes through"
+            },
+            "ms": 0
+          },
+          {
+            "name": "missing library throws",
+            "status": "INFO",
+            "detail": {
+              "missingLibrary": "Error: Failed to open library \"libdefinitely-not-here.so.9\": Error loading shared library <repo>/scripts/bun-spike/libdefinitely-not-here.so.9: No such file or directory"
+            },
+            "ms": 0
+          },
+          {
+            "name": "libc.so.6 resolvable on this system (Swamp hard-codes it; fails on musl)",
+            "status": "PASS",
+            "detail": {
+              "arch": "x64"
+            },
+            "ms": 0
+          },
+          {
+            "name": "dlopen inside a Worker (nonblocking symbol emulation) + round-trip cost",
+            "status": "PASS",
+            "detail": {
+              "fsyncResult": 0,
+              "pidInWorker": 100,
+              "roundTripMicros": 25
+            },
+            "ms": 16
+          },
+          {
+            "name": "macOS barrier_sync LIBSYSTEM_SYMBOLS (open/fcntl F_BARRIERFSYNC/close)",
+            "status": "SKIP",
+            "detail": "platform: requires darwin, running linux",
+            "ms": 0
+          },
+          {
+            "name": "macOS process_ancestry LIBPROC_SYMBOLS (proc_pidinfo u64 0n, proc_pidpath)",
+            "status": "SKIP",
+            "detail": "platform: requires darwin, running linux",
+            "ms": 0
+          },
+          {
+            "name": "macOS process_ancestry SYSCTL_SYMBOLS (null buffer arg, usize 0n)",
+            "status": "SKIP",
+            "detail": "platform: requires darwin, running linux",
+            "ms": 0
+          },
+          {
+            "name": "Windows process.ts KERNEL32_LIVENESS_SYMBOLS (OpenProcess → pointer, null compare)",
+            "status": "SKIP",
+            "detail": "platform: requires win32, running linux",
+            "ms": 0
+          },
+          {
+            "name": "Windows windows_job.ts KERNEL32_SYMBOLS (CreateJobObjectW(null,null), SetInformationJobObject)",
+            "status": "SKIP",
+            "detail": "platform: requires win32, running linux",
+            "ms": 0
+          },
+          {
+            "name": "Windows windows_stop_request.ts KERNEL32_SYMBOLS (Uint16Array wide-string buffer)",
+            "status": "SKIP",
+            "detail": "platform: requires win32, running linux",
+            "ms": 0
+          },
+          {
+            "name": "Linux arm64 / musl coverage",
+            "status": "PASS",
+            "detail": {
+              "arch": "x64",
+              "musl": true,
+              "note": "the Linux checks above ran on this arch/libc"
+            },
+            "ms": 1
+          }
+        ]
+      }
+    },
+    {
+      "script": "b07-bun-test.ts",
+      "id": "b07",
+      "verdict": "PASS",
+      "ms": 6480,
+      "result": {
+        "id": "b07",
+        "title": "bun test (per-test timeout, --isolate preload, lazy bun:test, test.failing, abs preload, junit)",
+        "checks": [
+          {
+            "name": "per-test timeout: which value disables the 5 s default",
+            "status": "PASS",
+            "detail": {
+              "results": {
+                "none": {
+                  "outcome": "fail",
+                  "ms": 5036
+                },
+                "timeout:0": {
+                  "outcome": "pass",
+                  "ms": 6039
+                },
+                "timeout:Infinity": {
+                  "outcome": "pass",
+                  "ms": 6036
+                },
+                "timeout:2**31-1": {
+                  "outcome": "pass",
+                  "ms": 6037
+                },
+                "numeric 0": {
+                  "outcome": "pass",
+                  "ms": 6035
+                },
+                "numeric 2**31-1": {
+                  "outcome": "pass",
+                  "ms": 6030
+                }
+              },
+              "disablesTimeout": [
+                "timeout:0",
+                "timeout:Infinity",
+                "timeout:2**31-1",
+                "numeric 0",
+                "numeric 2**31-1"
+              ]
+            },
+            "ms": 6044
+          },
+          {
+            "name": "--isolate re-runs the preload per file and isolates globals",
+            "status": "PASS",
+            "detail": {
+              "isolate": {
+                "preloadRuns": 2,
+                "exit": 0
+              },
+              "default": {
+                "preloadRuns": 1,
+                "exit": 1,
+                "leaked": true
+              }
+            },
+            "ms": 37
+          },
+          {
+            "name": "lazy bun:test from a preloaded module (throws during preload; works from test files)",
+            "status": "PASS",
+            "detail": {
+              "preload": "threw: Cannot use test during preload.",
+              "topLevel": "registered",
+              "nested": "threw: Cannot call test() inside a test. Call it inside describe() instead.",
+              "cases": {
+                "lazy-top-level": "pass",
+                "report": "pass"
+              },
+              "outsideRunner": "threw: Cannot use test outside of the test runner. Run \"bun test\" to run tests."
+            },
+            "ms": 19
+          },
+          {
+            "name": "test.failing: timeout, assertion failure, and unexpected pass",
+            "status": "INFO",
+            "detail": {
+              "timeoutUnderFailing": "fail",
+              "cases": {
+                "failing-times-out": "fail",
+                "failing-throws": "pass",
+                "failing-passes": "fail"
+              },
+              "note": "a timeout is NOT inverted: an expected-fail test that hangs still reports as a failure (safe for the manifest)"
+            },
+            "ms": 312
+          },
+          {
+            "name": "absolute --preload path with cwd outside the project",
+            "status": "PASS",
+            "detail": {
+              "preload": "<repo>/src/polyfill.ts",
+              "cwd": "<tmp>/b07-jfgMOP",
+              "cases": {
+                "deno-global": "pass"
+              }
+            },
+            "ms": 19
+          },
+          {
+            "name": "*_test.ts discovery and JUnit reporter output",
+            "status": "PASS",
+            "detail": {
+              "discovered": {
+                "dot-file": "pass",
+                "underscore-file": "pass"
+              },
+              "underscoreTestDiscovered": true
+            },
+            "ms": 11
+          }
+        ]
+      }
+    },
+    {
+      "script": "b08-compiled-binary.ts",
+      "id": "b08",
+      "verdict": "PASS",
+      "ms": 232,
+      "result": {
+        "id": "b08",
+        "title": "bun build --compile (Bun.main, standalone signal, on-disk import, embedded FFI worker)",
+        "checks": [
+          {
+            "name": "compile succeeds (entry + worker entrypoint)",
+            "status": "PASS",
+            "detail": {
+              "buildMs": 161
+            },
+            "ms": 161
+          },
+          {
+            "name": "Bun.main / import.meta / execPath / argv: compiled vs source",
+            "status": "PASS",
+            "detail": {
+              "compiled": {
+                "BunMain": "/$bunfs~/app",
+                "importMetaMain": true,
+                "importMetaUrl": "file:///$bunfs~/app",
+                "execPath": "<tmp>/b08-JFnkOb/app",
+                "argv": [
+                  "bun",
+                  "/$bunfs~/app",
+                  "extra-arg",
+                  "<tmp>/b08-JFnkOb/ondisk.mjs"
+                ],
+                "embeddedFiles": []
+              },
+              "source": {
+                "BunMain": "<tmp>/b08-JFnkOb/app.ts",
+                "importMetaMain": true,
+                "importMetaUrl": "file://<tmp>/b08-JFnkOb/app.ts",
+                "execPath": "/usr/local/bin/bun",
+                "argv": [
+                  "/usr/local/bin/bun",
+                  "<tmp>/b08-JFnkOb/app.ts",
+                  "extra-arg",
+                  "<tmp>/b08-JFnkOb/ondisk.mjs"
+                ],
+                "embeddedFiles": []
+              }
+            },
+            "ms": 30
+          },
+          {
+            "name": "reliable standalone signal (Bun.main under /$bunfs/ or B:\\~BUN\\)",
+            "status": "PASS",
+            "detail": {
+              "compiledMain": "/$bunfs~/app",
+              "sourceMain": "<tmp>/b08-JFnkOb/app.ts",
+              "mainModuleForDeno": "file:///$bunfs~/app"
+            },
+            "ms": 0
+          },
+          {
+            "name": "on-disk dynamic import() from a compiled binary",
+            "status": "PASS",
+            "detail": {
+              "onDiskImport": "on-disk-module"
+            },
+            "ms": 0
+          },
+          {
+            "name": "embedded Worker that dlopens libc (FFI worker inside the binary)",
+            "status": "PASS",
+            "detail": {
+              "ffiPid": 181,
+              "processPid": 181
+            },
+            "ms": 0
+          },
+          {
+            "name": "BUN_BE_BUN=1 runs the binary as the bun CLI",
+            "status": "PASS",
+            "detail": {
+              "version": "1.4.5"
+            },
+            "ms": 3
+          }
+        ]
+      }
+    },
+    {
+      "script": "b09-query-string-import.ts",
+      "id": "b09",
+      "verdict": "PARTIAL",
+      "ms": 32,
+      "result": {
+        "id": "b09",
+        "title": "query-string dynamic import() (file:// URL vs path)",
+        "checks": [
+          {
+            "name": "file:// URL with ?h= query",
+            "status": "FAIL",
+            "error": "new query on file:// URL yields a fresh module with new contents",
+            "detail": {
+              "specifierExample": "file://<tmp>/url.js?h=2",
+              "sameQueryCached": true,
+              "newQueryFreshInstance": false,
+              "newQuerySeesRewrittenFile": false,
+              "versions": [
+                1,
+                1
+              ]
+            },
+            "ms": 2
+          },
+          {
+            "name": "absolute path specifier with ?h= query",
+            "status": "PASS",
+            "detail": {
+              "specifierExample": "<tmp>/path.js?h=2",
+              "sameQueryCached": true,
+              "newQueryFreshInstance": true,
+              "newQuerySeesRewrittenFile": true,
+              "versions": [
+                1,
+                2
+              ]
+            },
+            "ms": 1
+          },
+          {
+            "name": "file:// URL with #fragment (alternative cache-buster)",
+            "status": "INFO",
+            "detail": {
+              "specifierExample": "file://<tmp>/frag.js#h=2",
+              "sameQueryCached": true,
+              "newQueryFreshInstance": false,
+              "newQuerySeesRewrittenFile": false,
+              "versions": [
+                1,
+                1
+              ]
+            },
+            "ms": 0
+          },
+          {
+            "name": "content-addressed file name (the fallback design)",
+            "status": "PASS",
+            "detail": {
+              "versions": [
+                1,
+                2
+              ]
+            },
+            "ms": 1
+          }
+        ]
+      }
+    },
+    {
+      "script": "b10-global-events.ts",
+      "id": "b10",
+      "verdict": "PASS",
+      "ms": 824,
+      "result": {
+        "id": "b10",
+        "title": "global lifecycle events (error, unhandledrejection, beforeunload, unload)",
+        "checks": [
+          {
+            "name": "native dispatch (no bridge): which events does Bun fire on globalThis?",
+            "status": "INFO",
+            "detail": {
+              "error": {
+                "dispatched": false,
+                "preventDefaultKeptAlive": false,
+                "exit": 1
+              },
+              "unhandledrejection": {
+                "dispatched": false,
+                "preventDefaultKeptAlive": false,
+                "exit": 1
+              },
+              "beforeunload": false,
+              "unload": false,
+              "constructors": "PRE=undefined ERR=function"
+            },
+            "ms": 70
+          },
+          {
+            "name": "bridged error: preventDefault() keeps the process alive; nothing printed",
+            "status": "PASS",
+            "detail": {
+              "exit": 0,
+              "stdout": "GOT boom boom\nSTILL_ALIVE",
+              "stderr": ""
+            },
+            "ms": 210
+          },
+          {
+            "name": "bridged error: not prevented → reported once, exit 1",
+            "status": "PASS",
+            "detail": {
+              "exit": 1,
+              "timesReported": 1,
+              "stderr": "Uncaught 26 |   unloaded = true;\n27 |   globalThis.dispatchEvent(new Event(\"unload\"));\n28 | });\n29 | \n30 | addEventListener(\"error\", () => console.log(\"LISTENER_SAW\"));\n31 |      setTimeout(() => { throw new Error(\"boom-unprevented\"); }, 10);\n                                       ^\nerror: boom-unpr"
+            },
+            "ms": 22
+          },
+          {
+            "name": "bridged error: synchronous top-level throw",
+            "status": "INFO",
+            "detail": {
+              "listenerSaw": true,
+              "keptAlive": true,
+              "exit": 0,
+              "stderr": "",
+              "denoBaseline": {
+                "listenerSaw": false,
+                "keptAlive": false,
+                "exit": 1
+              },
+              "note": "the bridge must distinguish module-evaluation throws from later uncaught exceptions to match Deno"
+            },
+            "ms": 210
+          },
+          {
+            "name": "bridged unhandledrejection: preventDefault() and not prevented",
+            "status": "PASS",
+            "detail": {
+              "prevented": {
+                "exit": 0,
+                "stdout": "GOT rej promise=true\nSTILL_ALIVE",
+                "stderr": ""
+              },
+              "unprevented": {
+                "exit": 1,
+                "timesReported": 1
+              }
+            },
+            "ms": 223
+          },
+          {
+            "name": "bridged unload/beforeunload: natural exit, process.exit(), exitCode",
+            "status": "PASS",
+            "detail": {
+              "natural": "BEFOREUNLOAD\nUNLOAD",
+              "explicit": {
+                "stdout": "UNLOAD exitCode=3",
+                "exit": 3
+              },
+              "beforeunloadSchedulesWork": "EXTRA_WORK\nUNLOAD n=2"
+            },
+            "ms": 61
+          }
+        ]
+      }
+    },
+    {
+      "script": "b11-windows-handle.ts",
+      "id": "b11",
+      "verdict": "SKIP",
+      "ms": 27,
+      "result": {
+        "id": "b11",
+        "title": "Windows HANDLE for a descriptor (_get_osfhandle → LockFileEx)",
+        "checks": [
+          {
+            "name": "CRT _get_osfhandle(fd) on a Bun fs.openSync descriptor (child process)",
+            "status": "SKIP",
+            "detail": "platform: requires win32, running linux",
+            "ms": 0
+          },
+          {
+            "name": "libuv uv_get_osfhandle(fd) exported by the Bun executable (child process)",
+            "status": "SKIP",
+            "detail": "platform: requires win32, running linux",
+            "ms": 0
+          },
+          {
+            "name": "fallback: CreateFileW handle + LockFileEx excludes another process",
+            "status": "SKIP",
+            "detail": "platform: requires win32, running linux",
+            "ms": 0
+          },
+          {
+            "name": "summary",
+            "status": "SKIP",
+            "detail": "platform: requires win32, running linux",
+            "ms": 0
+          }
+        ]
+      }
+    },
+    {
+      "script": "b12-net-tls.ts",
+      "id": "b12",
+      "verdict": "PASS",
+      "ms": 70,
+      "result": {
+        "id": "b12",
+        "title": "node:net / node:tls (reusePort, STARTTLS upgrade of a live socket)",
+        "checks": [
+          {
+            "name": "net listen({ reusePort: true }) twice on one port",
+            "status": "PASS",
+            "detail": {
+              "hits": {
+                "a": 17,
+                "b": 23
+              },
+              "bothReceived": true,
+              "thirdWithoutReusePort": "EADDRINUSE listen EADDRINUSE: address already in use 127.0.0.1:36749"
+            },
+            "ms": 29
+          },
+          {
+            "name": "Bun.listen({ reusePort: true }) twice on one port (fallback)",
+            "status": "INFO",
+            "detail": {
+              "second": "bound"
+            },
+            "ms": 1
+          },
+          {
+            "name": "STARTTLS: plain exchange, then upgrade both ends of the live socket",
+            "status": "PASS",
+            "detail": {
+              "greeting": "OK STARTTLS",
+              "authorized": true,
+              "protocol": "TLSv1.3",
+              "cipher": "TLS_AES_128_GCM_SHA256",
+              "reply": "echo hello-secure",
+              "serverLog": [
+                "server got plain: STARTTLS",
+                "server got secure: hello-secure"
+              ]
+            },
+            "ms": 8
+          }
+        ]
+      }
+    },
+    {
+      "script": "b13-fs-watch-recursive.ts",
+      "id": "b13",
+      "verdict": "PASS",
+      "ms": 4173,
+      "result": {
+        "id": "b13",
+        "title": "fs.watch recursive (create/modify/remove in nested dirs)",
+        "checks": [
+          {
+            "name": "nested create / modify / remove / rename",
+            "status": "PASS",
+            "detail": {
+              "steps": {
+                "createInPreexistingNestedDir": true,
+                "createDirTree": true,
+                "createInNewNestedDir": true,
+                "modify": true,
+                "renameTarget": true,
+                "remove": true
+              },
+              "filenamesAreRelative": true,
+              "events": [
+                {
+                  "type": "rename",
+                  "file": "pre/deep/a.txt",
+                  "t": 302
+                },
+                {
+                  "type": "change",
+                  "file": "pre/deep/a.txt",
+                  "t": 302
+                },
+                {
+                  "type": "rename",
+                  "file": "new",
+                  "t": 602
+                },
+                {
+                  "type": "rename",
+                  "file": "new/inner",
+                  "t": 602
+                },
+                {
+                  "type": "rename",
+                  "file": "new/inner/b.txt",
+                  "t": 903
+                },
+                {
+                  "type": "change",
+                  "file": "new/inner/b.txt",
+                  "t": 903
+                },
+                {
+                  "type": "change",
+                  "file": "pre/deep/a.txt",
+                  "t": 1205
+                },
+                {
+                  "type": "rename",
+                  "file": "pre/deep/a.txt",
+                  "t": 1506
+                },
+                {
+                  "type": "rename",
+                  "file": "pre/deep/a2.txt",
+                  "t": 1506
+                },
+                {
+                  "type": "rename",
+                  "file": "new/inner/b.txt",
+                  "t": 1807
+                }
+              ]
+            },
+            "ms": 2309
+          },
+          {
+            "name": "burst: 200 files created quickly in a nested dir",
+            "status": "INFO",
+            "detail": {
+              "created": 200,
+              "filesReported": 200,
+              "totalEvents": 400,
+              "note": "Deno.watchFs consumers in Swamp debounce and rescan; drops are tolerated if reported"
+            },
+            "ms": 1817
+          }
+        ]
+      }
+    },
+    {
+      "script": "b14-sentinel-response.ts",
+      "id": "b14",
+      "verdict": "PASS",
+      "ms": 26,
+      "result": {
+        "id": "b14",
+        "title": "sentinel Response reporting status === 101",
+        "checks": [
+          {
+            "name": "new Response(null, { status: 101 }) is constructible (Deno 2.9.8: also allowed)",
+            "status": "INFO",
+            "detail": {
+              "threw": false,
+              "status": 101,
+              "ok": false,
+              "note": "Bun accepts status 101 directly; a plain Response may serve as the sentinel"
+            },
+            "ms": 0
+          },
+          {
+            "name": "Response subclass with a status getter",
+            "status": "PASS",
+            "detail": {
+              "status": 101,
+              "ok": false,
+              "instanceofResponse": true,
+              "statusText": "",
+              "protoStatus": "Response"
+            },
+            "ms": 0
+          },
+          {
+            "name": "Object.defineProperty(status) on a Response instance",
+            "status": "PASS",
+            "detail": {
+              "status": 101,
+              "defined": "ok",
+              "cloneStatus": 200
+            },
+            "ms": 0
+          },
+          {
+            "name": "Bun.serve treats a returned sentinel after server.upgrade() as handled",
+            "status": "PASS",
+            "detail": {
+              "message": "hi",
+              "events": [
+                "open"
+              ],
+              "note": "returning undefined is Bun's documented contract; the sentinel is only what Deno code sees"
+            },
+            "ms": 2
+          }
+        ]
+      }
+    },
+    {
+      "script": "b15-dependency-sniffing.ts",
+      "id": "b15",
+      "verdict": "PASS",
+      "ms": 7227,
+      "result": {
+        "id": "b15",
+        "title": "Swamp dependency set under globalThis.Deno (members touched, breakage)",
+        "checks": [
+          {
+            "name": "install Swamp's production dependencies (npm + jsr via npm.jsr.io)",
+            "status": "PASS",
+            "detail": {
+              "dir": "<repo>/.cache/bun-spike/b15",
+              "packages": 35
+            },
+            "ms": 1765
+          },
+          {
+            "name": "import + smoke each package with and without globalThis.Deno",
+            "status": "PASS",
+            "detail": {
+              "probed": 35,
+              "brokenByDeno": [],
+              "failsWithoutDenoToo": [
+                {
+                  "spec": "@std/fs",
+                  "withoutDeno": "error: Deno is not defined",
+                  "withDeno": "error: Proxy handler's 'get' result of a non-configurable and non-writable property should be the same value as the target's property"
+                }
+              ]
+            },
+            "ms": 5424
+          },
+          {
+            "name": "Deno members touched per package (missing = not in the seed+version/build backing)",
+            "status": "INFO",
+            "detail": {
+              "membersTouched": {
+                "noColor": {
+                  "packages": [
+                    "@cliffy/table",
+                    "@cliffy/command",
+                    "@std/fmt/colors"
+                  ],
+                  "missing": false
+                },
+                "consoleSize": {
+                  "packages": [
+                    "@cliffy/command"
+                  ],
+                  "missing": true
+                },
+                "build": {
+                  "packages": [
+                    "@std/fs"
+                  ],
+                  "missing": false
+                },
+                "build.os": {
+                  "packages": [
+                    "@std/fs"
+                  ],
+                  "missing": false
+                },
+                "errors": {
+                  "packages": [
+                    "@std/fs"
+                  ],
+                  "missing": false
+                },
+                "errors.NotFound": {
+                  "packages": [
+                    "@std/fs"
+                  ],
+                  "missing": false
+                },
+                "errors.NotFound.prototype": {
+                  "packages": [
+                    "@std/fs"
+                  ],
+                  "missing": false
+                },
+                "stat": {
+                  "packages": [
+                    "@std/fs"
+                  ],
+                  "missing": true
+                },
+                "inspect": {
+                  "packages": [
+                    "@logtape/logtape"
+                  ],
+                  "missing": true
+                },
+                "args": {
+                  "packages": [
+                    "ink",
+                    "marked-terminal"
+                  ],
+                  "missing": false
+                },
+                "args.indexOf": {
+                  "packages": [
+                    "ink",
+                    "marked-terminal"
+                  ],
+                  "missing": false
+                },
+                "args.indexOf()": {
+                  "packages": [
+                    "ink",
+                    "marked-terminal"
+                  ],
+                  "missing": false
+                },
+                "version": {
+                  "packages": [
+                    "ink",
+                    "marked-terminal"
+                  ],
+                  "missing": false
+                },
+                "version.deno": {
+                  "packages": [
+                    "ink",
+                    "marked-terminal"
+                  ],
+                  "missing": false
+                },
+                "unrefTimer": {
+                  "packages": [
+                    "croner"
+                  ],
+                  "missing": true
+                }
+              },
+              "perPackage": {
+                "@cliffy/table": [
+                  "noColor [get]"
+                ],
+                "@cliffy/command": [
+                  "consoleSize (missing) [get]",
+                  "noColor [get]"
+                ],
+                "@std/fmt/colors": [
+                  "noColor [get]"
+                ],
+                "@std/fs": [
+                  "build [get]",
+                  "build.os [get]",
+                  "errors [get]",
+                  "errors.NotFound [get]",
+                  "errors.NotFound.prototype [get]",
+                  "stat (missing) [get]"
+                ],
+                "@logtape/logtape": [
+                  "inspect (missing) [has]"
+                ],
+                "ink": [
+                  "args [get]",
+                  "args.indexOf [get]",
+                  "args.indexOf() [call]",
+                  "version [get]",
+                  "version.deno [get]"
+                ],
+                "croner": [
+                  "unrefTimer (missing) [get]"
+                ],
+                "marked-terminal": [
+                  "args [get]",
+                  "args.indexOf [get]",
+                  "args.indexOf() [call]",
+                  "version [get]",
+                  "version.deno [get]"
+                ]
+              },
+              "smokeDiffs": {
+                "@std/fs": {
+                  "withDeno": "error: Proxy handler's 'get' result of a non-configurable and non-writable property should be the same value as the target's property",
+                  "withoutDeno": "error: Deno is not defined"
+                }
+              },
+              "packagesTouchingDeno": 8
+            },
+            "ms": 0
+          }
+        ]
+      }
+    }
+  ]
+}
