@@ -5,7 +5,7 @@
 import { existsSync, renameSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { assert, check, done, info, row, tmpDir } from "./lib.ts";
+import { assert, check, done, errMsg, info, row, tmpDir } from "./lib.ts";
 
 row("b01", "node:sqlite (Swamp datastore v3 surface)");
 
@@ -182,8 +182,26 @@ check("error shape (errcode, code, message)", () => {
       prepConstraint,
     });
   }
+  const walState = { walExists: existsSync(`${dbPath}-wal`), shmExists: existsSync(`${dbPath}-shm`) };
+  let roRead: unknown;
+  try {
+    roRead = ro.prepare("SELECT count(*) AS n FROM kv").get();
+  } catch (e) {
+    // macOS CI: Bun links the system SQLite there, and a readOnly connection to a WAL database
+    // with no other connection open fails on its first read. Probe the query_only workaround.
+    ro.close();
+    const rw = new DatabaseSync(dbPath);
+    rw.exec("PRAGMA query_only = ON");
+    const queryOnlyWrite = sqliteError(() => rw.exec("INSERT INTO kv (k, v) VALUES ('qo', 'x')"));
+    const queryOnlyRead = sqliteError(() => rw.prepare("SELECT count(*) AS n FROM kv").get()) ?? "read ok";
+    rw.close();
+    assert(false, "readOnly connection can read a closed WAL database", {
+      readError: errMsg(e),
+      ...walState,
+      workaround: { queryOnlyWrite, queryOnlyRead },
+    });
+  }
   const readOnlyWrite = sqliteError(() => ro.exec("INSERT INTO kv (k, v) VALUES ('ro', 'x')"));
-  const roRead = ro.prepare("SELECT count(*) AS n FROM kv").get();
   ro.close();
   assert(readOnlyWrite && /readonly/i.test(readOnlyWrite.message), "readOnly write rejected", readOnlyWrite);
   assert(readOnlyWrite.code === "ERR_SQLITE_ERROR", "code === ERR_SQLITE_ERROR", readOnlyWrite);
@@ -194,6 +212,7 @@ check("error shape (errcode, code, message)", () => {
     readOnlyWrite,
     readOnlyErrcodeIs8: typeof readOnlyWrite.errcode === "number" && (readOnlyWrite.errcode & 0xff) === 8,
     roRead,
+    ...walState,
   };
 });
 
