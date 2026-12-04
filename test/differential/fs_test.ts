@@ -199,10 +199,21 @@ Deno.test("copyFile copies, rejects directories and copying onto itself", withDi
   const fromDir = errorShape(() => Deno.copyFileSync(dir, `${dir}/d`));
   assertEquals(
     fromDir,
-    unix
-      ? ["TypeError", `the source path is neither a regular file nor a symlink to a regular file: copy '${dir}' -> '${dir}/d'`]
-      : ["PermissionDenied", `Access is denied. (os error 5): copy '${dir}' -> '${dir}/d'`],
+    Deno.build.os === "windows"
+      ? ["PermissionDenied", `Access is denied. (os error 5): copy '${dir}' -> '${dir}/d'`]
+      : Deno.build.os === "darwin"
+      ? ["IsADirectory", `Is a directory (os error 21): copy '${dir}' -> '${dir}/d'`]
+      : ["TypeError", `the source path is neither a regular file nor a symlink to a regular file: copy '${dir}' -> '${dir}/d'`],
   );
+  // Deno's macOS copy creates the destination before reading the directory.
+  const created = (() => {
+    try {
+      return Deno.statSync(`${dir}/d`).isFile;
+    } catch {
+      return false;
+    }
+  })();
+  assertStrictEquals(created, Deno.build.os === "darwin");
   assertEquals(errorShape(() => Deno.copyFileSync(a, a)), [
     "TypeError",
     `Source and destination paths refer to the same file: copy '${a}' -> '${a}'`,

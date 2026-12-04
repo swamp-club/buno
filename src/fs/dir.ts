@@ -132,12 +132,20 @@ export async function rename(oldpath: string | URL, newpath: string | URL): Prom
   }, "rename", from, to);
 }
 
+const isMac = process.platform === "darwin";
+
+function osError(code: string, from: string, to: string): Error {
+  return mapError(Object.assign(new Error(code), { code }), "copy", from, to) as Error;
+}
+
 /**
- * Deno's error for copying a directory: Rust's own check on Unix; on Windows
- * `CopyFileExW` fails with ERROR_ACCESS_DENIED.
+ * Deno's error for copying a directory: Rust's own check on Linux; on
+ * Windows `CopyFileExW` fails with ERROR_ACCESS_DENIED; on macOS Deno's own
+ * copy reads the directory and fails with EISDIR.
  */
 function notRegularFile(from: string, to: string): Error {
-  if (isWindows) return mapError(Object.assign(new Error("EPERM"), { code: "EPERM" }), "copy", from, to) as Error;
+  if (isWindows) return osError("EPERM", from, to);
+  if (isMac) return osError("EISDIR", from, to);
   const err = new TypeError(
     `the source path is neither a regular file nor a symlink to a regular file: copy '${from}' -> '${to}'`,
   ) as TypeError & { code?: string };
@@ -157,6 +165,26 @@ function isSameFile(a: fs.Stats, b: fs.Stats | undefined): boolean {
   return !!b && a.dev === b.dev && a.ino === b.ino && a.ino !== 0;
 }
 
+/**
+ * Copying a directory. On macOS Deno copies a source of up to 128 KiB itself
+ * (ext/fs/std_fs.rs `copy_file`): it creates the destination with the
+ * source's permissions before the first read fails, so the empty file is
+ * left behind. A larger directory goes through clonefile(), which is not
+ * emulated.
+ */
+function copyDirectory(src: fs.Stats, from: string, to: string): never {
+  if (isMac && src.size <= 128 * 1024) {
+    const mode = src.mode & 0o7777;
+    const fd = fs.openSync(to, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, mode);
+    try {
+      if (fs.fstatSync(fd).isFile()) fs.fchmodSync(fd, mode);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  throw notRegularFile(from, to);
+}
+
 function copyError(err: unknown, from: string, to: string): unknown {
   const code = (err as { code?: string }).code;
   if (code === "EISDIR" || code === "ENOTSUP") {
@@ -173,7 +201,7 @@ export function copyFileSync(fromPath: string | URL, toPath_: string | URL): voi
   const [from, to] = toPathPair(fromPath, toPath_, "copy");
   try {
     const src = fs.statSync(from);
-    if (src.isDirectory()) throw notRegularFile(from, to);
+    if (src.isDirectory()) copyDirectory(src, from, to);
     // Copying a file onto itself would truncate it.
     if (isSameFile(src, fs.statSync(to, { throwIfNoEntry: false }))) throw sameFile(from, to);
     fs.copyFileSync(from, to);
@@ -187,7 +215,7 @@ export async function copyFile(fromPath: string | URL, toPath_: string | URL): P
   const [from, to] = toPathPair(fromPath, toPath_, "copy");
   try {
     const src = await fs.promises.stat(from);
-    if (src.isDirectory()) throw notRegularFile(from, to);
+    if (src.isDirectory()) copyDirectory(src, from, to);
     const dst = await fs.promises.stat(to).catch(() => undefined);
     if (isSameFile(src, dst)) throw sameFile(from, to);
     await fs.promises.copyFile(from, to);
