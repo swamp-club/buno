@@ -1,0 +1,214 @@
+// Deno.createHttpClient / Deno.HttpClient and fetch(input, { client }):
+// validation, lifecycle, custom CA, direct TCP, Unix sockets, HTTP proxies.
+
+import { assert, assertEquals, assertRejects, assertStrictEquals, errorShape } from "./_assert.ts";
+import { runScript } from "./_child.ts";
+import { caCert, serverCert, serverKey } from "./_http_tls.ts";
+
+const unix = Deno.build.os !== "windows";
+
+function listen(handler: Deno.ServeHandler, options: Record<string, unknown> = {}): Deno.HttpServer<Deno.NetAddr> {
+  return Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {}, ...options }, handler) as Deno.HttpServer<Deno.NetAddr>;
+}
+
+Deno.test("createHttpClient validation", () => {
+  assertEquals(errorShape(() => Deno.createHttpClient({ cert: serverCert } as Deno.CreateHttpClientOptions)), [
+    "TypeError",
+    "If `cert` is specified, `key` must be specified as well for `Deno.createHttpClient`",
+  ]);
+  assertEquals(errorShape(() => Deno.createHttpClient({ cert: "x", key: "y" })), [
+    "InvalidData",
+    "No certificates found in certificate data",
+  ]);
+  assertEquals(errorShape(() => Deno.createHttpClient({ proxy: { url: "not a url" } })), [
+    "URIError",
+    "relative URL without a base",
+  ]);
+  assertEquals(errorShape(() => Deno.createHttpClient({ proxy: { url: "ftp://x" } })), ["TypeError", "invalid proxy url"]);
+  assertEquals(
+    errorShape(() => Deno.createHttpClient({ proxy: { transport: "nope" } } as unknown as Deno.CreateHttpClientOptions)),
+    ["TypeError", `Invalid value for 'proxy.transport' option: "nope"`],
+  );
+  // Accepted at creation.
+  for (
+    const options of [
+      {},
+      { caCerts: [caCert] },
+      { http1: true, http2: false, poolIdleTimeout: 1000, poolMaxIdlePerHost: 2 },
+      { proxy: { url: "http://127.0.0.1:1", basicAuth: { username: "u", password: "p" } } },
+      { proxy: { transport: "unix", path: "/tmp/x.sock" } },
+      { proxy: { transport: "tcp", hostname: "127.0.0.1", port: 1 } },
+    ] as Deno.CreateHttpClientOptions[]
+  ) {
+    const c = Deno.createHttpClient(options);
+    assert(c instanceof Deno.HttpClient);
+    c.close();
+  }
+});
+
+Deno.test("HttpClient lifecycle: close, dispose, closed client", async () => {
+  const server = listen(() => new Response("ok"));
+  try {
+    const c = Deno.createHttpClient({});
+    const r = await fetch(`http://127.0.0.1:${server.addr.port}/`, { client: c });
+    assertStrictEquals(await r.text(), "ok");
+    assertStrictEquals(c.close(), undefined);
+    assertEquals(errorShape(() => c.close()), ["BadResource", "Bad resource ID"]);
+    c[Symbol.dispose]();
+    await assertRejects(() => fetch(`http://127.0.0.1:${server.addr.port}/`, { client: c }), Deno.errors.BadResource, "Bad resource ID");
+    {
+      using d = Deno.createHttpClient({});
+      assertStrictEquals(await (await fetch(`http://127.0.0.1:${server.addr.port}/`, { client: d })).text(), "ok");
+    }
+    assert(new Deno.HttpClient() instanceof Deno.HttpClient);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("fetch without a client is plain fetch", async () => {
+  const server = listen((req) => new Response(req.headers.get("host")));
+  try {
+    const r = await fetch(`http://127.0.0.1:${server.addr.port}/`, { client: undefined } as RequestInit);
+    assertStrictEquals(await r.text(), `127.0.0.1:${server.addr.port}`);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("caCerts: a private CA verifies, without it the request fails", async () => {
+  const server = listen(() => new Response("secure"), { cert: serverCert, key: serverKey });
+  const client = Deno.createHttpClient({ caCerts: [caCert], http1: true, http2: false, poolIdleTimeout: 5000 });
+  try {
+    const r = await fetch(`https://localhost:${server.addr.port}/`, { client });
+    assertStrictEquals(await r.text(), "secure");
+    await assertRejects(() => fetch(`https://localhost:${server.addr.port}/`));
+  } finally {
+    client.close();
+    await server.shutdown();
+  }
+});
+
+Deno.test("direct TCP: Host and url keep the original authority", async () => {
+  const server = listen(async (req) =>
+    Response.json({ host: req.headers.get("host"), url: req.url, method: req.method, body: await req.text() })
+  );
+  const client = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: "127.0.0.1", port: server.addr.port } });
+  try {
+    let r = await fetch("http://swamp.invalid:4242/a?b=1", { client });
+    assertEquals(await r.json(), { host: "swamp.invalid:4242", url: "http://swamp.invalid:4242/a?b=1", method: "GET", body: "" });
+    assertStrictEquals(r.url, "http://swamp.invalid:4242/a?b=1");
+    assertStrictEquals(r.redirected, false);
+    r = await fetch(new Request("http://swamp.invalid/r", { method: "POST", body: "payload" }), { client });
+    assertEquals(await r.json(), { host: "swamp.invalid", url: "http://swamp.invalid/r", method: "POST", body: "payload" });
+    assertStrictEquals(r.url, "http://swamp.invalid/r");
+  } finally {
+    client.close();
+    await server.shutdown();
+  }
+});
+
+Deno.test("direct TCP: streaming request and response bodies", async () => {
+  const server = listen((req) => new Response(req.body));
+  const client = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: "127.0.0.1", port: server.addr.port } });
+  try {
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode("one,"));
+        c.enqueue(enc.encode("two"));
+        c.close();
+      },
+    });
+    const r = await fetch("http://stream.invalid/echo", { client, method: "POST", body, duplex: "half" } as RequestInit);
+    assertStrictEquals(await r.text(), "one,two");
+  } finally {
+    client.close();
+    await server.shutdown();
+  }
+});
+
+Deno.test("direct TCP: redirects are followed through the endpoint", async () => {
+  const server = listen((req) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/abs") return Response.redirect("http://swamp.invalid:4242/rel", 302);
+    if (u.pathname === "/rel") return new Response(null, { status: 307, headers: { location: "/final?x" } });
+    return new Response(`${req.method} ${req.headers.get("host")} ${req.url}`);
+  });
+  const client = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: "127.0.0.1", port: server.addr.port } });
+  try {
+    const r = await fetch("http://swamp.invalid:4242/abs", { client });
+    assertStrictEquals(await r.text(), "GET swamp.invalid:4242 http://swamp.invalid:4242/final?x");
+    assertStrictEquals(r.url, "http://swamp.invalid:4242/final?x");
+    assertStrictEquals(r.redirected, true);
+    const m = await fetch("http://swamp.invalid:4242/abs", { client, redirect: "manual" });
+    assertStrictEquals(m.status, 302);
+    assertStrictEquals(m.headers.get("location"), "http://swamp.invalid:4242/rel");
+    await m.body?.cancel();
+  } finally {
+    client.close();
+    await server.shutdown();
+  }
+});
+
+Deno.test("direct TCP ignores HTTP_PROXY; plain fetch honors it", async () => {
+  const server = listen(() => new Response("reached"));
+  try {
+    const out = await runScript(
+      `
+      const port = ${server.addr.port};
+      const client = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: "127.0.0.1", port } });
+      const direct = await (await fetch("http://swamp.invalid/x", { client })).text();
+      client.close();
+      let plain;
+      try {
+        await fetch("http://swamp.invalid/x");
+        plain = "reached";
+      } catch {
+        plain = "failed";
+      }
+      console.log(JSON.stringify([direct, plain]));
+      `,
+      { HTTP_PROXY: "http://127.0.0.1:1", http_proxy: "http://127.0.0.1:1", NO_PROXY: "", no_proxy: "" },
+    );
+    assertStrictEquals(out.code, 0, out.stderr);
+    assertEquals(JSON.parse(out.stdout), ["reached", "failed"]);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test({ name: "Unix proxy: requests go over the socket with the URL's authority", ignore: !unix }, async () => {
+  const dir = await Deno.makeTempDir({ prefix: "buno_client_" });
+  const path = `${dir}/s.sock`;
+  const server = Deno.serve({ path, onListen() {} }, (req) => new Response(`${req.headers.get("host")} ${req.url}`));
+  const client = Deno.createHttpClient({ proxy: { transport: "unix", path } });
+  try {
+    const r = await fetch("http://foo.bar:99/x?y", { client });
+    assertStrictEquals(await r.text(), "foo.bar:99 http://foo.bar:99/x?y");
+    assertStrictEquals(r.url, "http://foo.bar:99/x?y");
+  } finally {
+    client.close();
+    await server.shutdown();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("HTTP proxy with basicAuth sends Proxy-Authorization", async () => {
+  const seen: unknown[] = [];
+  const proxy = listen((req) => {
+    seen.push([req.headers.get("proxy-authorization"), req.headers.get("host")]);
+    return new Response("via proxy");
+  });
+  const client = Deno.createHttpClient({
+    proxy: { url: `http://127.0.0.1:${proxy.addr.port}`, basicAuth: { username: "user", password: "pass" } },
+  });
+  try {
+    const r = await fetch("http://upstream.invalid/thing", { client });
+    assertStrictEquals(await r.text(), "via proxy");
+    assertEquals(seen, [[`Basic ${btoa("user:pass")}`, "upstream.invalid"]]);
+  } finally {
+    client.close();
+    await proxy.shutdown();
+  }
+});

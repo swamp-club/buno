@@ -1,0 +1,210 @@
+/**
+ * `Deno.createHttpClient` and `Deno.HttpClient` (item 46 §3.6, B2).
+ *
+ * A client holds its options and, once used, a `Bun.FetchSession`, which
+ * gives it its own connection pool as in Deno and carries the TLS, proxy and
+ * Unix-socket settings. Option mapping:
+ * - `caCerts` → `tls.ca` *after* `tls.rootCertificates`: Bun's `ca` replaces
+ *   the default roots, Deno's adds to them (B2, measured).
+ * - `cert`/`key` → `tls.cert`/`tls.key`.
+ * - `proxy: { url, basicAuth }` → `proxy: { url, headers: {
+ *   "Proxy-Authorization" } }`.
+ * - `proxy: { transport: "unix", path }` → `unix`.
+ * - `proxy: { transport: "tcp", hostname, port }` → `direct_tcp.ts`.
+ * - `poolIdleTimeout` (ms) / `poolMaxIdlePerHost` → the session's
+ *   `keepAlive.idleTimeout` (s) / `maxIdleSockets`; `poolIdleTimeout: false`
+ *   disables keep-alive.
+ * - `http1`/`http2`: Bun's `fetch` speaks HTTP/1.1, so `{ http1: true, http2:
+ *   false }` is native and HTTP/2-only is not reproduced (Tier 3).
+ * - `localAddress` and `allowHost` are accepted and not enforced (Bun always
+ *   sends a caller-supplied `Host`).
+ * - SOCKS5 and vsock proxies are accepted (as Deno does) and reject with
+ *   `NotSupported` when used.
+ *
+ * Measured on Deno 2.9.8: `new Deno.HttpClient()` constructs; a second
+ * `close()`, or a request through a closed client, throws `BadResource("Bad
+ * resource ID")`, while `[Symbol.dispose]()` after `close()` does not;
+ * `cert` without `key` throws `TypeError("If `cert` is specified, `key` must
+ * be specified as well for `Deno.createHttpClient`")`; a proxy URL that does
+ * not parse throws `URIError("relative URL without a base")`, a scheme other
+ * than http/https/socks5/socks5h `TypeError("invalid proxy url")`, an unknown
+ * transport `TypeError("Invalid value for 'proxy.transport' option:
+ * \"<value>\"")`; certificate data without a PEM certificate throws
+ * `InvalidData("No certificates found in certificate data")`.
+ */
+
+import { BadResource, InvalidData, NotSupported } from "../errors.ts";
+
+export interface BasicAuth {
+  username: string;
+  password: string;
+}
+
+export type Proxy =
+  | { transport?: "http" | "https" | "socks5" | "socks5h"; url: string; basicAuth?: BasicAuth }
+  | { transport: "tcp"; hostname: string; port: number }
+  | { transport: "unix"; path: string }
+  | { transport: "vsock"; cid: number; port: number };
+
+export interface CreateHttpClientOptions {
+  caCerts?: string[];
+  proxy?: Proxy;
+  poolMaxIdlePerHost?: number;
+  poolIdleTimeout?: number | false;
+  http1?: boolean;
+  http2?: boolean;
+  allowHost?: boolean;
+  localAddress?: string;
+  cert?: string;
+  key?: string;
+}
+
+/** What a request through a client needs (see `clientRequest`). */
+export interface ClientSettings {
+  session: Bun.FetchSession;
+  tls: Record<string, unknown> | undefined;
+  /** `proxy: { transport: "tcp" }`: the fixed endpoint. */
+  direct: { hostname: string; port: number } | undefined;
+  /** The proxy URL and headers for `WebSocket`, or `undefined`. */
+  proxy: { url: string; headers?: Record<string, string> } | undefined;
+  unix: string | undefined;
+  unsupported: string | undefined;
+}
+
+const kClient = Symbol("Deno.internal.rid");
+
+interface ClientState {
+  options: CreateHttpClientOptions;
+  closed: boolean;
+  settings: ClientSettings | undefined;
+}
+
+export class HttpClient {
+  [kClient]: ClientState;
+
+  constructor(options?: CreateHttpClientOptions) {
+    this[kClient] = { options: options ?? {}, closed: false, settings: undefined };
+  }
+
+  close(): void {
+    const state = this[kClient];
+    if (state.closed) throw new BadResource("Bad resource ID");
+    state.closed = true;
+    try {
+      state.settings?.session.close();
+    } catch {
+      // Already closed.
+    }
+  }
+
+  [Symbol.dispose](): void {
+    if (!this[kClient].closed) this.close();
+  }
+}
+
+const PROXY_SCHEMES = new Set(["http:", "https:", "socks5:", "socks5h:"]);
+
+/** `Deno.createHttpClient()`. */
+export function createHttpClient(options?: CreateHttpClientOptions): HttpClient {
+  options = { ...options };
+  if (options.cert !== undefined && options.key === undefined) {
+    throw new TypeError("If `cert` is specified, `key` must be specified as well for `Deno.createHttpClient`");
+  }
+  if (options.key !== undefined && options.cert === undefined) {
+    throw new TypeError("If `key` is specified, `cert` must be specified as well for `Deno.createHttpClient`");
+  }
+  if (options.cert !== undefined && !/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(String(options.cert))) {
+    throw new InvalidData("No certificates found in certificate data");
+  }
+  const proxy = options.proxy as Record<string, unknown> | undefined;
+  if (proxy) {
+    const transport = proxy.transport;
+    if (transport === undefined || transport === "http" || transport === "https" || transport === "socks5" || transport === "socks5h") {
+      let url: URL;
+      try {
+        url = new URL(String(proxy.url));
+      } catch {
+        throw new URIError("relative URL without a base");
+      }
+      if (!PROXY_SCHEMES.has(url.protocol)) throw new TypeError("invalid proxy url");
+    } else if (transport !== "tcp" && transport !== "unix" && transport !== "vsock") {
+      throw new TypeError(`Invalid value for 'proxy.transport' option: ${JSON.stringify(transport)}`);
+    }
+  }
+  return new HttpClient(options);
+}
+
+let rootCertificates: readonly string[] | undefined;
+function defaultRoots(): readonly string[] {
+  return (rootCertificates ??= (require("node:tls") as typeof import("node:tls")).rootCertificates);
+}
+
+/**
+ * The fetch settings of a client, built on first use. Throws `BadResource`
+ * for a closed client.
+ */
+export function clientSettings(client: HttpClient): ClientSettings {
+  const state = (client as { [kClient]?: ClientState })[kClient];
+  if (!state) throw new TypeError("Failed to execute 'fetch': 'client' is not a Deno.HttpClient");
+  if (state.closed) throw new BadResource("Bad resource ID");
+  if (state.settings) return state.settings;
+  const o = state.options;
+
+  let tls: Record<string, unknown> | undefined;
+  if (o.caCerts?.length || o.cert !== undefined) {
+    tls = {};
+    if (o.caCerts?.length) tls.ca = [...defaultRoots(), ...o.caCerts];
+    if (o.cert !== undefined) {
+      tls.cert = o.cert;
+      tls.key = o.key;
+    }
+  }
+
+  let direct: ClientSettings["direct"];
+  let proxy: ClientSettings["proxy"];
+  let unix: string | undefined;
+  let unsupported: string | undefined;
+  const p = o.proxy as Record<string, unknown> | undefined;
+  if (p) {
+    if (p.transport === "tcp") {
+      direct = { hostname: String(p.hostname), port: Number(p.port) };
+    } else if (p.transport === "unix") {
+      unix = String(p.path);
+    } else if (p.transport === "vsock") {
+      unsupported = "vsock proxies are not supported by buno";
+    } else {
+      const url = new URL(String(p.url));
+      if (url.protocol === "socks5:" || url.protocol === "socks5h:") {
+        unsupported = "SOCKS5 proxies are not supported by buno";
+      } else {
+        const auth = p.basicAuth as BasicAuth | undefined;
+        proxy = auth
+          ? { url: url.href, headers: { "Proxy-Authorization": `Basic ${btoa(`${auth.username}:${auth.password}`)}` } }
+          : { url: url.href };
+      }
+    }
+  }
+
+  const init: Record<string, unknown> = {};
+  if (tls) init.tls = tls;
+  // Direct TCP ignores proxy environment variables, as Deno does.
+  if (direct) init.proxy = false;
+  else if (proxy) init.proxy = proxy;
+  if (unix !== undefined) init.unix = unix;
+  if (o.poolIdleTimeout === false) {
+    init.keepAlive = false;
+  } else if (o.poolIdleTimeout !== undefined || o.poolMaxIdlePerHost !== undefined) {
+    const keepAlive: Record<string, number> = {};
+    if (typeof o.poolIdleTimeout === "number") keepAlive.idleTimeout = Math.max(1, Math.ceil(o.poolIdleTimeout / 1000));
+    if (o.poolMaxIdlePerHost !== undefined) keepAlive.maxIdleSockets = o.poolMaxIdlePerHost;
+    init.keepAlive = keepAlive;
+  }
+  const session = new Bun.FetchSession(init as Bun.FetchSessionInit);
+  state.settings = { session, tls, direct, proxy, unix, unsupported };
+  return state.settings;
+}
+
+/** Throws for a client whose proxy kind buno cannot use. */
+export function checkSupported(settings: ClientSettings): void {
+  if (settings.unsupported) throw new NotSupported(settings.unsupported);
+}

@@ -156,11 +156,16 @@ describe("installDenoGlobal", () => {
     expect(Deno.permissions.querySync({ name: "write" }).state).toBe("granted");
   });
 
-  test("patchFetch and patchWebSocket are accepted (Phase 2 no-ops)", () => {
+  test("patchFetch and patchWebSocket wrap the globals until uninstall", () => {
     delete g.Deno;
     const fetchBefore = globalThis.fetch;
+    const wsBefore = globalThis.WebSocket;
     installDenoGlobal({ patchFetch: true, patchWebSocket: true });
+    expect(globalThis.fetch).not.toBe(fetchBefore);
+    expect(globalThis.WebSocket).not.toBe(wsBefore);
+    uninstallDenoGlobal();
     expect(globalThis.fetch).toBe(fetchBefore);
+    expect(globalThis.WebSocket).toBe(wsBefore);
   });
 });
 

@@ -30,6 +30,9 @@ import { createPermissions, type PermissionPolicy, Permissions, PermissionStatus
 import * as proc from "./process.ts";
 import { consoleSize, createStdio, isatty } from "./stdio.ts";
 import { test } from "./test.ts";
+import { installFetchPatch, uninstallFetchPatch } from "./globals/fetch.ts";
+import { installWebSocketPatch, uninstallWebSocketPatch } from "./globals/websocket.ts";
+import { createHttpClient, HttpClient } from "./http/client.ts";
 import { installTimerRegistry, refTimer, uninstallTimerRegistry, unrefTimer } from "./timers.ts";
 
 export type { DenoEnv } from "./env.ts";
@@ -39,9 +42,9 @@ export type { PermissionPolicy } from "./permissions.ts";
 export interface InstallOptions {
   /** Overwrite an existing `globalThis.Deno` if present (default: false). */
   force?: boolean;
-  /** Wrap `globalThis.fetch` for Deno's `{ client }` option (default: true; Phase 2, currently a no-op). */
+  /** Wrap `globalThis.fetch` for Deno's `{ client }` option (default: true). */
   patchFetch?: boolean;
-  /** Wrap `globalThis.WebSocket` for Deno's options object (default: true; Phase 2, currently a no-op). */
+  /** Wrap `globalThis.WebSocket` for Deno's options object (default: true). */
   patchWebSocket?: boolean;
   /** Bridge error / unhandledrejection / beforeunload / unload onto globalThis (default: true). */
   patchGlobalEvents?: boolean;
@@ -58,6 +61,12 @@ let commandModule: CommandModule | undefined;
 function loadCommand(): CommandModule {
   // A literal global `require()` so `bun build` (and `--compile`) bundles it.
   return (commandModule ??= require("./command.ts") as CommandModule);
+}
+
+type HttpModule = typeof import("./http/mod.ts");
+let httpModule: HttpModule | undefined;
+function loadHttp(): HttpModule {
+  return (httpModule ??= require("./http/mod.ts") as HttpModule);
 }
 
 function data(ns: object, name: PropertyKey, value: unknown): void {
@@ -168,10 +177,12 @@ export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace
     ["permissions", createPermissions(options.permissions)],
     ["Permissions", Permissions],
     ["PermissionStatus", PermissionStatus],
-    ["utime", fs.utime],
-    ["utimeSync", fs.utimeSync],
   ];
   for (const [name, value] of members) data(ns, name, value);
+  lazy(ns, "serve", () => loadHttp().serve);
+  lazy(ns, "upgradeWebSocket", () => loadHttp().upgradeWebSocket);
+  data(ns, "utime", fs.utime);
+  data(ns, "utimeSync", fs.utimeSync);
   lazy(ns, "kill", () => loadCommand().kill);
   for (
     const [name, value] of [
@@ -195,6 +206,8 @@ export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace
   lazy(ns, "spawnAndWait", () => loadCommand().spawnAndWait);
   lazy(ns, "spawnAndWaitSync", () => loadCommand().spawnAndWaitSync);
   data(ns, "umask", proc.umask);
+  data(ns, "HttpClient", HttpClient);
+  data(ns, "createHttpClient", createHttpClient);
 
   getterOnly(ns, "pid", proc.getPid);
   getterOnly(ns, "ppid", proc.getPpid);
@@ -281,6 +294,8 @@ export interface DenoNamespace {
   permissions: Permissions;
   Permissions: typeof Permissions;
   PermissionStatus: typeof PermissionStatus;
+  serve: HttpModule["serve"];
+  upgradeWebSocket: HttpModule["upgradeWebSocket"];
   utime: typeof fs.utime;
   utimeSync: typeof fs.utimeSync;
   kill: typeof proc.kill;
@@ -302,6 +317,8 @@ export interface DenoNamespace {
   spawnAndWait: CommandModule["spawnAndWait"];
   spawnAndWaitSync: CommandModule["spawnAndWaitSync"];
   umask: typeof proc.umask;
+  HttpClient: typeof HttpClient;
+  createHttpClient: typeof createHttpClient;
   readonly pid: number;
   readonly ppid: number;
   readonly noColor: boolean;
@@ -327,6 +344,8 @@ interface Installed {
   previous: PropertyDescriptor | undefined;
   installed: DenoNamespace;
   globalEvents: boolean;
+  fetch: boolean;
+  webSocket: boolean;
   timers: boolean;
   /** Namespace members replaced by install options, with their prior descriptors. */
   overridden: [PropertyKey, PropertyDescriptor | undefined][];
@@ -371,7 +390,11 @@ export function installDenoGlobal(options: InstallOptions = {}): DenoNamespace {
   const timers = options.patchTimers ?? false;
   if (globalEvents) installGlobalEvents();
   if (timers) installTimerRegistry();
-  installed = { previous, installed: Deno, globalEvents, timers, overridden };
+  const fetch = options.patchFetch ?? true;
+  const webSocket = options.patchWebSocket ?? true;
+  if (fetch) installFetchPatch();
+  if (webSocket) installWebSocketPatch();
+  installed = { previous, installed: Deno, globalEvents, fetch, webSocket, timers, overridden };
   return Deno;
 }
 
@@ -387,6 +410,8 @@ function teardown(removeSignalListeners: boolean): void {
   installed = undefined;
   if (state.globalEvents) uninstallGlobalEvents();
   if (state.timers) uninstallTimerRegistry();
+  if (state.fetch) uninstallFetchPatch();
+  if (state.webSocket) uninstallWebSocketPatch();
   if (removeSignalListeners) proc.removeAllSignalListeners();
   for (const [name, desc] of state.overridden.reverse()) {
     if (desc) Object.defineProperty(state.installed, name, desc);

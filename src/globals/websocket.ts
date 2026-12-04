@@ -1,0 +1,139 @@
+/**
+ * `new WebSocket(url, { headers, client, protocols })` (item 46 §4.1 item 2,
+ * B3): `installDenoGlobal({ patchWebSocket: true })` replaces
+ * `globalThis.WebSocket` with a `Proxy` of the native constructor, so
+ * `instanceof`, the prototype, the static constants and subclassing all stay
+ * native. Bun's constructor already takes `{ headers, protocols, tls, proxy }`;
+ * the wrapper translates `client`:
+ * - `caCerts`/`cert`/`key` → `tls` (roots kept, as for `fetch`);
+ * - an HTTP(S) proxy → `proxy` (Bun tunnels with `CONNECT` for both schemes);
+ * - direct TCP → the endpoint in the URL and the original authority as
+ *   `Host` (B3: a caller-supplied `Host` reaches the server);
+ * - Unix, SOCKS5 and vsock proxies → `NotSupported`.
+ * Bun's `WebSocket` ignores `HTTP_PROXY`/`HTTPS_PROXY`, which Deno honors
+ * (measured), so for a socket without a client proxy the wrapper resolves
+ * them (and `NO_PROXY`) itself.
+ *
+ * Known difference (B3, Tier 3): when the client offers subprotocols and the
+ * server selects none, Deno opens with `protocol === ""` while Bun fails the
+ * handshake ("Missing client protocol").
+ */
+
+import { NotSupported } from "../errors.ts";
+import { checkSupported, clientSettings, type HttpClient } from "../http/client.ts";
+
+interface DenoWebSocketOptions {
+  headers?: ConstructorParameters<typeof Headers>[0];
+  protocols?: string | string[];
+  client?: HttpClient;
+}
+
+let installed: { previous: PropertyDescriptor | undefined; patched: typeof WebSocket } | undefined;
+
+function env(name: string): string | undefined {
+  return process.env[name] ?? process.env[name.toLowerCase()] ?? undefined;
+}
+
+function noProxy(url: URL): boolean {
+  const list = env("NO_PROXY");
+  if (!list) return false;
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  for (let entry of list.split(",")) {
+    entry = entry.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === "*") return true;
+    entry = entry.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+    if (entry.startsWith("*.")) entry = entry.slice(1);
+    if (entry.startsWith(".")) {
+      if (host.endsWith(entry) || host === entry.slice(1)) return true;
+    } else if (host === entry || host.endsWith(`.${entry}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The environment proxy Deno would use for a WebSocket URL, if any. */
+export function environmentProxy(url: URL): string | undefined {
+  const value = url.protocol === "wss:" || url.protocol === "https:"
+    ? env("HTTPS_PROXY") ?? env("ALL_PROXY")
+    : env("HTTP_PROXY") ?? env("ALL_PROXY");
+  if (!value || noProxy(url)) return undefined;
+  return value;
+}
+
+function isOptionsObject(v: unknown): v is DenoWebSocketOptions {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && !(Symbol.iterator in (v as object));
+}
+
+function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
+  const url = new URL(String(urlArg instanceof URL ? urlArg.href : urlArg), (globalThis as { location?: { href: string } }).location?.href);
+  if (url.protocol === "http:") url.protocol = "ws:";
+  else if (url.protocol === "https:") url.protocol = "wss:";
+  const opts: Record<string, unknown> = {};
+  let headers: Headers | undefined;
+  if (isOptionsObject(second)) {
+    if (second.protocols !== undefined) opts.protocols = second.protocols;
+    if (second.headers !== undefined) headers = new Headers(second.headers);
+    const client = second.client;
+    if (client !== undefined && client !== null) {
+      const settings = clientSettings(client);
+      checkSupported(settings);
+      if (settings.unix !== undefined) throw new NotSupported("WebSocket over a Unix socket client is not supported by buno");
+      if (settings.tls) opts.tls = { ...settings.tls };
+      if (settings.direct) {
+        headers ??= new Headers();
+        headers.set("host", url.host);
+        const host = settings.direct.hostname.includes(":") ? `[${settings.direct.hostname}]` : settings.direct.hostname;
+        const target = `${url.protocol}//${host}:${settings.direct.port}${url.pathname}${url.search}`;
+        if (url.protocol === "wss:") opts.tls = { ...(opts.tls as object), serverName: url.hostname };
+        if (headers) opts.headers = headers;
+        return [target, opts];
+      }
+      if (settings.proxy) opts.proxy = settings.proxy;
+    }
+  } else if (second !== undefined) {
+    opts.protocols = second;
+  }
+  if (opts.proxy === undefined) {
+    const proxy = environmentProxy(url);
+    if (proxy) opts.proxy = proxy;
+  }
+  if (headers) opts.headers = headers;
+  // The plain `(url, protocols)` form when there is nothing else to pass.
+  const keys = Object.keys(opts);
+  if (keys.length === 0) return [urlArg instanceof URL ? urlArg : String(urlArg), undefined];
+  if (keys.length === 1 && keys[0] === "protocols") return [String(urlArg instanceof URL ? urlArg.href : urlArg), opts.protocols];
+  return [url.href, opts];
+}
+
+export function installWebSocketPatch(): void {
+  if (installed) return;
+  const g = globalThis as { WebSocket: typeof WebSocket };
+  const previous = Object.getOwnPropertyDescriptor(g, "WebSocket");
+  const native = g.WebSocket;
+  const patched: typeof WebSocket = new Proxy(native, {
+    construct(target, args: unknown[], newTarget): object {
+      const [url, second] = translate(args[0], args[1]);
+      const ctorArgs = second === undefined ? [url] : [url, second];
+      return Reflect.construct(target, ctorArgs, newTarget === patched ? target : newTarget);
+    },
+  });
+  Object.defineProperty(g, "WebSocket", {
+    value: patched,
+    writable: true,
+    enumerable: previous?.enumerable ?? false,
+    configurable: true,
+  });
+  installed = { previous, patched };
+}
+
+export function uninstallWebSocketPatch(): void {
+  if (!installed) return;
+  const g = globalThis as { WebSocket: typeof WebSocket };
+  if (g.WebSocket === installed.patched) {
+    if (installed.previous) Object.defineProperty(g, "WebSocket", installed.previous);
+    else delete (g as Partial<typeof g>).WebSocket;
+  }
+  installed = undefined;
+}
