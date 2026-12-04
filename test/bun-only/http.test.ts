@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { connect as h2connect } from "node:http2";
 import { Deno, installDenoGlobal, uninstallDenoGlobal } from "../../src/index.ts";
 import { environmentProxy } from "../../src/globals/websocket.ts";
-import { caCert, clientCert, clientKey, serverCert, serverKey } from "../differential/_http_tls.ts";
+import { caCert, clientCert, clientKey, serverCert, serverKey } from "../differential/_tls.ts";
 
 const g = globalThis as Record<string, unknown>;
 

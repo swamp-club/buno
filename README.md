@@ -45,7 +45,9 @@ bun run spike                 # Bun assumption probes B1–B15 (scripts/bun-spik
 `bun run spike` also needs `openssl`: the TLS probes generate a throwaway CA and
 localhost certificate into `.cache/bun-spike/tls/` on first use.
 
-- `test/differential/` files use only `Deno.*` globals and `./_assert.ts`; they run
+- `test/differential/` files use only `Deno.*` globals and the `_`-prefixed helpers
+  beside them (`_tls.ts` builds a throwaway CA and certificates with WebCrypto
+  on import, so no private key is committed); they run
   under `deno test -A` and `bun test --isolate --preload ./src/polyfill.ts`, and
   any per-test divergence fails. `test/parity/os_errors.ts` compares real OS
   errors from `Deno.*` with `node:*` + `mapError()`.

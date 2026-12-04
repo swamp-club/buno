@@ -4,42 +4,11 @@
 
 import { assert, assertEquals, assertRejects, assertStrictEquals, assertThrows, errorShape } from "./_assert.ts";
 import { runScript } from "./_child.ts";
+import { caCert as CA, serverCert as CERT, serverKey as KEY } from "./_tls.ts";
 
 const unix = Deno.build.os !== "windows";
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-
-// A test CA and a localhost leaf (DNS:localhost, IP:127.0.0.1) it signed,
-// both valid until 2126, so the file needs no fixtures.
-const CA = `-----BEGIN CERTIFICATE-----
-MIIBZDCCAQqgAwIBAgIUGy8OFUWb5tMZQTMHrhlo011ir+cwCgYIKoZIzj0EAwIw
-FzEVMBMGA1UEAwwMYnVubyB0ZXN0IENBMCAXDTI2MTIwNDE4MTgwMVoYDzIxMjYx
-MTEwMTgxODAxWjAXMRUwEwYDVQQDDAxidW5vIHRlc3QgQ0EwWTATBgcqhkjOPQIB
-BggqhkjOPQMBBwNCAASE5TuEseueaaT7qRINcVoJMszKvr2G0eaD616VboTGROK/
-I/ziuPeJNKPcmfmBnqynw2kutzypisg7WG0AilobozIwMDAdBgNVHQ4EFgQUa4ja
-eDiLvAvbhmIwfeJSdfY8NecwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNI
-ADBFAiEAmJBlKUhzJLE0cWvjaezwjm1zNSQkVv10G++Txf4P3YoCIHd1bxqw1H2w
-GjK6jZJrRGRPtEcQg5ej/dD8NTKPiVCn
------END CERTIFICATE-----
-`;
-const CERT = `-----BEGIN CERTIFICATE-----
-MIIBgzCCASqgAwIBAgIUIlrvNGZ5O5WnFBOoaleU/q+bTsgwCgYIKoZIzj0EAwIw
-FzEVMBMGA1UEAwwMYnVubyB0ZXN0IENBMCAXDTI2MTIwNDE4MTgwMVoYDzIxMjYx
-MTEwMTgxODAxWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggq
-hkjOPQMBBwNCAATQGPiteAr7tMfdfHB7tQTujb0sROy51a7BE0SjayAqcZtoWjh8
-iPkgOz0Xgn+8bvXAoijmdehBwZd+tEDsW532o1UwUzAaBgNVHREEEzARgglsb2Nh
-bGhvc3SHBH8AAAEwCQYDVR0TBAIwADALBgNVHQ8EBAMCB4AwHQYDVR0lBBYwFAYI
-KwYBBQUHAwEGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0cAMEQCICsLsneRqdLpd/F6
-DDvnv834olGHf2wWzwLagL07Xg/cAiA9yo4vasUgPK/BXU7CbDMIGBVZaE+ybDTI
-ehxfB619kg==
------END CERTIFICATE-----
-`;
-const KEY = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgbyTkIZgMrnBWPJ4b
-GWjm8Sousb56HqiPpTjyL3qEO1yhRANCAATQGPiteAr7tMfdfHB7tQTujb0sROy5
-1a7BE0SjayAqcZtoWjh8iPkgOz0Xgn+8bvXAoijmdehBwZd+tEDsW532
------END PRIVATE KEY-----
-`;
 
 async function asyncErrorShape(p: Promise<unknown>): Promise<[string, string, unknown]> {
   try {

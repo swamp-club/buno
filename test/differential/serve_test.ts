@@ -4,7 +4,7 @@
 
 import { assert, assertEquals, assertRejects, assertStrictEquals, errorShape } from "./_assert.ts";
 import { isBun } from "./_child.ts";
-import { caCert, serverCert, serverKey } from "./_http_tls.ts";
+import { caCert, serverCert, serverKey } from "./_tls.ts";
 
 const unix = Deno.build.os !== "windows";
 
