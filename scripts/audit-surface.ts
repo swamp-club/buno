@@ -142,7 +142,6 @@ const EXPECTED: Record<string, string> = {
   "missing:startTls": P2,
   "missing:HttpClient": P2,
   "missing:createHttpClient": P2,
-  "missing:watchFs": P2,
   // Phase 3
   "missing:dlopen": P3,
   "missing:UnsafeCallback": P3,

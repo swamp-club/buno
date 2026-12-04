@@ -899,6 +899,17 @@
       "phase": 1,
       "tests": {},
       "filter": "^unrefTimer"
+    },
+    "fs_events_test.ts": {
+      "subsystem": "fs",
+      "phase": 2,
+      "tests": {
+        "watchFsPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
     }
   }
 }
