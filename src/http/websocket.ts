@@ -444,7 +444,7 @@ export function upgradeWebSocket(request: Request, options: UpgradeWebSocketOpti
   }
 
   const ctx = contextFor(request);
-  if (ctx?.upgrade) throw new Http("already upgraded");
+  if (ctx?.upgrade) throw new Http("Already upgraded");
   if (ctx?.done) throw new Http("already closed");
 
   const response = new Response(null, { status: 101, headers: responseHeaders });
@@ -457,7 +457,7 @@ export function upgradeWebSocket(request: Request, options: UpgradeWebSocketOpti
       headers: { "Sec-WebSocket-Protocol": protocol ?? "" },
       data,
     });
-    if (!ok) throw new Http("already upgraded");
+    if (!ok) throw new Http("Already upgraded");
     ctx.upgrade = socket;
     // Deno closes the request on upgrade: a later `info.remoteAddr` throws "Request closed".
     ctx.done = true;

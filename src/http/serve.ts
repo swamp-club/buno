@@ -40,13 +40,13 @@
  * (Deno negotiates HTTP/2 itself). WebSocket limits are per server in Bun, so
  * the server raises `maxPayloadLength` to Deno's 64 MiB and disables Bun's
  * idle timeout; the adapter in `websocket.ts` implements Deno's per-upgrade
- * `idleTimeout`. Known difference: Deno compresses response bodies
- * automatically; Bun does not.
+ * `idleTimeout`. `automaticCompression` is in `compression.ts`.
  */
 
 import type { Server, ServerWebSocket } from "bun";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mapError, NotSupported } from "../errors.ts";
+import { automaticCompression, maybeCompress } from "./compression.ts";
 import {
   type BunSocketData,
   disposeUnattached,
@@ -78,6 +78,7 @@ export interface ServeOptions {
   cert?: string;
   key?: string;
   reusePort?: boolean;
+  automaticCompression?: boolean;
   signal?: AbortSignal;
   onListen?: (localAddr: Addr) => void;
   onError?: (error: unknown) => Response | Promise<Response>;
@@ -232,7 +233,10 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
   }
 
   const unixPath = wantsUnix ? String(opts.path) : undefined;
-  const dispatch = makeDispatcher(handler as ServeHandler, onError, unixPath);
+  // Open upgraded sockets, closed with 1001 by a graceful shutdown.
+  const sockets = new Set<ServerWebSocket<BunSocketData>>();
+  let draining = false;
+  const dispatch = makeDispatcher(handler as ServeHandler, onError, unixPath, automaticCompression(opts.automaticCompression));
   const common = {
     idleTimeout: 0,
     maxRequestBodySize: Number.MAX_SAFE_INTEGER,
@@ -245,9 +249,17 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
       sendPings: false,
       backpressureLimit: 0,
       perMessageDeflate: false,
-      open: (ws: ServerWebSocket<BunSocketData>) => openAdapter(ws),
+      open: (ws: ServerWebSocket<BunSocketData>) => {
+        sockets.add(ws);
+        openAdapter(ws);
+        // An upgrade answered after shutdown() began closes at once, as in Deno.
+        if (draining) ws.close(1001);
+      },
       message: (ws: ServerWebSocket<BunSocketData>, data: string | Buffer) => socketMessage(ws, data),
-      close: (ws: ServerWebSocket<BunSocketData>, code: number, reason: string) => socketClosed(ws, code, reason),
+      close: (ws: ServerWebSocket<BunSocketData>, code: number, reason: string) => {
+        sockets.delete(ws);
+        socketClosed(ws, code, reason);
+      },
       drain: (ws: ServerWebSocket<BunSocketData>) => socketDrain(ws),
       pong: (ws: ServerWebSocket<BunSocketData>) => socketPong(ws),
     },
@@ -255,16 +267,33 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
 
   let server: Server<BunSocketData>;
   try {
-    server = wantsUnix
-      ? Bun.serve<BunSocketData>({ ...common, unix: unixPath! } as never)
-      : Bun.serve<BunSocketData>({
-        ...common,
-        hostname: opts.hostname ?? "0.0.0.0",
-        port: validatePort(opts.port ?? 8000),
-        reusePort: opts.reusePort ?? false,
-        http2: true,
-        ...(wantsHttps ? { tls: { cert: opts.cert, key: opts.key } } : {}),
-      } as never);
+    if (wantsUnix) {
+      server = Bun.serve<BunSocketData>({ ...common, unix: unixPath! } as never);
+    } else {
+      const tcp = (hostname: string) =>
+        Bun.serve<BunSocketData>({
+          ...common,
+          hostname,
+          port: validatePort(opts.port ?? 8000),
+          reusePort: opts.reusePort ?? false,
+          http2: true,
+          ...(wantsHttps ? { tls: { cert: opts.cert, key: opts.key } } : {}),
+        } as never);
+      const hostname = opts.hostname ?? "0.0.0.0";
+      if (hostname === "localhost") {
+        // Deno binds the first address `localhost` resolves to (::1 where
+        // IPv6 is up). Bun tries ::1 then 127.0.0.1 even when ::1's port is
+        // taken, which would hide AddrInUse; fall back only without IPv6.
+        try {
+          server = tcp("::1");
+        } catch (err) {
+          if ((err as { code?: string }).code === "EADDRINUSE") throw err;
+          server = tcp("127.0.0.1");
+        }
+      } else {
+        server = tcp(hostname);
+      }
+    }
   } catch (err) {
     throw mapError(err);
   }
@@ -283,23 +312,37 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
 
   const { promise: finished, resolve: resolveFinished } = Promise.withResolvers<void>();
   let stopping: Promise<void> | undefined;
+  let aborted = false;
   const shutdown = (): Promise<void> => {
     stopping ??= (async () => {
-      opts.signal?.removeEventListener("abort", onAbort);
       try {
-        // Bun's graceful stop() also waits for upgraded WebSockets; Deno's
-        // shutdown finishes once HTTP requests have drained and leaves
-        // upgraded sockets open. So stop listening and wait for the requests.
-        const stopped = server.stop();
-        stopped.catch(() => {});
-        while (server.pendingRequests > 0) await new Promise((r) => setTimeout(r, 5));
+        // Measured on Deno 2.9.8 (serve_test.ts): a graceful shutdown stops
+        // listening, lets in-flight requests finish, sends Close(1001) to
+        // upgraded WebSockets (also to ones upgraded after it began), waits
+        // for them to close, then closes idle keep-alive connections. Bun's
+        // stop() neither closes WebSockets nor idle connections itself.
+        draining = true;
+        ignoreRejection(server.stop());
+        const tick = () => new Promise((r) => setTimeout(r, 5));
+        while (!aborted && server.pendingRequests > 0) await tick();
+        for (const ws of sockets) ws.close(1001);
+        while (!aborted && (sockets.size > 0 || server.pendingWebSockets > 0)) await tick();
+        ignoreRejection(server.stop(true));
       } finally {
+        opts.signal?.removeEventListener("abort", onAbort);
         resolveFinished();
       }
     })();
-    return stopping.then(() => undefined);
+    return stopping;
   };
-  const onAbort = () => void shutdown();
+  // Measured on Deno 2.9.8: aborting the signal is an abrupt stop (also
+  // during a graceful shutdown): in-flight responses are cut, upgraded
+  // WebSockets close, and `finished` resolves.
+  const onAbort = () => {
+    aborted = true;
+    ignoreRejection(server.stop(true));
+    void shutdown();
+  };
   if (opts.signal) {
     if (opts.signal.aborted) queueMicrotask(onAbort);
     else opts.signal.addEventListener("abort", onAbort, { once: true });
@@ -336,18 +379,55 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
   return httpServer;
 }
 
+/**
+ * A 204 or 304 has no body, and Deno (hyper) drops a caller's
+ * `content-length`/`transfer-encoding` on it; Bun would send them.
+ */
+function stripBodyHeaders(response: Response): Response {
+  if (response.status !== 204 && response.status !== 304) return response;
+  const h = response.headers;
+  if (!h.has("content-length") && !h.has("transfer-encoding")) return response;
+  const headers = new Headers(h);
+  headers.delete("content-length");
+  headers.delete("transfer-encoding");
+  return new Response(null, { status: response.status, statusText: response.statusText, headers });
+}
+
+const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
+/** A real `Response`, not an object made from its prototype (brand check). */
+function isResponse(r: unknown): r is Response {
+  if (!(r instanceof Response)) return false;
+  try {
+    responseStatus.call(r);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Captured at load: shutdown and abort must work while user code has
+// replaced Promise.prototype.then (serve_test.ts serveWithPrototypePollution).
+const promiseThen = Promise.prototype.then;
+function ignoreRejection(p: Promise<unknown>): void {
+  promiseThen.call(p, undefined, () => {});
+}
+
 const RETURN_TYPE_ERROR = "Return value from serve handler must be a response or a promise resolving to a response";
+const NOT_A_RESPONSE = "Return value from serve handler must be a Response constructed via the Response constructor in this realm";
+const ERROR_RESPONSE = "Return value from serve handler must not be an error response (like Response.error())";
+const BODY_USED = "The body of the Response returned from the serve handler has already been consumed";
 
 function makeDispatcher(
   handler: ServeHandler,
   onError: (error: unknown) => Response | Promise<Response>,
   unix: string | undefined,
+  compress: boolean,
 ) {
   const runOnError = async (error: unknown): Promise<Response> => {
     try {
       const r = await onError(error);
-      if (r instanceof Response) return r;
-      throw new TypeError(RETURN_TYPE_ERROR);
+      if (isResponse(r)) return r;
+      throw new TypeError((r as unknown) instanceof Response ? NOT_A_RESPONSE : RETURN_TYPE_ERROR);
     } catch (e) {
       console.error("Exception in onError while handling exception", e);
       return internalServerError();
@@ -374,15 +454,28 @@ function makeDispatcher(
     }
     if (isThenable(result)) {
       return Promise.resolve(result).then(
-        (r) => (r instanceof Response ? r : runOnError(new TypeError(RETURN_TYPE_ERROR))),
+        (r) => {
+          const invalid = invalidResponse(ctx, r);
+          return invalid ? runOnError(invalid) : r as Response;
+        },
         (error) => runOnError(error),
       ).then((r) => finishSync(ctx, r));
     }
-    if (!(result instanceof Response)) {
-      return runOnError(new TypeError(RETURN_TYPE_ERROR)).then((r) => finishSync(ctx, r));
-    }
-    return finishSync(ctx, result);
+    const invalid = invalidResponse(ctx, result);
+    if (invalid) return runOnError(invalid).then((r) => finishSync(ctx, r));
+    return finishSync(ctx, result as Response);
   };
+
+  /** Deno's checks on a handler's return value (messages measured on 2.9.8). */
+  function invalidResponse(ctx: ServeContext, r: unknown): TypeError | undefined {
+    if (!(r instanceof Response)) return new TypeError(RETURN_TYPE_ERROR);
+    if (!isResponse(r)) return new TypeError(NOT_A_RESPONSE);
+    // After an upgrade, the response is checked against the sentinel instead.
+    if (ctx.upgrade) return undefined;
+    if (r.type === "error") return new TypeError(ERROR_RESPONSE);
+    if (r.bodyUsed) return new TypeError(BODY_USED);
+    return undefined;
+  }
 
   function finishSync(ctx: ServeContext, response: Response): Response | undefined {
     // After an upgrade Bun ignores the response. The socket opens only when
@@ -395,6 +488,8 @@ function makeDispatcher(
       else disposeUnattached(ctx.upgrade);
       return undefined;
     }
+    response = stripBodyHeaders(response);
+    if (compress) response = maybeCompress(ctx.request, response);
     const out = ctx.completed ? trackCompletion(ctx, response) : response;
     ctx.done = true;
     return out;

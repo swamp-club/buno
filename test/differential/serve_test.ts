@@ -373,3 +373,159 @@ Deno.test("a request body over Bun's 128 MB default is accepted", async () => {
     await server.shutdown();
   }
 });
+
+Deno.test("port validation messages", () => {
+  const h = () => new Response();
+  const shape = (port: unknown) => {
+    try {
+      Deno.serve({ port: port as number, onListen() {} }, h);
+      return "no throw";
+    } catch (e) {
+      return `${(e as Error).name}: ${(e as Error).message}`;
+    }
+  };
+  assertEquals(
+    [45.1, NaN, "some-non-number-string", -111, 100000, true].map(shape),
+    [
+      "TypeError: Invalid port: 45.1",
+      "TypeError: Invalid port: NaN",
+      "TypeError: Invalid port: 'some-non-number-string'",
+      "RangeError: Invalid port (out of range): -111",
+      "RangeError: Invalid port (out of range): 100000",
+      "TypeError: Invalid port (expected number): true",
+    ],
+  );
+});
+
+Deno.test("localhost: a second server on the same port is AddrInUse", async () => {
+  const a = Deno.serve({ port: 0, hostname: "localhost", onListen() {} }, () => new Response("a"));
+  try {
+    const err = (() => {
+      try {
+        Deno.serve({ port: (a.addr as Deno.NetAddr).port, hostname: "localhost", onListen() {} }, () => new Response("b"));
+      } catch (e) {
+        return e;
+      }
+    })();
+    assert(err instanceof Deno.errors.AddrInUse);
+  } finally {
+    await a.shutdown();
+  }
+});
+
+Deno.test("handler return checks: used body, Response.error(), Response-like", async () => {
+  const used = new Response("Hello");
+  const fake = Object.create(Response.prototype);
+  Object.defineProperty(fake, "type", { value: "default" });
+  Object.defineProperty(fake, "bodyUsed", { value: false });
+  let mode = "used";
+  const errors: string[] = [];
+  const server = listen(() => (mode === "used" ? used : mode === "error" ? Response.error() : fake), {
+    onError(e) {
+      errors.push(`${(e as Error).name}: ${(e as Error).message}`);
+      return new Response("handled", { status: 500 });
+    },
+  });
+  try {
+    const statuses: number[] = [];
+    for (const m of ["used", "used", "error", "fake"]) {
+      mode = m;
+      const r = await fetch(`http://127.0.0.1:${port(server)}/`);
+      statuses.push(r.status);
+      await r.text();
+    }
+    assertEquals(statuses, [200, 500, 500, 500]);
+    assertEquals(errors, [
+      "TypeError: The body of the Response returned from the serve handler has already been consumed",
+      "TypeError: Return value from serve handler must not be an error response (like Response.error())",
+      "TypeError: Return value from serve handler must be a Response constructed via the Response constructor in this realm",
+    ]);
+    assert(used.bodyUsed);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("a 304 drops content-length and transfer-encoding", async () => {
+  const server = listen(() =>
+    new Response(null, { status: 304, headers: { "content-length": "100", "transfer-encoding": "chunked", etag: "x" } })
+  );
+  try {
+    const conn = await Deno.connect({ hostname: "127.0.0.1", port: port(server) });
+    await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"));
+    let text = "";
+    const buf = new Uint8Array(1024);
+    for (let n; (n = await conn.read(buf)) !== null;) text += new TextDecoder().decode(buf.subarray(0, n));
+    conn.close();
+    const head = text.toLowerCase();
+    assert(head.startsWith("http/1.1 304 not modified\r\n"));
+    assert(head.includes("etag: x\r\n"));
+    assertEquals([head.includes("content-length:"), head.includes("transfer-encoding:")], [false, false]);
+    assert(head.endsWith("\r\n\r\n"));
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("graceful shutdown closes upgraded WebSockets with 1001", async () => {
+  const serverClose = Promise.withResolvers<number>();
+  const server = listen((req) => {
+    const { socket, response } = Deno.upgradeWebSocket(req);
+    socket.onclose = (e) => serverClose.resolve(e.code);
+    return response;
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${port(server)}/`);
+  const clientClose = new Promise<number>((r) => (ws.onclose = (e) => r(e.code)));
+  await new Promise((r) => (ws.onopen = r));
+  await server.shutdown();
+  // The server's own close code is what the client echoes back (Deno's
+  // client echoes none: 1005), so only the code the server sent is compared.
+  await serverClose.promise;
+  assertEquals(await clientClose, 1001);
+});
+
+Deno.test("an aborted signal stops abruptly: in-flight responses and WebSockets end", async () => {
+  const ac = new AbortController();
+  const server = listen((req) => {
+    if (req.headers.get("upgrade") === "websocket") return Deno.upgradeWebSocket(req).response;
+    return new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array([46])) }));
+  }, { signal: ac.signal });
+  const ws = new WebSocket(`ws://127.0.0.1:${port(server)}/`);
+  const wsClosed = new Promise((r) => (ws.onclose = r));
+  await new Promise((r) => (ws.onopen = r));
+  const res = await fetch(`http://127.0.0.1:${port(server)}/`);
+  const reader = res.body!.getReader();
+  assertEquals((await reader.read()).value, new Uint8Array([46]));
+  ac.abort();
+  await assertRejects(() => reader.read(), TypeError);
+  await wsClosed;
+  await server.finished;
+});
+
+Deno.test("automaticCompression: opt-in, br over gzip, rules for skipping", async () => {
+  const body = "a".repeat(1000);
+  const server = listen((req) => {
+    const u = new URL(req.url);
+    const headers: Record<string, string> = { "content-type": u.searchParams.get("type") ?? "text/plain", etag: '"v1"' };
+    if (u.searchParams.has("cc")) headers["cache-control"] = "no-transform";
+    return new Response(body, { headers });
+  }, { automaticCompression: true });
+  const off = listen(() => new Response(body, { headers: { "content-type": "text/plain" } }));
+  try {
+    const get = async (s: Deno.HttpServer, query: string, accept: string) => {
+      const r = await fetch(`http://127.0.0.1:${port(s)}/${query}`, { headers: { "accept-encoding": accept } });
+      assertStrictEquals(await r.text(), body);
+      return [r.headers.get("content-encoding"), r.headers.get("vary"), r.headers.get("etag")];
+    };
+    assertEquals(await get(server, "", "gzip"), ["gzip", "Accept-Encoding", 'W/"v1"']);
+    assertEquals((await get(server, "", "gzip, deflate, br"))[0], "br");
+    assertEquals((await get(server, "", "br;q=0, gzip;q=0"))[0], null);
+    assertEquals((await get(server, "", "xbr, gzipx"))[0], null);
+    assertEquals((await get(server, "?type=text/fake", "gzip"))[0], null);
+    assertEquals((await get(server, "?cc", "gzip"))[0], null);
+    assertEquals(await get(off, "", "gzip"), [null, null, null]);
+  } finally {
+    await server.shutdown();
+    await off.shutdown();
+  }
+});
