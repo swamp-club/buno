@@ -133,11 +133,6 @@ const INTERNAL = "never: Deno runtime internals, not public API";
  */
 const EXPECTED: Record<string, string> = {
   // Phase 2
-  "missing:connect": P2,
-  "missing:listen": P2,
-  "missing:connectTls": P2,
-  "missing:listenTls": P2,
-  "missing:startTls": P2,
   // Phase 3
   "missing:dlopen": P3,
   "missing:UnsafeCallback": P3,

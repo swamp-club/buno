@@ -69,6 +69,34 @@ function loadHttp(): HttpModule {
   return (httpModule ??= require("./http/mod.ts") as HttpModule);
 }
 
+type NetModule = typeof import("./net/mod.ts");
+let netModule: NetModule | undefined;
+function loadNet(): NetModule {
+  // node:net and node:tls load on first use, not at startup (item 46 §5.1).
+  return (netModule ??= require("./net/mod.ts") as NetModule);
+}
+
+// Deno's networking functions are plain data properties, so these thin
+// wrappers (same name and length) defer loading the implementation.
+function connect(options: Parameters<NetModule["connect"]>[0]): ReturnType<NetModule["connect"]> {
+  return loadNet().connect(options);
+}
+function listen(options: Parameters<NetModule["listen"]>[0]): ReturnType<NetModule["listen"]> {
+  return loadNet().listen(options);
+}
+function connectTls(options: Parameters<NetModule["connectTls"]>[0]): ReturnType<NetModule["connectTls"]> {
+  return loadNet().connectTls(options);
+}
+function listenTls(options: Parameters<NetModule["listenTls"]>[0]): ReturnType<NetModule["listenTls"]> {
+  return loadNet().listenTls(options);
+}
+function startTls(
+  conn: Parameters<NetModule["startTls"]>[0],
+  options: Parameters<NetModule["startTls"]>[1] = {},
+): ReturnType<NetModule["startTls"]> {
+  return loadNet().startTls(conn, options);
+}
+
 function data(ns: object, name: PropertyKey, value: unknown): void {
   Object.defineProperty(ns, name, { value, writable: true, enumerable: true, configurable: true });
 }
@@ -170,7 +198,12 @@ export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace
     ["stdin", stdio.stdin],
     ["stdout", stdio.stdout],
     ["stderr", stdio.stderr],
+    ["connect", connect],
+    ["listen", listen],
     ["loadavg", proc.loadavg],
+    ["connectTls", connectTls],
+    ["listenTls", listenTls],
+    ["startTls", startTls],
     ["symlink", fs.symlink],
     ["symlinkSync", fs.symlinkSync],
     ["link", fs.link],
@@ -288,7 +321,12 @@ export interface DenoNamespace {
   stdin: ReturnType<typeof createStdio>["stdin"];
   stdout: ReturnType<typeof createStdio>["stdout"];
   stderr: ReturnType<typeof createStdio>["stderr"];
+  connect: typeof connect;
+  listen: typeof listen;
   loadavg: typeof proc.loadavg;
+  connectTls: typeof connectTls;
+  listenTls: typeof listenTls;
+  startTls: typeof startTls;
   symlink: typeof fs.symlink;
   symlinkSync: typeof fs.symlinkSync;
   link: typeof fs.link;
