@@ -2,7 +2,7 @@
 // and the lifecycle bridges they install (item 15, item 18).
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
 import { globalEventsInstalled } from "../../src/globals/events.ts";
 import { bunoVersion, Deno, installDenoGlobal, isBuno, uninstallDenoGlobal } from "../../src/index.ts";
@@ -16,9 +16,13 @@ afterEach(() => {
   delete g.Deno;
 });
 
-async function runBun(source: string, preload = true): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runBun(
+  source: string,
+  preload = true,
+  env: Record<string, string | undefined> = process.env,
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const args = preload ? ["--preload", "./src/polyfill.ts", "-e", source] : ["-e", source];
-  const p = Bun.spawn([process.execPath, ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([process.execPath, ...args], { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
@@ -213,22 +217,81 @@ describe("lifecycle bridges in a child process", () => {
     expect(r.code).not.toBe(0);
   });
 
-  // buno reports a fatal rejection itself; the report must read as Bun's own.
-  test.each([
+  // buno reports a fatal rejection (and an uncaught error no listener
+  // prevented) itself; the report must read as Bun's own, including the
+  // GitHub Actions annotations Bun adds in CI unless an AI agent runs it.
+  const fatalSources = [
     ["an Error", `Promise.reject(new Error("boom"))`],
     ["an Error with a cause", `Promise.reject(new Error("outer", { cause: new Error("inner") }))`],
+    [
+      "a cause chain ending in a non-Error",
+      `Promise.reject(new Error("a", { cause: new TypeError("b", { cause: new RangeError("c", { cause: "d" }) }) }))`,
+    ],
+    ["a multi-line message", `Promise.reject(new TypeError("first: 50%, x\\r\\nsecond\\nthird\\nfourth"))`],
+    ["a message with ANSI colors", `Promise.reject(new Error("\\x1b[31mred\\x1b[0m done\\x1b"))`],
+    ["an Error with no name or message", `const e = new Error(); e.name = ""; Promise.reject(e)`],
+    ["a custom Error class", `class Custom extends Error { name = "Custom:Err,x" }; Promise.reject(new Custom("m"))`],
+    ["an Error from nested calls", `function f() { return Promise.reject(new Error("n")); } async function g() { await f(); } g()`],
+    [
+      "an AggregateError",
+      `Promise.reject(new AggregateError([new Error("a1"), new RangeError("a2", { cause: new Error("c2") }), "plain", 7], "agg"))`,
+    ],
+    ["an empty AggregateError", `Promise.reject(new AggregateError([], "none"))`],
     ["a number", `Promise.reject(42)`],
     ["a string", `Promise.reject("str")`],
+    ["a multi-line string", `Promise.reject("a\\nb%c:d,e")`],
     ["null", `Promise.reject(null)`],
+    ["undefined", `Promise.reject(undefined)`],
     ["a symbol", `Promise.reject(Symbol("s"))`],
     ["a bigint", `Promise.reject(10n)`],
     ["an object", `Promise.reject({ a: 1 })`],
     ["an array", `Promise.reject([1, 2])`],
-  ])("a fatal rejection of %s is reported as plain Bun reports it", async (_, source) => {
-    const [buno, bun] = await Promise.all([runBun(source), runBun(source, false)]);
-    const footer = /\s*Bun v[^\n]*\n?$/;
-    expect(bun.stderr).toMatch(footer);
-    expect(buno.code).toBe(1);
-    expect(buno.stderr.trimEnd()).toBe(bun.stderr.replace(footer, "").trimEnd());
+    ["a function", `Promise.reject(() => 1)`],
+  ] as const;
+  const scrubbed = (extra: Record<string, string>): Record<string, string | undefined> => {
+    const env: Record<string, string | undefined> = { ...process.env };
+    for (const k of ["GITHUB_ACTIONS", "GITHUB_WORKSPACE", "AGENT", "CLAUDECODE", "REPL_ID", "RUNNER_DEBUG"]) delete env[k];
+    return { ...env, ...extra };
+  };
+  const fatalEnvs = [
+    ["outside CI", scrubbed({}), false],
+    ["on GitHub Actions", scrubbed({ GITHUB_ACTIONS: "true", GITHUB_WORKSPACE: repo }), true],
+    ["on GitHub Actions with a parent workspace", scrubbed({ GITHUB_ACTIONS: "1", GITHUB_WORKSPACE: dirname(repo) }), true],
+    ["on GitHub Actions without a workspace", scrubbed({ GITHUB_ACTIONS: "yes" }), true],
+    ["on GitHub Actions under an AI agent", scrubbed({ GITHUB_ACTIONS: "true", CLAUDECODE: "1" }), false],
+    ["on GitHub Actions with AGENT=0", scrubbed({ GITHUB_ACTIONS: "true", AGENT: "0", CLAUDECODE: "1" }), true],
+    ["on GitHub Actions with GITHUB_ACTIONS=false", scrubbed({ GITHUB_ACTIONS: "False" }), false],
+  ] as const;
+  describe.each(fatalEnvs)("%s", (_, env, annotated) => {
+    test.each(fatalSources)("a fatal report of %s reads as plain Bun's", async (_, source) => {
+      const [buno, bun] = await Promise.all([runBun(source, true, env), runBun(source, false, env)]);
+      const footer = /\s*Bun v[^\n]*\n?$/;
+      expect(bun.stderr).toMatch(footer);
+      expect(bun.stderr.includes("\n::error ")).toBe(annotated);
+      expect(buno.code).toBe(1);
+      expect(buno.stderr.trimEnd()).toBe(bun.stderr.replace(footer, "").trimEnd());
+    });
+
+    // Bun reports an uncaught throw at its throw site, which JavaScript cannot
+    // recover once it reaches \`uncaughtException\`, so buno reports the stack
+    // the Error captured (item 46 §4.1 item 3). The annotations follow it.
+    test("an uncaught Error an error listener did not prevent is annotated like Bun's", async () => {
+      const source = `addEventListener("error", () => {});
+function thrower() { throw new RangeError("thrown", { cause: new Error("why") }); }
+setTimeout(thrower);`;
+      const r = await runBun(source, true, env);
+      expect(r.code).toBe(1);
+      // The report prints each Error's own frame; the annotations repeat them.
+      const frames = [...r.stderr.matchAll(/^ {6}at thrower \((.*):2:(\d+)\)$/gm)];
+      expect(frames.map((m) => m[1])).toEqual([resolve(repo, "[eval]"), resolve(repo, "[eval]")]);
+      const [outer, inner] = frames.map((m) => ({ line: m[0], col: m[2] }));
+      const notes = r.stderr.split("\n").filter((l) => l.startsWith("::error "));
+      if (!annotated) return void expect(notes).toEqual([]);
+      const file = relative(env.GITHUB_WORKSPACE ?? repo, resolve(repo, "[eval]"));
+      expect(notes).toEqual([
+        `::error file=${file},line=2,col=${inner!.col},title=error: why::%0A${inner!.line}`,
+        `::error file=${file},line=2,col=${outer!.col},title=RangeError: thrown::%0A${outer!.line}`,
+      ]);
+    });
   });
 });

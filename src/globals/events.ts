@@ -38,6 +38,7 @@
 
 import { existsSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
+import { formatFatalReport } from "./fatal_report.ts";
 
 type Listener = ((ev: Event) => unknown) | { handleEvent(ev: Event): unknown };
 
@@ -225,30 +226,16 @@ function isUnderBunTest(): boolean {
   return underBunTest;
 }
 
-/**
- * Bun's own report of an uncaught exception or unhandled rejection, minus the
- * version footer (Bun 1.4.5). An Error prints its source excerpt, message and
- * stack. Any other object prints "error" over its inspection; a primitive
- * prints "error: <value>" over its inspection, with strings unquoted.
- */
-function formatUncaught(error: unknown): string {
-  if (error instanceof Error) return Bun.inspect(error);
-  if ((typeof error === "object" && error !== null) || typeof error === "function") {
-    return `error\n${Bun.inspect(error)}`;
-  }
-  const head = typeof error === "symbol" ? (error.description ?? "") : String(error);
-  return `error: ${head}\n${typeof error === "string" ? error : Bun.inspect(error)}`;
-}
-
+/** Prints Bun's own report of `error` (./fatal_report.ts) to stderr. */
 function reportUncaught(error: unknown): void {
   let text: string;
   try {
-    text = formatUncaught(error);
+    text = formatFatalReport(error);
   } catch {
-    text = "error: Uncaught";
+    text = "error: Uncaught\n";
   }
   try {
-    writeSync(2, text.endsWith("\n") ? text : `${text}\n`);
+    writeSync(2, text);
   } catch {
     // stderr is gone; the exit code still reports the failure.
   }
