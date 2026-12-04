@@ -21,7 +21,14 @@ import { isAbsolute, relative } from "node:path";
 
 /** Bun reads these once at startup (src/bun_core/env_var.rs); so do we. */
 const env = { ...process.env };
-const startCwd = process.cwd();
+/** `undefined` when the working directory was removed: `process.cwd()` throws then. */
+const startCwd = (() => {
+  try {
+    return process.cwd();
+  } catch {
+    return undefined;
+  }
+})();
 
 /** Bun's boolean env parsing: anything but "", 0, false, no, off (any case). */
 function truthy(value: string | undefined): boolean {
@@ -153,13 +160,22 @@ function str(value: unknown): string {
   }
 }
 
+/** `str` of an Error's `name` or `message`; a throwing getter reads as "" (Bun prints "error"). */
+function prop(error: Error, key: "name" | "message"): string {
+  try {
+    return str(error[key]);
+  } catch {
+    return "";
+  }
+}
+
 /** One `::error` annotation, with the leading newline Bun prints. */
 function annotation(name: string, message: string, frames: string[]): string {
   let out = "\n::error ";
   const top = frames.length > 0 ? frameLocation(frames[0]!) : undefined;
   if (top) {
     const dir = env.GITHUB_WORKSPACE ?? startCwd;
-    const file = isAbsolute(top.file) ? relative(dir, top.file) : top.file;
+    const file = dir !== undefined && isAbsolute(top.file) ? relative(dir, top.file) : top.file;
     out += `file=${escapeProperty(file)},line=${top.line},col=${top.col},`;
   }
   out += "title=";
@@ -192,7 +208,7 @@ function annotations(error: unknown): string {
   }
   return causeChain(error)
     .reverse()
-    .map((e) => annotation(str(e.name), str(e.message), ownFrames(e)))
+    .map((e) => annotation(prop(e, "name"), prop(e, "message"), ownFrames(e)))
     .join("");
 }
 

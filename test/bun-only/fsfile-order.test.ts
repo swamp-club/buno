@@ -246,20 +246,24 @@ describe("FsFile ordering", () => {
     f.close();
     expect(performance.now() - t0).toBeLessThan(100);
     await expect(r).rejects.toBeInstanceOf(Deno.errors.Interrupted);
-    expect(() => fstatSync(fd)).not.toThrow();
+    // The FIFO's identity, so a reused descriptor number does not read as still open.
+    const { dev, ino } = fstatSync(fd);
+    const isFifoOpen = () => {
+      try {
+        const st = fstatSync(fd);
+        return st.dev === dev && st.ino === ino;
+      } catch {
+        return false;
+      }
+    };
     expect(() => f.close()).toThrow(Deno.errors.BadResource);
     await writer.status;
     // The writer is gone, so the blocked read returns EOF and the descriptor closes.
     const deadline = performance.now() + 2000;
-    while (performance.now() < deadline) {
-      try {
-        fstatSync(fd);
-      } catch {
-        break;
-      }
+    while (performance.now() < deadline && isFifoOpen()) {
       await new Promise((res) => setTimeout(res, 10));
     }
-    expect(() => fstatSync(fd)).toThrow();
+    expect(isFifoOpen()).toBe(false);
   });
 
   test.skipIf(process.platform === "win32")("close does not block on a write queued for a FIFO", async () => {

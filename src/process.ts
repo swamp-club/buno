@@ -151,6 +151,16 @@ export function checkWindowsKill(pid: number, signal: number): void {
   if (pid <= 0) throw new TypeError("Invalid pid");
 }
 
+/**
+ * The signal to hand Bun for a Windows kill `checkWindowsKill` accepted.
+ * libuv terminates for SIGINT, SIGQUIT, SIGKILL and SIGTERM but answers
+ * SIGABRT (22) with ENOSYS, while Deno terminates for it too, so SIGABRT is
+ * sent as SIGTERM (the same TerminateProcess).
+ */
+export function windowsKillSignal(signal: number): number {
+  return isWindows && signal === 22 ? 15 : signal;
+}
+
 /** Aliases deno_signals accepts that `os.constants.signals` may omit. */
 const SIGNAL_ALIASES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   linux: { SIGUNUSED: "SIGSYS", SIGPOLL: "SIGIO", SIGIOT: "SIGABRT" },
@@ -273,7 +283,7 @@ export function kill(pid: number, signo: string | number = "SIGTERM"): void {
   }
   checkWindowsKill(pid, signal);
   try {
-    process.kill(pid, signal);
+    process.kill(pid, windowsKillSignal(signal));
   } catch (err) {
     const code = (err as { code?: string }).code;
     if (!isWindows && code && NIX_DESCRIPTIONS[code]) {

@@ -484,7 +484,10 @@
         "envCaseInsensitive": {
           "status": "expected-fail",
           "tag": "bun-runtime",
-          "reason": "Windows only: Bun folds environment names with full Unicode case mapping (µ and Μ, ǅ and Ǆ collide), while Windows and Deno leave them distinct"
+          "reason": "Windows only: Bun folds environment names with full Unicode case mapping (µ and Μ, ǅ and Ǆ collide), while Windows and Deno leave them distinct",
+          "platforms": [
+            "win32"
+          ]
         }
       }
     },
@@ -551,7 +554,10 @@
         "rejectBatAndCmdFiles": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "Windows only: Bun refuses to spawn .bat/.cmd files without a shell (CVE-2024-27980) and buno does not yet port Rust's batch-file argument escaping; Swamp runs its batch scripts through cmd.exe"
+          "reason": "Windows only: Bun refuses to spawn .bat/.cmd files without a shell (CVE-2024-27980) and buno does not yet port Rust's batch-file argument escaping; Swamp runs its batch scripts through cmd.exe",
+          "platforms": [
+            "win32"
+          ]
         }
       }
     },

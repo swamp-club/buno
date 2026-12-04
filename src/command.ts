@@ -21,7 +21,7 @@
 import { type Stats, statSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { errorClassForCode, formatOsErrorMessage, NotFound, pathFromURL } from "./errors.ts";
-import { checkWindowsKill, kill as processKill, signalNumber } from "./process.ts";
+import { checkWindowsKill, kill as processKill, signalNumber, windowsKillSignal } from "./process.ts";
 
 type Stdio = "inherit" | "piped" | "null";
 
@@ -421,7 +421,7 @@ export class ChildProcess implements AsyncDisposable {
       n = s;
     }
     checkWindowsKill(this.#proc.pid, n);
-    this.#proc.kill(n);
+    this.#proc.kill(windowsKillSignal(n));
   }
 
   async [Symbol.asyncDispose](): Promise<void> {

@@ -5,7 +5,8 @@
  * `AlreadyExists` unless `recursive`; `remove` without `recursive` removes
  * files and empty directories, throws a plain `Error` for a non-empty
  * directory and `NotFound` for a missing path; `copyFile` from a directory
- * throws a `TypeError` with `code: "EINVAL"`; `readDir` yields
+ * throws a `TypeError` with `code: "EINVAL"` on Linux, `PermissionDenied` on
+ * Windows, and `IsADirectory` on macOS (see `notRegularFile`); `readDir` yields
  * `{ name, isFile, isDirectory, isSymlink }` and throws `NotADirectory` for a
  * file (the sync form at the call, the async form on the first `next()`).
  */
@@ -92,17 +93,30 @@ export async function remove(path: string | URL, options: RemoveOptions = {}): P
  * ("The directory is not empty. (os error 145)"). libuv's MoveFileExW
  * refuses both with EPERM. Returns the error to raise instead, `"retry"`
  * once an empty target directory is removed, or `undefined` to keep `err`.
+ * The same directory under two names is left alone: removing the "target"
+ * would remove the source.
  */
 function windowsDirRename(err: unknown, from: string, to: string): unknown {
   const code = (err as { code?: string } | null)?.code;
   if (!isWindows || (code !== "EPERM" && code !== "EACCES")) return undefined;
   try {
-    if (!fs.lstatSync(from).isDirectory() || !fs.lstatSync(to).isDirectory()) return undefined;
+    const src = fs.lstatSync(from);
+    const dst = fs.lstatSync(to);
+    if (!src.isDirectory() || !dst.isDirectory() || isSameFile(src, dst)) return undefined;
     if (fs.readdirSync(to).length > 0) return Object.assign(new Error("ENOTEMPTY"), { code: "ENOTEMPTY" });
     fs.rmdirSync(to);
     return "retry";
   } catch {
     return undefined;
+  }
+}
+
+/** The retried rename failed too (the EPERM had another cause): puts back the empty target it removed. */
+function restoreRenameTarget(to: string): void {
+  try {
+    fs.mkdirSync(to);
+  } catch {
+    // The path is taken again or unreachable; the rename error is what matters.
   }
 }
 
@@ -113,8 +127,13 @@ export function renameSync(oldpath: string | URL, newpath: string | URL): void {
       fs.renameSync(from, to);
     } catch (err) {
       const instead = windowsDirRename(err, from, to);
-      if (instead === "retry") return fs.renameSync(from, to);
-      throw instead ?? err;
+      if (instead !== "retry") throw instead ?? err;
+      try {
+        fs.renameSync(from, to);
+      } catch (retryErr) {
+        restoreRenameTarget(to);
+        throw retryErr;
+      }
     }
   }, "rename", from, to);
 }
@@ -126,8 +145,13 @@ export async function rename(oldpath: string | URL, newpath: string | URL): Prom
       await fs.promises.rename(from, to);
     } catch (err) {
       const instead = windowsDirRename(err, from, to);
-      if (instead === "retry") return await fs.promises.rename(from, to);
-      throw instead ?? err;
+      if (instead !== "retry") throw instead ?? err;
+      try {
+        await fs.promises.rename(from, to);
+      } catch (retryErr) {
+        restoreRenameTarget(to);
+        throw retryErr;
+      }
     }
   }, "rename", from, to);
 }
@@ -167,13 +191,15 @@ function isSameFile(a: fs.Stats, b: fs.Stats | undefined): boolean {
 
 /**
  * Copying a directory. On macOS Deno copies a source of up to 128 KiB itself
- * (ext/fs/std_fs.rs `copy_file`): it creates the destination with the
- * source's permissions before the first read fails, so the empty file is
- * left behind. A larger directory goes through clonefile(), which is not
- * emulated.
+ * (ext/fs/std_fs.rs `copy_file`): it opens the source, then creates the
+ * destination with the source's permissions before the first read fails,
+ * so the empty file is left behind (an unreadable directory fails at the
+ * first step, with no destination). A larger directory goes through
+ * clonefile(), which is not emulated.
  */
 function copyDirectory(src: fs.Stats, from: string, to: string): never {
   if (isMac && src.size <= 128 * 1024) {
+    fs.closeSync(fs.openSync(from, fs.constants.O_RDONLY));
     const mode = src.mode & 0o7777;
     const fd = fs.openSync(to, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC, mode);
     try {
@@ -189,7 +215,10 @@ function copyError(err: unknown, from: string, to: string): unknown {
   const code = (err as { code?: string }).code;
   if (code === "EISDIR" || code === "ENOTSUP") {
     try {
-      if (!fs.statSync(from).isFile()) return notRegularFile(from, to);
+      // Rust's own check (Linux) covers every non-regular source; on macOS
+      // and Windows `notRegularFile` is the error for a directory only.
+      const st = fs.statSync(from);
+      if (!st.isFile() && (st.isDirectory() || (!isWindows && !isMac))) return notRegularFile(from, to);
     } catch {
       // fall through
     }
