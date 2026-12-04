@@ -72,28 +72,39 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
   else if (url.protocol === "https:") url.protocol = "wss:";
   const opts: Record<string, unknown> = {};
   let headers: Headers | undefined;
+  let settings: ReturnType<typeof clientSettings> | undefined;
   if (isOptionsObject(second)) {
     if (second.protocols !== undefined) opts.protocols = second.protocols;
     if (second.headers !== undefined) headers = new Headers(second.headers);
-    const client = second.client;
-    if (client !== undefined && client !== null) {
-      const settings = clientSettings(client);
+    if (second.client !== undefined && second.client !== null) {
+      settings = clientSettings(second.client);
       checkSupported(settings);
       if (settings.unix !== undefined) throw new NotSupported("WebSocket over a Unix socket client is not supported by buno");
       if (settings.tls) opts.tls = { ...settings.tls };
-      if (settings.direct) {
-        headers ??= new Headers();
-        headers.set("host", url.host);
-        const host = settings.direct.hostname.includes(":") ? `[${settings.direct.hostname}]` : settings.direct.hostname;
-        const target = `${url.protocol}//${host}:${settings.direct.port}${url.pathname}${url.search}`;
-        if (url.protocol === "wss:") opts.tls = { ...(opts.tls as object), serverName: url.hostname };
-        if (headers) opts.headers = headers;
-        return [target, opts];
-      }
       if (settings.proxy) opts.proxy = settings.proxy;
     }
   } else if (second !== undefined) {
     opts.protocols = second;
+  }
+  // Deno sends URL credentials as Basic auth and strips them from `url`.
+  let plainUrl = urlArg instanceof URL ? urlArg : String(urlArg);
+  if (url.username || url.password) {
+    headers ??= new Headers();
+    if (!headers.has("authorization")) {
+      headers.set("authorization", `Basic ${btoa(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`)}`);
+    }
+    url.username = "";
+    url.password = "";
+    plainUrl = url.href;
+  }
+  if (settings?.direct) {
+    // Direct TCP: connect to the endpoint, name the original authority.
+    headers ??= new Headers();
+    headers.set("host", url.host);
+    opts.headers = headers;
+    const host = settings.direct.hostname.includes(":") ? `[${settings.direct.hostname}]` : settings.direct.hostname;
+    if (url.protocol === "wss:") opts.tls = { ...(opts.tls as object), serverName: url.hostname };
+    return [`${url.protocol}//${host}:${settings.direct.port}${url.pathname}${url.search}`, opts];
   }
   if (opts.proxy === undefined) {
     const proxy = environmentProxy(url);
@@ -102,8 +113,8 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
   if (headers) opts.headers = headers;
   // The plain `(url, protocols)` form when there is nothing else to pass.
   const keys = Object.keys(opts);
-  if (keys.length === 0) return [urlArg instanceof URL ? urlArg : String(urlArg), undefined];
-  if (keys.length === 1 && keys[0] === "protocols") return [String(urlArg instanceof URL ? urlArg.href : urlArg), opts.protocols];
+  if (keys.length === 0) return [plainUrl, undefined];
+  if (keys.length === 1 && keys[0] === "protocols") return [plainUrl, opts.protocols];
   return [url.href, opts];
 }
 

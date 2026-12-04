@@ -29,8 +29,13 @@
  * not parse throws `URIError("relative URL without a base")`, a scheme other
  * than http/https/socks5/socks5h `TypeError("invalid proxy url")`, an unknown
  * transport `TypeError("Invalid value for 'proxy.transport' option:
- * \"<value>\"")`; certificate data without a PEM certificate throws
- * `InvalidData("No certificates found in certificate data")`.
+ * \"<value>\"")`, a transport that does not match the URL's scheme
+ * (`socks5` also takes `socks5h:`) `TypeError("The url passed into
+ * 'proxy.url' has an invalid scheme for this transport.")`; certificate data
+ * without a PEM certificate throws `InvalidData("No certificates found in
+ * certificate data")`, key data without a PEM key `InvalidData("No keys found
+ * in key data")`, and a key that does not match the certificate
+ * `TypeError("keys may not be consistent: KeyMismatch")`.
  */
 
 import { BadResource, InvalidData, NotSupported } from "../errors.ts";
@@ -113,9 +118,7 @@ export function createHttpClient(options?: CreateHttpClientOptions): HttpClient 
   if (options.key !== undefined && options.cert === undefined) {
     throw new TypeError("If `key` is specified, `cert` must be specified as well for `Deno.createHttpClient`");
   }
-  if (options.cert !== undefined && !/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(String(options.cert))) {
-    throw new InvalidData("No certificates found in certificate data");
-  }
+  if (options.cert !== undefined) checkKeyPair(String(options.cert), String(options.key));
   const proxy = options.proxy as Record<string, unknown> | undefined;
   if (proxy) {
     const transport = proxy.transport;
@@ -127,11 +130,31 @@ export function createHttpClient(options?: CreateHttpClientOptions): HttpClient 
         throw new URIError("relative URL without a base");
       }
       if (!PROXY_SCHEMES.has(url.protocol)) throw new TypeError("invalid proxy url");
+      if (transport !== undefined && url.protocol !== `${transport}:` && !(transport === "socks5" && url.protocol === "socks5h:")) {
+        throw new TypeError("The url passed into 'proxy.url' has an invalid scheme for this transport.");
+      }
     } else if (transport !== "tcp" && transport !== "unix" && transport !== "vsock") {
       throw new TypeError(`Invalid value for 'proxy.transport' option: ${JSON.stringify(transport)}`);
     }
   }
   return new HttpClient(options);
+}
+
+/** Deno parses the PEM pair at creation: no certificate, no key, or a key that does not match. */
+function checkKeyPair(cert: string, key: string): void {
+  if (!/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(cert)) {
+    throw new InvalidData("No certificates found in certificate data");
+  }
+  if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(key)) throw new InvalidData("No keys found in key data");
+  const crypto = require("node:crypto") as typeof import("node:crypto");
+  let matches: boolean;
+  try {
+    matches = new crypto.X509Certificate(cert).checkPrivateKey(crypto.createPrivateKey(key));
+  } catch {
+    // Unparseable PEM bodies are left to the TLS handshake.
+    return;
+  }
+  if (!matches) throw new TypeError("keys may not be consistent: KeyMismatch");
 }
 
 let rootCertificates: readonly string[] | undefined;

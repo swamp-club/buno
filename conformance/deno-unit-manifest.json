@@ -910,6 +910,321 @@
           "reason": "denies a capability (never run without a sandbox)"
         }
       }
+    },
+    "websocket_test.ts": {
+      "subsystem": "http",
+      "phase": 2,
+      "tests": {
+        "websocketConstructorTakeURLObjectAsParameter": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketH2SendSmallPacket": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketH2DisablesServerPush": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketH2SendLargePacket": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketSendLargePacket": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketSendLargeBinaryPacket": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketSendLargeBlobPacket": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketPingPong": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketConstructorWithPrototypePollution": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketServerGetsGhosted": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "invalid scheme": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fragment": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "duplicate protocols": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "connect & close": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "connect & abort": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "connect & close custom valid code": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "connect & close custom invalid code": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "connect & close custom valid reason": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "connect & close custom invalid reason": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo string": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo string tls": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocket error": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo blob with binaryType blob": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo blob with binaryType arraybuffer": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo uint8array with binaryType blob": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo uint8array with binaryType arraybuffer": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo arraybuffer with binaryType blob": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo arraybuffer with binaryType arraybuffer": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "echo blob mixed with string": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "Event Handlers order": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "Close without frame": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "send to a closed socket": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocket close ongoing handshake": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketNonAsciiProtocolHeader": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "websocketPermissionless": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "WebSocket with custom http client with unix proxy": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "Bun's WebSocket client cannot connect over a Unix socket, so a Unix-proxy client is NotSupported for WebSocket",
+          "platforms": [
+            "linux",
+            "darwin"
+          ]
+        },
+        "WebSocket with custom http client with vsock proxy": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "vsock is not supported by buno (Bun has no vsock transport): Deno.serve and clients with a vsock proxy throw NotSupported",
+          "platforms": [
+            "linux"
+          ]
+        }
+      }
+    },
+    "fetch_test.ts": {
+      "subsystem": "http",
+      "phase": 2,
+      "filter": "^(fetchRedirectSensitiveHeadersAreOriginScoped|fetchCustomHttpClientParamCertificateSuccess|createHttpClientAcceptPoolIdleTimeout|createHttpClientLocalAddress|fetchCustomClientUserAgent|createHttpClientDoesNotMutateOptions|fetchClientCertWrongPrivateKey|fetchClientCertBadPrivateKey|fetchClientCertNotPrivateKey|createHttpClientMismatchedCertAndKey|fetchCustomClientPrivateKey|fetchSupportsHttpsOverIpAddress|fetchSupportsHttp1Only|fetchSupportsHttp2|fetchHttp2MaxHeaderListSizeTooSmall|fetchHttp2MaxHeaderListSizeLargeEnough|fetchHttp2LargeHeadersDefault|fetchForceHttp1OnHttp2Server|fetchForceHttp2OnHttp1Server|fetchPrefersHttp2|createHttpClientAllowHost|createHttpClientExplicitResourceManagement|createHttpClientExplicitResourceManagementDoubleClose|fetchUnixSocket|fetchUnixProxyRequiresAllowNet|fetchUnixProxyScopedAllowNetMatchesExactly|fetchUnixProxyScopedAllowNetGrantsAccess|createHttpClientThrowsWhenProxyTransportMismatch|createHttpClientRejectsUnixSchemeInProxyUrl|createHttpClientSocks5ProxyAcceptsSocks5Url|createHttpClientSocks5ProxyAcceptsSocks5hUrl|createHttpClientWithVsockProxy|fetchTcpProxy)$",
+      "tests": {
+        "fetchCustomHttpClientParamCertificateSuccess": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "createHttpClientLocalAddress": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchCustomClientUserAgent": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchClientCertWrongPrivateKey": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchClientCertBadPrivateKey": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchClientCertNotPrivateKey": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchCustomClientPrivateKey": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchSupportsHttpsOverIpAddress": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchSupportsHttp1Only": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchSupportsHttp2": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchHttp2MaxHeaderListSizeTooSmall": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchHttp2MaxHeaderListSizeLargeEnough": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchHttp2LargeHeadersDefault": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchForceHttp1OnHttp2Server": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchForceHttp2OnHttp1Server": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchPrefersHttp2": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "createHttpClientAllowHost": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "createHttpClientExplicitResourceManagement": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "createHttpClientExplicitResourceManagementDoubleClose": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
+        },
+        "fetchUnixProxyRequiresAllowNet": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "expects NotCapable without net permission (never run without a sandbox)"
+        },
+        "fetchUnixProxyScopedAllowNetMatchesExactly": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "expects NotCapable for a differently scoped net permission (never run without a sandbox)"
+        },
+        "fetchTcpProxy": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "Bun.serve builds req.url from Host and drops the scheme of an absolute-form request target, so https://example.com/ping sent in plaintext through the tcp transport arrives as http://example.com/ping"
+        }
+      }
     }
   }
 }

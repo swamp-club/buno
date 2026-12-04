@@ -145,6 +145,9 @@ async function runFile(file: string, runSkipped: boolean, fileTimeoutS: number, 
     env: {
       ...process.env,
       NO_COLOR: "1",
+      // Upstream trusts its test root CA (tests that open wss:// or https://
+      // to localhost without caCerts pass only then); Bun reads this variable.
+      NODE_EXTRA_CA_CERTS: join(cacheRoot, "tests", "testdata", "tls", "RootCA.pem"),
       BUNO_CONFORMANCE_MANIFEST: manifestPath,
       BUNO_CONFORMANCE_FILE: file,
       BUNO_CONFORMANCE_DENO_BIN: launcher,

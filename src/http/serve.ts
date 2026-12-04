@@ -46,7 +46,7 @@
 
 import type { Server, ServerWebSocket } from "bun";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mapError } from "../errors.ts";
+import { mapError, NotSupported } from "../errors.ts";
 import {
   type BunSocketData,
   disposeUnattached,
@@ -196,6 +196,9 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
   }
   const opts: ServeOptions = options ?? {};
   const onError = (opts.onError ?? defaultOnError) as (error: unknown) => Response | Promise<Response>;
+  if (opts.transport === "vsock" || opts.transport === "tunnel") {
+    throw new NotSupported(`Deno.serve over the ${opts.transport} transport is not supported by buno`);
+  }
   const wantsUnix = Object.hasOwn(opts, "path");
   const wantsHttps = !wantsUnix && (opts.cert !== undefined || opts.key !== undefined);
 
@@ -269,7 +272,12 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
     stopping ??= (async () => {
       opts.signal?.removeEventListener("abort", onAbort);
       try {
-        await server.stop();
+        // Bun's graceful stop() also waits for upgraded WebSockets; Deno's
+        // shutdown finishes once HTTP requests have drained and leaves
+        // upgraded sockets open. So stop listening and wait for the requests.
+        const stopped = server.stop();
+        stopped.catch(() => {});
+        while (server.pendingRequests > 0) await new Promise((r) => setTimeout(r, 5));
       } finally {
         resolveFinished();
       }
