@@ -108,17 +108,16 @@ export function contextFor(request: Request): ServeContext | undefined {
   return contexts.get(request) ?? currentContext.getStore();
 }
 
-const kContext = Symbol("context");
-
 export class ServeHandlerInfo {
-  [kContext]: ServeContext;
+  // A private field: Deno inspects the info as `ServeHandlerInfo {}`.
+  #ctx: ServeContext;
 
   constructor(ctx: ServeContext) {
-    this[kContext] = ctx;
+    this.#ctx = ctx;
   }
 
   get remoteAddr(): Addr {
-    const ctx = this[kContext];
+    const ctx = this.#ctx;
     if (ctx.remoteAddr) return ctx.remoteAddr;
     if (ctx.unix !== undefined) return (ctx.remoteAddr = { transport: "unix", path: ctx.unix });
     const ip = ctx.done ? null : ctx.server.requestIP(ctx.request);
@@ -127,7 +126,7 @@ export class ServeHandlerInfo {
   }
 
   get completed(): Promise<void> {
-    const ctx = this[kContext];
+    const ctx = this.#ctx;
     if (!ctx.completed) {
       ctx.completed = Promise.withResolvers<void>();
       // Deno never settles a `completed` first read after the response; an
@@ -137,7 +136,6 @@ export class ServeHandlerInfo {
     return ctx.completed.promise;
   }
 }
-Object.defineProperty(ServeHandlerInfo.prototype, kContext, { enumerable: false });
 
 export interface HttpServer<A extends Addr = Addr> {
   readonly addr: A;
@@ -170,7 +168,10 @@ function isThenable(v: unknown): v is PromiseLike<unknown> {
     typeof (v as { then?: unknown }).then === "function";
 }
 
-/** Deno's port validation (shared with `Deno.listen`). */
+/**
+ * Deno's port validation. A copy of `validatePort` in src/net/tcp.ts (keep
+ * them in step): importing that module would load `node:net` with `Deno.serve`.
+ */
 export function validatePort(port: unknown): number {
   if (typeof port !== "number" && typeof port !== "string") {
     throw new TypeError(`Invalid port (expected number): ${String(port)}`);
@@ -275,7 +276,9 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
           ...common,
           hostname,
           port: validatePort(opts.port ?? 8000),
-          reusePort: opts.reusePort ?? false,
+          // Deno sets SO_REUSEPORT only on Linux (as Deno.listen does, src/net/tcp.ts);
+          // elsewhere a second server on the port gets AddrInUse.
+          reusePort: !!opts.reusePort && process.platform === "linux",
           http2: true,
           ...(wantsHttps ? { tls: { cert: opts.cert, key: opts.key } } : {}),
         } as never);

@@ -13,7 +13,8 @@
  * - `proxy: { transport: "tcp", hostname, port }` → `direct_tcp.ts`.
  * - `poolIdleTimeout` (ms) / `poolMaxIdlePerHost` → the session's
  *   `keepAlive.idleTimeout` (s) / `maxIdleSockets`; `poolIdleTimeout: false`
- *   disables keep-alive.
+ *   disables the idle timeout (Deno's d.ts), so idle sockets stay pooled for
+ *   Bun's longest timeout.
  * - `http1`/`http2`: Bun's `fetch` speaks HTTP/1.1, so `{ http1: true, http2:
  *   false }` is native and HTTP/2-only is not reproduced (Tier 3).
  * - `localAddress` and `allowHost` are accepted and not enforced (Bun always
@@ -76,23 +77,30 @@ export interface ClientSettings {
   unsupported: string | undefined;
 }
 
-const kClient = Symbol("Deno.internal.rid");
-
 interface ClientState {
   options: CreateHttpClientOptions;
   closed: boolean;
   settings: ClientSettings | undefined;
 }
 
-export class HttpClient {
-  [kClient]: ClientState;
+/**
+ * Kept off the instance: the options hold the client key and proxy
+ * credentials, which `console.log(client)` must not print (Deno shows
+ * `HttpClient {}`).
+ */
+const clientStates = new WeakMap<object, ClientState>();
 
+function stateOf(client: HttpClient): ClientState {
+  return clientStates.get(client)!;
+}
+
+export class HttpClient {
   constructor(options?: CreateHttpClientOptions) {
-    this[kClient] = { options: options ?? {}, closed: false, settings: undefined };
+    clientStates.set(this, { options: options ?? {}, closed: false, settings: undefined });
   }
 
   close(): void {
-    const state = this[kClient];
+    const state = stateOf(this);
     if (state.closed) throw new BadResource("Bad resource ID");
     state.closed = true;
     try {
@@ -103,11 +111,14 @@ export class HttpClient {
   }
 
   [Symbol.dispose](): void {
-    if (!this[kClient].closed) this.close();
+    if (!stateOf(this).closed) this.close();
   }
 }
 
 const PROXY_SCHEMES = new Set(["http:", "https:", "socks5:", "socks5h:"]);
+
+/** `Bun.FetchSession`'s longest `keepAlive.idleTimeout`, in seconds. */
+const MAX_IDLE_TIMEOUT_S = 14280;
 
 /** `Deno.createHttpClient()`. */
 export function createHttpClient(options?: CreateHttpClientOptions): HttpClient {
@@ -174,7 +185,7 @@ function defaultRoots(): readonly string[] {
  * for a closed client.
  */
 export function clientSettings(client: HttpClient): ClientSettings {
-  const state = (client as { [kClient]?: ClientState })[kClient];
+  const state = typeof client === "object" && client !== null ? clientStates.get(client) : undefined;
   if (!state) throw new TypeError("Failed to execute 'fetch': 'client' is not a Deno.HttpClient");
   if (state.closed) throw new BadResource("Bad resource ID");
   if (state.settings) return state.settings;
@@ -221,11 +232,12 @@ export function clientSettings(client: HttpClient): ClientSettings {
   if (direct) init.proxy = false;
   else if (proxy) init.proxy = proxy;
   if (unix !== undefined) init.unix = unix;
-  if (o.poolIdleTimeout === false) {
-    init.keepAlive = false;
-  } else if (o.poolIdleTimeout !== undefined || o.poolMaxIdlePerHost !== undefined) {
+  if (o.poolIdleTimeout !== undefined || o.poolMaxIdlePerHost !== undefined) {
     const keepAlive: Record<string, number> = {};
-    if (typeof o.poolIdleTimeout === "number") keepAlive.idleTimeout = Math.max(1, Math.ceil(o.poolIdleTimeout / 1000));
+    // `false` turns the idle timeout off (it does not turn keep-alive off):
+    // Bun has no unlimited timeout, so its longest (238 minutes) stands in.
+    if (o.poolIdleTimeout === false) keepAlive.idleTimeout = MAX_IDLE_TIMEOUT_S;
+    else if (typeof o.poolIdleTimeout === "number") keepAlive.idleTimeout = Math.max(1, Math.ceil(o.poolIdleTimeout / 1000));
     if (o.poolMaxIdlePerHost !== undefined) keepAlive.maxIdleSockets = o.poolMaxIdlePerHost;
     init.keepAlive = keepAlive;
   }

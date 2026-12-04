@@ -144,7 +144,10 @@ export async function connectTls(options: ConnectTlsOptions): Promise<TlsConn> {
   if (options.transport !== undefined && options.transport !== "tcp") {
     throw new TypeError(`Unsupported transport: '${options.transport}'`);
   }
-  checkHostname(hostname);
+  // Deno names an empty hostname "localhost" for TLS; the TCP connect then
+  // rejects it (URIError "invalid empty host").
+  const serverName = hostname === "" ? "localhost" : hostname;
+  checkHostname(serverName);
   if (options.cert !== undefined && options.key === undefined) {
     throw new TypeError("If `cert` is specified, `key` must be specified as well for `Deno.connectTls`");
   }
@@ -156,13 +159,14 @@ export async function connectTls(options: ConnectTlsOptions): Promise<TlsConn> {
     checkKey(options.key!);
   }
   const socket = await connectTcpSocket(hostname, port);
-  return clientTls(socket, hostname, options);
+  return clientTls(socket, serverName, options);
 }
 
 export async function startTls(conn: TcpConn, options: StartTlsOptions = {}): Promise<TlsConn> {
   const state = stateOf(conn);
   if (state.closed) throw badResource();
-  const hostname = options.hostname ?? "127.0.0.1";
+  // Deno 2.9.8 treats an empty hostname as "localhost" (measured).
+  const hostname = (options.hostname ?? "127.0.0.1") || "localhost";
   if (state.hasPendingRead()) {
     state.consume();
     throw new Busy("TCP stream is currently in use");

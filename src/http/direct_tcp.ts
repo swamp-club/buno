@@ -119,6 +119,8 @@ export async function directFetch(
   const request = new Request(input as string, init as RequestInit);
   const mode = request.redirect;
   let url = new URL(request.url);
+  // Only HTTP(S) goes to the endpoint; Deno fetches `data:`/`blob:` URLs as usual.
+  if (url.protocol !== "http:" && url.protocol !== "https:") return nativeFetch(request);
   let method = request.method;
   const headers = new Headers(request.headers);
   // A body the caller passed directly can be resent on a 307/308 hop.

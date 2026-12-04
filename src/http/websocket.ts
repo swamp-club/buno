@@ -97,7 +97,9 @@ const kInternal = Symbol("adapter");
  * every `WebSocket` accessor is shadowed here.
  */
 export class ServerWebSocketAdapter extends EventTarget {
-  [kInternal]: {
+  // Non-enumerable (set in the constructor), so `Deno.inspect(socket)` does
+  // not list the adapter's internals.
+  declare [kInternal]: {
     ws: ServerWebSocket<BunSocketData> | undefined;
     state: number;
     bunOpen: boolean;
@@ -116,7 +118,7 @@ export class ServerWebSocketAdapter extends EventTarget {
 
   constructor(sentinel: Response, idleTimeout: number) {
     super();
-    this[kInternal] = {
+    const internal: ServerWebSocketAdapter[typeof kInternal] = {
       ws: undefined,
       state: CONNECTING,
       bunOpen: false,
@@ -132,6 +134,7 @@ export class ServerWebSocketAdapter extends EventTarget {
       sendChain: undefined,
       handlers: {},
     };
+    Object.defineProperty(this, kInternal, { value: internal, writable: true, configurable: true, enumerable: false });
   }
 
   get readyState(): number {

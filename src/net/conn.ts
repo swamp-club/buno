@@ -213,6 +213,8 @@ export class ConnState {
   private writeClosed = false;
   private refed = true;
   private pending = 0;
+  /** The socket's "close" event has fired. */
+  private socketClosed = false;
   /** TLS only: handshake finished (non-TLS conns start "secure"). */
   private secure: boolean;
   private handshakeResult: Promise<{ alpnProtocol: string | null }> | undefined;
@@ -225,6 +227,7 @@ export class ConnState {
   private readonly onError = (err: unknown) => this.fail(err);
   private readonly onClose = () => {
     this.eof = true;
+    this.socketClosed = true;
     this.deliver();
     for (const w of this.writes) w.reject(this.error ?? brokenPipe());
     this.writes.clear();
@@ -320,7 +323,7 @@ export class ConnState {
       } else if (this.error !== undefined) {
         this.reads.shift();
         r.reject(this.error);
-      } else if (this.eof) {
+      } else if (this.cleanEof()) {
         this.reads.shift();
         r.resolve(null);
       } else {
@@ -331,6 +334,16 @@ export class ConnState {
       this.closeWhenIdle = false;
       this.shutdown();
     }
+  }
+
+  /**
+   * EOF a read reports as `null`. On a TLS conn whose handshake has not
+   * finished, the "end" event can precede the handshake's error (a peer gone
+   * mid-handshake), which Deno reports on `read()` as `UnexpectedEof`: wait
+   * for the error, or for "close" without one.
+   */
+  private cleanEof(): boolean {
+    return this.eof && (this.secure || this.socketClosed);
   }
 
   private track<T>(p: Promise<T>): Promise<T> {
@@ -357,7 +370,7 @@ export class ConnState {
       return Promise.resolve(n);
     }
     if (this.error !== undefined) return Promise.reject(this.error);
-    if (this.eof) return Promise.resolve(null);
+    if (this.cleanEof()) return Promise.resolve(null);
     const p = new Promise<number | null>((resolve, reject) => {
       this.reads.push({ buf, resolve, reject });
     });
