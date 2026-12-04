@@ -135,6 +135,13 @@ export class FsFile implements Disposable {
   #pending: PendingOp[] = [];
   /** The async operation running now (at most one). */
   #inflight: PendingOp | undefined;
+  /**
+   * A pipe read `close()` rejected while its `read(2)` was still blocked. The
+   * descriptor stays open until that call returns: closing it under a
+   * blocked read waits for the read on macOS, and Deno too keeps the
+   * descriptor until its blocking read lets go of it.
+   */
+  #abandoned: PendingOp | undefined;
   #pumpScheduled = false;
   /** Set by `close()` while operations admitted before it remain; the last one closes the descriptor. */
   #closeDeferred = false;
@@ -211,14 +218,23 @@ export class FsFile implements Disposable {
 
   /** Ends the in-flight operation: closes a deferred descriptor once no admitted operation is left, then starts the next. */
   #finish(op: PendingOp): void {
-    // A pipe read that close() already canceled.
+    if (this.#abandoned === op) {
+      // The blocked read of a pipe read that close() already canceled returned.
+      this.#abandoned = undefined;
+      this.#closeIfSettled();
+      return;
+    }
     if (this.#inflight !== op) return;
     this.#inflight = undefined;
-    if (this.#closeDeferred && !this.#pending[0]?.admitted) {
-      this.#closeDeferred = false;
-      this.#closeFd();
-    }
+    this.#closeIfSettled();
     this.#pump();
+  }
+
+  /** Closes a deferred descriptor once nothing admitted before `close()` is left running or queued. */
+  #closeIfSettled(): void {
+    if (!this.#closeDeferred || this.#inflight || this.#abandoned || this.#pending[0]?.admitted) return;
+    this.#closeDeferred = false;
+    this.#closeFd();
   }
 
   /** Runs every queued async operation now, in order. */
@@ -573,7 +589,8 @@ export class FsFile implements Disposable {
    * in-flight one, with the descriptor kept open (`#closeDeferred`) until
    * the last has settled. A read in flight on a regular file finishes
    * quickly and is then canceled; one on a pipe may wait indefinitely (a
-   * blocked `read(2)` is not woken by closing), so it is rejected at once.
+   * blocked `read(2)` is not woken by closing), so it is rejected at once and
+   * the descriptor closes when its `read(2)` returns (`#abandoned`).
    */
   #shutdown(): void {
     for (const op of this.#pending) {
@@ -588,11 +605,12 @@ export class FsFile implements Disposable {
     const inflight = this.#inflight;
     if (inflight?.isRead && !this.#isRegularFile()) {
       this.#inflight = undefined;
+      this.#abandoned = inflight;
       inflight.reject(canceled());
     }
     if (!this.#inflight && this.#pending.length > 0 && this.#isRegularFile()) this.#drain();
     this.#closed = true;
-    if (this.#inflight || this.#pending.length > 0) {
+    if (this.#inflight || this.#abandoned || this.#pending.length > 0) {
       this.#closeDeferred = true;
       this.#schedulePump();
     }

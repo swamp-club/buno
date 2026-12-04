@@ -3,9 +3,10 @@
 // one Deno can produce, but not reliably.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { fstatSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { kFd } from "../../src/fs/file.ts";
 import { Deno } from "../../src/index.ts";
 
 const enc = new TextEncoder();
@@ -229,6 +230,36 @@ describe("FsFile ordering", () => {
     await expect(r).rejects.toBeInstanceOf(Deno.errors.Interrupted);
     expect(performance.now() - t0).toBeLessThan(500);
     await writer.status;
+  });
+
+  // Closing a descriptor under a blocked read(2) waits for the read on macOS,
+  // so the descriptor closes once the canceled read's call returns.
+  test.skipIf(process.platform === "win32")("close keeps a FIFO open until its blocked read returns", async () => {
+    const fifo = join(dir, "fifo-deferred");
+    new Deno.Command("mkfifo", { args: [fifo] }).outputSync();
+    const writer = new Deno.Command("sh", { args: ["-c", `exec 3>${fifo}; sleep 0.3`] }).spawn();
+    const f = await Deno.open(fifo, { read: true });
+    const fd = (f as unknown as Record<symbol, number>)[kFd]!;
+    const r = f.read(new Uint8Array(8));
+    await new Promise((res) => setTimeout(res, 20));
+    const t0 = performance.now();
+    f.close();
+    expect(performance.now() - t0).toBeLessThan(100);
+    await expect(r).rejects.toBeInstanceOf(Deno.errors.Interrupted);
+    expect(() => fstatSync(fd)).not.toThrow();
+    expect(() => f.close()).toThrow(Deno.errors.BadResource);
+    await writer.status;
+    // The writer is gone, so the blocked read returns EOF and the descriptor closes.
+    const deadline = performance.now() + 2000;
+    while (performance.now() < deadline) {
+      try {
+        fstatSync(fd);
+      } catch {
+        break;
+      }
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    expect(() => fstatSync(fd)).toThrow();
   });
 
   test.skipIf(process.platform === "win32")("close does not block on a write queued for a FIFO", async () => {
