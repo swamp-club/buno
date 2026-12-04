@@ -459,6 +459,8 @@ export function upgradeWebSocket(request: Request, options: UpgradeWebSocketOpti
     });
     if (!ok) throw new Http("already upgraded");
     ctx.upgrade = socket;
+    // Deno closes the request on upgrade: a later `info.remoteAddr` throws "Request closed".
+    ctx.done = true;
   }
   return { response, socket: socket as unknown as WebSocket };
 }

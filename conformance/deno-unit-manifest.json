@@ -1084,28 +1084,6 @@
           "status": "skip",
           "tag": "rust-test-server",
           "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
-        },
-        "websocketPermissionless": {
-          "status": "skip",
-          "tag": "permission-model",
-          "reason": "denies a capability (never run without a sandbox)"
-        },
-        "WebSocket with custom http client with unix proxy": {
-          "status": "expected-fail",
-          "tag": "not-supported",
-          "reason": "Bun's WebSocket client cannot connect over a Unix socket, so a Unix-proxy client is NotSupported for WebSocket",
-          "platforms": [
-            "linux",
-            "darwin"
-          ]
-        },
-        "WebSocket with custom http client with vsock proxy": {
-          "status": "expected-fail",
-          "tag": "not-supported",
-          "reason": "vsock is not supported by buno (Bun has no vsock transport): Deno.serve and clients with a vsock proxy throw NotSupported",
-          "platforms": [
-            "linux"
-          ]
         }
       }
     },
@@ -1208,23 +1186,13 @@
           "status": "skip",
           "tag": "rust-test-server",
           "reason": "contacts Deno's Rust test_server (covered in test/differential/)"
-        },
-        "fetchUnixProxyRequiresAllowNet": {
-          "status": "skip",
-          "tag": "permission-model",
-          "reason": "expects NotCapable without net permission (never run without a sandbox)"
-        },
-        "fetchUnixProxyScopedAllowNetMatchesExactly": {
-          "status": "skip",
-          "tag": "permission-model",
-          "reason": "expects NotCapable for a differently scoped net permission (never run without a sandbox)"
-        },
-        "fetchTcpProxy": {
-          "status": "expected-fail",
-          "tag": "bun-runtime",
-          "reason": "Bun.serve builds req.url from Host and drops the scheme of an absolute-form request target, so https://example.com/ping sent in plaintext through the tcp transport arrives as http://example.com/ping"
         }
       }
+    },
+    "serve_test.ts": {
+      "subsystem": "http",
+      "phase": 2,
+      "tests": {}
     }
   }
 }

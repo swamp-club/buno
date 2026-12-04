@@ -169,6 +169,21 @@ function isThenable(v: unknown): v is PromiseLike<unknown> {
     typeof (v as { then?: unknown }).then === "function";
 }
 
+/** Deno's port validation (shared with `Deno.listen`). */
+export function validatePort(port: unknown): number {
+  if (typeof port !== "number" && typeof port !== "string") {
+    throw new TypeError(`Invalid port (expected number): ${String(port)}`);
+  }
+  if (typeof port === "string") {
+    if (!/^\d+$/.test(port)) throw new TypeError(`Invalid port: '${port}'`);
+    port = Number(port);
+  }
+  const n = port as number;
+  if (!Number.isInteger(n)) throw new TypeError(`Invalid port: ${n}`);
+  if (n < 0 || n > 65535) throw new RangeError(`Invalid port (out of range): ${n}`);
+  return n;
+}
+
 function formatHost(hostname: string): string {
   return hostname.includes(":") ? `[${hostname}]` : hostname;
 }
@@ -245,7 +260,7 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
       : Bun.serve<BunSocketData>({
         ...common,
         hostname: opts.hostname ?? "0.0.0.0",
-        port: opts.port ?? 8000,
+        port: validatePort(opts.port ?? 8000),
         reusePort: opts.reusePort ?? false,
         http2: true,
         ...(wantsHttps ? { tls: { cert: opts.cert, key: opts.key } } : {}),

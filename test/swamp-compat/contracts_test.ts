@@ -222,3 +222,100 @@ Deno.test("Deno.inspect canary (cel_js_secret_proxy_pin_test.ts)", () => {
   assertStrictEquals(Deno.inspect(s), "Secret {}");
   assertStrictEquals(Deno.inspect({ a: s }), "{ a: Secret {} }");
 });
+
+// src/serve/local_dashboard_server.ts: the socket is a WeakMap key and gets
+// listeners before the handler returns the response.
+// src/serve/workspace_router.ts: the upgrade happens after awaiting an
+// upstream WebSocket, with the upstream's protocol, inside try/catch.
+Deno.test("upgradeWebSocket: WeakMap-keyed socket, upgrade after await (local_dashboard_server.ts, workspace_router.ts)", async () => {
+  const upstream = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (req) => {
+    const { socket, response } = Deno.upgradeWebSocket(req, { protocol: "swamp.v1" });
+    socket.onmessage = (e) => socket.send(`upstream:${e.data}`);
+    return response;
+  });
+  const sourceIp = new WeakMap<WebSocket, string>();
+  const relayed: string[] = [];
+  const router = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (req, info) => {
+    // Read before upgrading: Deno closes the request on upgrade.
+    const ip = (info.remoteAddr as Deno.NetAddr).hostname;
+    const up = new WebSocket(`ws://127.0.0.1:${(upstream.addr as Deno.NetAddr).port}/`, ["swamp.v1"]);
+    await new Promise((resolve, reject) => {
+      up.onopen = resolve;
+      up.onerror = reject;
+    });
+    let upgraded: { socket: WebSocket; response: Response };
+    try {
+      upgraded = Deno.upgradeWebSocket(req, { protocol: up.protocol });
+    } catch {
+      up.close();
+      return new Response("not a websocket", { status: 400 });
+    }
+    const { socket, response } = upgraded;
+    sourceIp.set(socket, ip);
+    socket.onmessage = (e) => up.send(e.data);
+    up.onmessage = (e) => {
+      relayed.push(`${sourceIp.get(socket)} ${e.data}`);
+      socket.send(e.data);
+    };
+    socket.onclose = () => up.close();
+    return response;
+  });
+  try {
+    const port = (router.addr as Deno.NetAddr).port;
+    const plain = await fetch(`http://127.0.0.1:${port}/`);
+    assertStrictEquals(plain.status, 400);
+    await plain.body?.cancel();
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`, ["swamp.v1"]);
+    const reply = await new Promise<string>((resolve, reject) => {
+      ws.onopen = () => ws.send("hello");
+      ws.onmessage = (e) => resolve(e.data);
+      ws.onerror = reject;
+    });
+    assertStrictEquals(ws.protocol, "swamp.v1");
+    assertStrictEquals(reply, "upstream:hello");
+    assertEquals(relayed, ["127.0.0.1 upstream:hello"]);
+    const closed = new Promise((r) => (ws.onclose = r));
+    ws.close();
+    await closed;
+  } finally {
+    await router.shutdown();
+    await upstream.shutdown();
+  }
+});
+
+// src/serve/direct_client.ts: a direct-TCP client reaches a specific plain
+// HTTP listener with the original authority, for fetch and WebSocket.
+Deno.test("createHttpClient direct TCP for fetch and WebSocket (direct_client.ts, remote_run.ts)", async () => {
+  const seen: string[] = [];
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (req) => {
+    seen.push(`${req.headers.get("host")} ${new URL(req.url).pathname}`);
+    if (req.headers.get("upgrade") === "websocket") {
+      const { socket, response } = Deno.upgradeWebSocket(req);
+      socket.onopen = () => socket.send("ws ok");
+      return response;
+    }
+    return new Response("fetch ok");
+  });
+  const client = Deno.createHttpClient({
+    proxy: { transport: "tcp", hostname: "127.0.0.1", port: (server.addr as Deno.NetAddr).port },
+  });
+  try {
+    assertStrictEquals(await (await fetch("http://leader.swamp.internal:7000/api", { client })).text(), "fetch ok");
+    const ws = new WebSocket("ws://leader.swamp.internal:7000/feed", {
+      client,
+      headers: { authorization: "Bearer t" },
+    });
+    const msg = await new Promise<string>((resolve, reject) => {
+      ws.onmessage = (e) => resolve(e.data);
+      ws.onerror = reject;
+    });
+    assertStrictEquals(msg, "ws ok");
+    const closed = new Promise((r) => (ws.onclose = r));
+    ws.close();
+    await closed;
+    assertEquals(seen, ["leader.swamp.internal:7000 /api", "leader.swamp.internal:7000 /feed"]);
+  } finally {
+    client.close();
+    await server.shutdown();
+  }
+});
