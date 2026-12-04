@@ -20,12 +20,16 @@ export interface ChildResult {
   stderr: string;
 }
 
-export async function runScript(source: string, env: Record<string, string> = {}): Promise<ChildResult> {
+export async function runScript(
+  source: string,
+  env: Record<string, string> = {},
+  denoFlags: string[] = [],
+): Promise<ChildResult> {
   const dir = await Deno.makeTempDir({ prefix: "buno_diff_" });
   const file = `${dir}/script.ts`;
   try {
     await Deno.writeTextFile(file, source);
-    const args = isBun ? ["--preload", polyfill, file] : ["run", "-A", "--quiet", file];
+    const args = isBun ? ["--preload", polyfill, file] : ["run", "-A", "--quiet", ...denoFlags, file];
     const out = await new Deno.Command(Deno.execPath(), {
       args,
       env: { NO_COLOR: "1", ...env },

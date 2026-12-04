@@ -194,11 +194,6 @@
           "status": "skip",
           "tag": "permission-model",
           "reason": "denies a capability (never run without a sandbox)"
-        },
-        "removeUnixSocketSuccess": {
-          "status": "expected-fail",
-          "tag": "not-supported",
-          "reason": "uses Deno.listen (Unix transport), which arrives in Phase 2 (item 28)"
         }
       }
     },
@@ -929,6 +924,198 @@
       "phase": 1,
       "tests": {},
       "filter": "^unrefTimer"
+    },
+    "net_test.ts": {
+      "subsystem": "net",
+      "phase": 2,
+      "tests": {
+        "netUnixListenWritePermission": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "netUnixPacketListenWritePermission": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "netUnixPacketAnonListenWritePermission": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "netTcpPermissionErrorWithAbortSignalDoesNotLeak": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "resolveDnsPermissionErrorWithAbortSignalDoesNotLeak": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "netUdpMulticastMembershipChecksGroupPermission": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "netUnixListenRequiresAllowNet": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "netUnixConnectRequiresAllowNet": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "netUnixScopedAllowNetMatchesExactly": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "netUnixPacketListenRequiresAllowNet": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "netUnixPacketSendRequiresAllowNet": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "netUnixDenyNetIsCaseInsensitiveOnCaseInsensitiveFs": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "asserts Deno.errors.NotCapable outside the granted subset"
+        },
+        "netUdpListenClose": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpListenEphemeralClose": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUnixPacketListenClose": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUnixPacketAnonListenClose": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpSendReceive": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpDefaultHostnameIsAnyAddress": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpSendReceiveTestSizeLimits": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpConcurrentSendReceive": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpBorrowMutError": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUnixPacketSendReceive": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpListenCloseWhileIterating": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUnixPacketListenCloseWhileIterating": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUnixPacketAbstractPathAddr": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpReuseAddr": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUdpNoReuseAddr": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+        },
+        "netUnixAllowNetRejectsNonAbsolutePath": {
+          "status": "skip",
+          "tag": "deno-cli",
+          "reason": "asserts that the Deno CLI rejects a relative --allow-net=unix: path while parsing flags; the conformance launcher ignores permission flags"
+        }
+      }
+    },
+    "tls_test.ts": {
+      "subsystem": "net",
+      "phase": 2,
+      "tests": {
+        "connectTLSNoPerm": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "listenTlsWithCertAndKey": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        },
+        "connectWithCert": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "connects to the Rust test_server's TLS listener on port 4552"
+        },
+        "connectTLSCaCerts": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "connects to the Rust test_server's TLS listener on port 4557"
+        },
+        "startTLSCaCerts": {
+          "status": "skip",
+          "tag": "rust-test-server",
+          "reason": "connects to the Rust test_server's TLS listener on port 4557"
+        },
+        "tlsHandshakeFailure": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "Bun's TLS client checks the certificate after the handshake and disconnects without sending an alert, so the server's handshake() rejects UnexpectedEof instead of InvalidData \"received fatal alert: UnknownCA\""
+        },
+        "tlsTrafficWithTcpCorruption": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "a server-side Bun TLSSocket that receives a corrupted record after the handshake ends the stream (\"end\", no \"error\"), so read() resolves null instead of rejecting InvalidData"
+        },
+        "tlsTrafficWithTcpShutdown": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "node:tls in Bun reports a TCP FIN without TLS close_notify as a clean end, so read() resolves null instead of rejecting UnexpectedEof"
+        }
+      }
     }
   }
 }
