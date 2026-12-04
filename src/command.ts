@@ -290,13 +290,36 @@ async function collect(stream: { getReader(): unknown }): Promise<Uint8Array<Arr
 function wrapReadable(source: () => ReadableStream<Uint8Array>): ReadableStreamWithCollectors {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   const getReader = () => (reader ??= source().getReader() as unknown as ReadableStreamDefaultReader<Uint8Array>);
+  /** What a BYOB read had no room for, handed out before the pipe is read again. */
+  let leftover: Uint8Array | undefined;
+  // A byte stream, as Deno's is: upstream tests read child output with
+  // `getReader({ mode: "byob" })` one byte at a time.
   return new ReadableStreamWithCollectors(
     {
+      type: "bytes",
       async pull(controller) {
         try {
-          const { done, value } = await getReader().read();
-          if (done) controller.close();
-          else controller.enqueue(plainBytes(value));
+          let chunk = leftover;
+          leftover = undefined;
+          while (!chunk?.byteLength) {
+            const { done, value } = await getReader().read();
+            if (done) {
+              controller.close();
+              controller.byobRequest?.respond(0);
+              return;
+            }
+            chunk = plainBytes(value);
+          }
+          const req = controller.byobRequest;
+          if (req?.view) {
+            const view = new Uint8Array(req.view.buffer, req.view.byteOffset, req.view.byteLength);
+            const n = Math.min(view.byteLength, chunk.byteLength);
+            view.set(chunk.subarray(0, n));
+            if (n < chunk.byteLength) leftover = chunk.slice(n);
+            req.respond(n);
+          } else {
+            controller.enqueue(chunk.slice());
+          }
         } catch (err) {
           controller.error(err);
         }

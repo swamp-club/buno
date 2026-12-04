@@ -111,31 +111,6 @@
           "status": "skip",
           "tag": "permission-model",
           "reason": "denies a capability (never run without a sandbox)"
-        },
-        "fsFileLockFileSync": {
-          "status": "skip",
-          "tag": "hang",
-          "reason": "FsFile locks arrive in Phase 2 (item 29); the locking child never returns"
-        },
-        "fsFileLockFileAsync": {
-          "status": "skip",
-          "tag": "hang",
-          "reason": "FsFile locks arrive in Phase 2 (item 29); the locking child never returns"
-        },
-        "fsFileTryLockSync": {
-          "status": "expected-fail",
-          "tag": "not-supported",
-          "reason": "FsFile.tryLock/unlock arrive in Phase 2 (item 29)"
-        },
-        "fsFileTryLockAsync": {
-          "status": "expected-fail",
-          "tag": "not-supported",
-          "reason": "FsFile.tryLock/unlock arrive in Phase 2 (item 29)"
-        },
-        "fsFileTryLockSharedSync": {
-          "status": "expected-fail",
-          "tag": "not-supported",
-          "reason": "FsFile.tryLock/unlock arrive in Phase 2 (item 29)"
         }
       }
     },
@@ -546,11 +521,6 @@
           "tag": "permission-model",
           "reason": "asserts Deno.errors.NotCapable outside the granted subset"
         },
-        "commandWithCwdIsAsync": {
-          "status": "expected-fail",
-          "tag": "not-supported",
-          "reason": "uses FsFile.lock, which arrives in Phase 2 (item 29)"
-        },
         "rejectBatAndCmdFiles": {
           "status": "expected-fail",
           "tag": "not-supported",
@@ -929,6 +899,17 @@
       "phase": 1,
       "tests": {},
       "filter": "^unrefTimer"
+    },
+    "fs_events_test.ts": {
+      "subsystem": "fs",
+      "phase": 2,
+      "tests": {
+        "watchFsPermissions": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "denies a capability (never run without a sandbox)"
+        }
+      }
     }
   }
 }

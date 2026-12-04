@@ -121,6 +121,7 @@ export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace
     ["readTextFileSync", fs.readTextFileSync],
     ["readFile", fs.readFile],
     ["readFileSync", fs.readFileSync],
+    ["watchFs", fs.watchFs],
     ["chmodSync", fs.chmodSync],
     ["chmod", fs.chmod],
     ["chown", fs.chown],
@@ -238,6 +239,7 @@ export interface DenoNamespace {
   readTextFileSync: typeof fs.readTextFileSync;
   readFile: typeof fs.readFile;
   readFileSync: typeof fs.readFileSync;
+  watchFs: typeof fs.watchFs;
   chmodSync: typeof fs.chmodSync;
   chmod: typeof fs.chmod;
   chown: typeof fs.chown;

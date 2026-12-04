@@ -11,7 +11,7 @@
  *   deno eval [flags] [-p|--print] <code> [args...]
  *   deno run  [flags] <file> [args...]
  *   deno -v | -V | --version
- * Ignored flags: -A, --allow-*, --deny-*, -R/-W/-N/-E/-S, --unstable*,
+ * Ignored flags: -A, --allow-*, --deny-*, -R/-W/-N/-E/-S (and combined, -RW), --unstable*,
  *   --no-config, --no-prompt, -q/--quiet.
  * Anything else (another subcommand, --watch, …) exits with code
  * UNSUPPORTED_EXIT and a "buno deno_cli: unsupported" message, so tests that
@@ -46,7 +46,7 @@ function isIgnoredFlag(arg: string): boolean {
     name === "--no-config" ||
     name === "--no-prompt" ||
     name === "--quiet" ||
-    /^-[RWNES]$/.test(name)
+    /^-[ARWNES]+$/.test(name)
   );
 }
 

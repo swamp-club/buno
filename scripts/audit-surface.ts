@@ -138,13 +138,6 @@ const EXPECTED: Record<string, string> = {
   "missing:connectTls": P2,
   "missing:listenTls": P2,
   "missing:startTls": P2,
-  "missing:watchFs": P2,
-  "FsFile.prototype:lock": P2,
-  "FsFile.prototype:lockSync": P2,
-  "FsFile.prototype:tryLock": P2,
-  "FsFile.prototype:tryLockSync": P2,
-  "FsFile.prototype:unlock": P2,
-  "FsFile.prototype:unlockSync": P2,
   // Phase 3
   "missing:dlopen": P3,
   "missing:UnsafeCallback": P3,

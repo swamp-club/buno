@@ -1,6 +1,6 @@
 /**
- * `Deno.FsFile`, `Deno.SeekMode`, `open*`, `create*` (item 46 §3.3), the
- * non-lock surface (locks arrive in Phase 2, item 29).
+ * `Deno.FsFile`, `Deno.SeekMode`, `open*`, `create*` (item 46 §3.3),
+ * advisory locks included (src/fs/lock.ts, item 29).
  *
  * node:fs has no `lseek`, so each file keeps its own cursor and passes
  * explicit positions to `fs.read`/`fs.write`; `SeekMode.End` uses `fstat`;
@@ -36,6 +36,7 @@
 import * as fs from "node:fs";
 import * as tty from "node:tty";
 import { BadResource, Interrupted, mapError } from "../errors.ts";
+import * as locks from "./lock.ts";
 import { openFd, openFdSync, openFlags, type OpenOptions, toPath, toSeconds } from "./_util.ts";
 import { coerceLen, type FileInfo, toFileInfo } from "./metadata.ts";
 
@@ -786,6 +787,44 @@ export class FsFile implements Disposable {
     // `fd` itself (destroy() would close it), so it is never destroyed here.
     this.#tty ??= new tty.ReadStream(fd);
     this.#tty.setRawMode(!!mode);
+  }
+
+  // Advisory whole-file locks (src/fs/lock.ts). `exclusive` defaults to a
+  // shared lock, as in Deno. The async forms queue behind earlier async
+  // operations and hold back later ones while they wait, as Deno's do
+  // (measured: a `stat()` queued behind a blocked `lock()` resolves after it).
+
+  lockSync(exclusive = false): void {
+    this.#settle();
+    locks.lockSync(this.#check(), !!exclusive);
+  }
+
+  lock(exclusive = false): Promise<void> {
+    return this.#enqueue(
+      () => locks.lock(this.#check(), !!exclusive),
+      () => locks.lockSync(this.#check(), !!exclusive),
+    );
+  }
+
+  tryLockSync(exclusive = false): boolean {
+    this.#settle();
+    return locks.tryLockSync(this.#check(), !!exclusive);
+  }
+
+  tryLock(exclusive = false): Promise<boolean> {
+    return this.#enqueue(
+      async () => locks.tryLockSync(this.#check(), !!exclusive),
+      () => locks.tryLockSync(this.#check(), !!exclusive),
+    );
+  }
+
+  unlockSync(): void {
+    this.#settle();
+    locks.unlockSync(this.#check());
+  }
+
+  unlock(): Promise<void> {
+    return this.#enqueue(async () => locks.unlockSync(this.#check()), () => locks.unlockSync(this.#check()));
   }
 
   #tryClose(): void {
