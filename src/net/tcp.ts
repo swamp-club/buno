@@ -34,6 +34,7 @@ import {
   type Addr,
   badResource,
   type Conn,
+  holdEarlyError,
   lookupError,
   mapSocketError,
   newTcpConn,
@@ -200,7 +201,7 @@ export class ListenerState {
     this.unixPath = unixPath;
     server.on("connection", (socket: net.Socket) => {
       socket.pause();
-      socket.on("error", () => {});
+      holdEarlyError(socket);
       if (this.closed) {
         socket.destroy();
         return;

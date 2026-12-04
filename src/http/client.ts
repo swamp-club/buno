@@ -94,9 +94,25 @@ function stateOf(client: HttpClient): ClientState {
   return clientStates.get(client)!;
 }
 
+/**
+ * A copy of the options deep enough that later changes to the caller's
+ * objects do not reach the client: Deno reads them at creation, while the
+ * settings here are built on first use.
+ */
+function snapshot(options: CreateHttpClientOptions | undefined): CreateHttpClientOptions {
+  const o: CreateHttpClientOptions = { ...options };
+  if (Array.isArray(o.caCerts)) o.caCerts = [...o.caCerts];
+  if (o.proxy !== null && typeof o.proxy === "object") {
+    const p = { ...o.proxy } as Record<string, unknown>;
+    if (p.basicAuth !== null && typeof p.basicAuth === "object") p.basicAuth = { ...p.basicAuth };
+    o.proxy = p as unknown as Proxy;
+  }
+  return o;
+}
+
 export class HttpClient {
   constructor(options?: CreateHttpClientOptions) {
-    clientStates.set(this, { options: options ?? {}, closed: false, settings: undefined });
+    clientStates.set(this, { options: snapshot(options), closed: false, settings: undefined });
   }
 
   close(): void {
@@ -122,7 +138,7 @@ const MAX_IDLE_TIMEOUT_S = 14280;
 
 /** `Deno.createHttpClient()`. */
 export function createHttpClient(options?: CreateHttpClientOptions): HttpClient {
-  options = { ...options };
+  options = snapshot(options);
   if (options.cert !== undefined && options.key === undefined) {
     throw new TypeError("If `cert` is specified, `key` must be specified as well for `Deno.createHttpClient`");
   }

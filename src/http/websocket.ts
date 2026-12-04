@@ -179,10 +179,14 @@ export class ServerWebSocketAdapter extends EventTarget {
     };
     if (data instanceof Blob || s.sendChain) {
       // Blobs are read asynchronously; later sends wait so order is kept.
+      // A queued buffer is copied now: the caller may reuse it once send()
+      // returns, as it may with a send that goes out at once.
+      const queued = data instanceof Blob ? undefined : toPayload(data);
+      const owned = queued instanceof Uint8Array ? queued.slice() : queued;
       const prev = s.sendChain ?? Promise.resolve();
       const next = prev.then(async () => {
         if (data instanceof Blob) write(new Uint8Array(await data.arrayBuffer()));
-        else write(toPayload(data));
+        else write(owned!);
       }).catch(() => {
         // A Blob that cannot be read (a `Bun.file` that is gone) is dropped:
         // no unhandled rejection, and the sends queued behind it still go out.

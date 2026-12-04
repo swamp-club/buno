@@ -201,6 +201,10 @@ export async function directFetch(
     if (mode === "error") throw new TypeError("Fetch failed: Redirect mode is 'error'");
     if (hop >= MAX_REDIRECTS) throw new TypeError("Fetch failed: Too many redirects");
     const next = new URL(location, url);
+    // Only HTTP(S) hops go to the endpoint (fetch refuses other schemes on a redirect).
+    if (next.protocol !== "http:" && next.protocol !== "https:") {
+      throw new TypeError("Fetch failed: Can not redirect to a non HTTP(s) url");
+    }
     if (res.status === 303 && method !== "GET" && method !== "HEAD" || (res.status === 301 || res.status === 302) && method === "POST") {
       method = "GET";
       body = null;

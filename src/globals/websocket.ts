@@ -34,6 +34,44 @@ function env(name: string): string | undefined {
   return process.env[name] ?? process.env[name.toLowerCase()] ?? undefined;
 }
 
+/** An IPv4 or IPv6 address as bytes (4 or 16), or `undefined` for anything else. */
+function ipBytes(text: string): number[] | undefined {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(text)) {
+    const parts = text.split(".").map(Number);
+    return parts.every((n) => n <= 255) ? parts : undefined;
+  }
+  if (!text.includes(":")) return undefined;
+  let canonical: string;
+  try {
+    // URL canonicalizes IPv6 to hex groups (an embedded IPv4 tail included).
+    canonical = new URL(`http://[${text}]/`).hostname.slice(1, -1);
+  } catch {
+    return undefined;
+  }
+  const [head = "", tail] = canonical.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
+  if (groups.length !== 8) return undefined;
+  return groups.flatMap((g) => {
+    const n = parseInt(g, 16);
+    return [n >> 8, n & 0xff];
+  });
+}
+
+/** Whether `host` (an IP address) is in the network `addr/prefix`. */
+function inNetwork(host: string, addr: string, prefix: string): boolean {
+  const h = ipBytes(host);
+  const net = ipBytes(addr);
+  const bitsLen = Number(prefix);
+  if (!h || !net || h.length !== net.length || !/^\d+$/.test(prefix) || bitsLen > h.length * 8) return false;
+  for (let bit = 0; bit < bitsLen; bit++) {
+    const mask = 0x80 >> (bit % 8);
+    if ((h[bit >> 3]! & mask) !== (net[bit >> 3]! & mask)) return false;
+  }
+  return true;
+}
+
 function noProxy(url: URL): boolean {
   const list = env("NO_PROXY");
   if (!list) return false;
@@ -42,6 +80,12 @@ function noProxy(url: URL): boolean {
     entry = entry.trim().toLowerCase();
     if (!entry) continue;
     if (entry === "*") return true;
+    // An IP network (`10.0.0.0/8`, `fd00::/8`), which Deno's NO_PROXY handling accepts.
+    const slash = entry.indexOf("/");
+    if (slash !== -1) {
+      if (inNetwork(host, entry.slice(0, slash).replace(/^\[|\]$/g, ""), entry.slice(slash + 1))) return true;
+      continue;
+    }
     // Drop a port (`host:80`, `[::1]:80`), but not the last group of a bare IPv6 address (`::1`).
     if (entry.startsWith("[")) entry = entry.replace(/^\[([^\]]*)\](?::\d+)?$/, "$1");
     else if (entry.indexOf(":") === entry.lastIndexOf(":")) entry = entry.replace(/:\d+$/, "");
@@ -78,6 +122,17 @@ export function environmentProxy(url: URL): string | undefined {
   }
   if (proxy.protocol !== "http:" && proxy.protocol !== "https:") return undefined;
   return withScheme;
+}
+
+/** Percent-decodes URL userinfo, leaving escapes that do not decode (`%zz`, a lone `%C3`) as they are. */
+function decodeLenient(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
 }
 
 function isOptionsObject(v: unknown): v is DenoWebSocketOptions {
@@ -117,7 +172,7 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
     headers ??= new Headers();
     if (!headers.has("authorization")) {
       // Base64 of the UTF-8 bytes, as Deno sends it (`btoa` rejects non-Latin-1 text).
-      const credentials = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
+      const credentials = `${decodeLenient(url.username)}:${decodeLenient(url.password)}`;
       headers.set("authorization", `Basic ${Buffer.from(credentials, "utf8").toString("base64")}`);
     }
     url.username = "";

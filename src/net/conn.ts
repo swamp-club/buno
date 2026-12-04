@@ -194,6 +194,20 @@ interface PendingWrite {
 
 type Kind = "tcp" | "unix" | "tls";
 
+/** The first error of a socket that failed before a conn was made for it. */
+const earlyErrors = new WeakMap<Socket, unknown>();
+
+/**
+ * Keeps the first error a socket reports while it waits to become a conn
+ * (in a listener's accept queue), so the conn can report it: the socket's
+ * "error" and "close" events have fired by the time `ConnState` listens.
+ */
+export function holdEarlyError(socket: Socket): void {
+  socket.on("error", (err: unknown) => {
+    if (!earlyErrors.has(socket)) earlyErrors.set(socket, err);
+  });
+}
+
 /** Per-conn state (kept off the instance, which Deno leaves empty). */
 export class ConnState {
   socket: Socket;
@@ -263,6 +277,16 @@ export class ConnState {
       // "secureConnect", which follows the certificate check ("secure"
       // precedes it).
       socket.once(isServer ? "secure" : "secureConnect", this.onSecure);
+    }
+    if (socket.destroyed) {
+      // Closed before this conn existed (a peer that reset while the
+      // connection waited to be accepted): no event will come, so settle
+      // the state now rather than leave reads waiting forever.
+      this.eof = true;
+      this.socketClosed = true;
+      const err = earlyErrors.get(socket);
+      if (err !== undefined) this.fail(err);
+      else if (!this.secure) this.fail(Object.assign(new Error("Socket is closed"), { code: "ERR_SOCKET_CLOSED" }));
     }
     this.flow();
     this.updateRef();

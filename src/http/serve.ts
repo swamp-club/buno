@@ -51,7 +51,9 @@
 
 import type { Server, ServerWebSocket } from "bun";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mapError, NotSupported } from "../errors.ts";
+import { NotSupported } from "../errors.ts";
+// conn.ts imports node:net only as types, so this does not load it.
+import { lookupError, mapSocketError } from "../net/conn.ts";
 import { automaticCompression, maybeCompress } from "./compression.ts";
 import {
   type BunSocketData,
@@ -288,9 +290,11 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
           http2: true,
           ...(wantsHttps ? { tls: { cert: opts.cert, key: opts.key } } : {}),
         } as never);
-      const hostname = opts.hostname ?? "0.0.0.0";
+      let hostname = opts.hostname ?? "0.0.0.0";
       // Bun would bind every interface for an empty host; Deno refuses it.
       if (hostname === "") throw new URIError("invalid empty host: ''");
+      // Deno.serve binds through Deno.listen, which takes `[addr]` (src/net/tcp.ts).
+      if (hostname.length > 2 && hostname.startsWith("[") && hostname.endsWith("]")) hostname = hostname.slice(1, -1);
       if (hostname === "localhost") {
         // Deno binds the first address `localhost` resolves to (::1 where
         // IPv6 is up). Bun tries ::1 then 127.0.0.1 even when ::1's port is
@@ -306,7 +310,11 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
       }
     }
   } catch (err) {
-    throw mapError(err);
+    // A hostname that does not resolve: Bun.serve reports ENXIO from
+    // `listen` (or ENOTFOUND); Deno, `failed to lookup address information`.
+    const e = err as { code?: unknown; syscall?: unknown } | null;
+    if (!wantsUnix && e?.code === "ENXIO" && e.syscall === "listen") throw lookupError();
+    throw mapSocketError(err);
   }
 
   let addr: Addr;

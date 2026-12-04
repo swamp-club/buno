@@ -202,6 +202,9 @@ export function listenTls(options: ListenTlsOptions): TlsListener {
   const makeConn = (socket: Socket) => {
     const local: Addr = tcpAddr(socket.localAddress, socket.localPort);
     const remote: Addr = tcpAddr(socket.remoteAddress, socket.remotePort);
+    // A connection reset while it waited to be accepted: a TLSSocket over it
+    // would never emit anything, so the conn reports the raw socket's failure.
+    if (socket.destroyed) return newTlsConn(socket as tls.TLSSocket, local, remote, true);
     const tlsSocket = new tls.TLSSocket(socket, {
       isServer: true,
       secureContext,

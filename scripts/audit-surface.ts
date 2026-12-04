@@ -119,7 +119,6 @@ function dump(cmd: string[], cwd: string): Dump {
 // ---------------------------------------------------------------------------
 // Expected differences, by the phase that closes them (item 46 §6).
 
-const P2 = "Phase 2 (serve, WebSockets, HttpClient, networking, locks, watchFs)";
 const P3 = "Phase 3 (FFI, full Deno.test adapter)";
 const P4 = "Phase 4 (unstable and legacy APIs)";
 const INTERNAL = "never: Deno runtime internals, not public API";
@@ -132,7 +131,6 @@ const INTERNAL = "never: Deno runtime internals, not public API";
  * `*` matches by prefix.
  */
 const EXPECTED: Record<string, string> = {
-  // Phase 2
   // Phase 3
   "missing:dlopen": P3,
   "missing:UnsafeCallback": P3,
