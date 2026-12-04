@@ -1,5 +1,5 @@
 /**
- * Conformance-only preload for upstream Deno unit tests (item 46 §7.1).
+ * Conformance-only preload for upstream Deno unit tests.
  *
  * Loaded by scripts/run-deno-conformance.ts as
  *   bun test --preload <abs>/conformance/preload.ts --timeout 60000 ./tests/unit/<file>

@@ -1,4 +1,4 @@
-/** Types for conformance/deno-unit-manifest.json (item 46 §7.1). */
+/** Types for conformance/deno-unit-manifest.json. */
 
 export type SkipTag =
   | "permission-model"

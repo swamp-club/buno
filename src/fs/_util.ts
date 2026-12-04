@@ -1,4 +1,4 @@
-/** Shared helpers for the filesystem adapters (item 46 §3.3). */
+/** Shared helpers for the filesystem adapters. */
 
 import * as fs from "node:fs";
 import { constants } from "node:fs";

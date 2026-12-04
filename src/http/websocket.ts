@@ -1,6 +1,5 @@
 /**
- * `Deno.upgradeWebSocket` bridged onto `Bun.serve` (item 46 §3.6, §2.3
- * contract 3, B4, B14).
+ * `Deno.upgradeWebSocket` bridged onto `Bun.serve` (B4, B14).
  *
  * `serve.ts` records each request's context in a `WeakMap` and in
  * `AsyncLocalStorage`, so a re-wrapped `Request` (or a call after `await`)

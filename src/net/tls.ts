@@ -1,6 +1,6 @@
 /**
  * `Deno.connectTls`, `Deno.listenTls`, `Deno.startTls` and
- * `Deno.TlsListener` over `node:tls` (item 46 §3.7, B12, item 28).
+ * `Deno.TlsListener` over `node:tls` (B12).
  *
  * Every TLS conn is a raw TCP socket wrapped in a `TLSSocket`, on both
  * ends, so that `connectTls`/`startTls`/`accept()` resolve before the

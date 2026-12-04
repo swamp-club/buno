@@ -1,5 +1,4 @@
-# CI matrix (item 46 §6 Phases 0–1, §7.6): Swamp's build matrix with both
-# runtimes installed.
+# CI matrix: Swamp's build matrix with both runtimes installed.
 name: ci
 
 on:
@@ -81,15 +80,15 @@ jobs:
           path: .cache/conformance/
           if-no-files-found: ignore
 
-  # Bun assumption spike (§8.2) — tracks Bun version drift. `bun run spike`
-  # exits 1 only on ERROR rows; FAIL rows are findings recorded in item 46.
+  # Bun assumption spike — tracks Bun version drift. `bun run spike`
+  # exits 1 only on ERROR rows; FAIL rows are findings, not CI failures.
   spike:
     name: spike (${{ matrix.os }}, bun ${{ matrix.bun }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
-        # Minimum supported Bun is 1.4.5 (item 46 §8.3 decision 2).
+        # Minimum supported Bun is 1.4.5.
         bun: ["1.4.5"]
     runs-on: ${{ matrix.os }}
     steps:

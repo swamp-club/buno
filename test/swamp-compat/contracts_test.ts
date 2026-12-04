@@ -1,4 +1,4 @@
-// Swamp runtime contracts (item 23, item 46 §7.3): the patterns Swamp's own
+// Swamp runtime contracts: the patterns Swamp's own
 // code relies on, written as Deno tests so scripts/run-swamp-compat.ts runs
 // them on Bun (with the polyfill) and on Deno (as the reference).
 //

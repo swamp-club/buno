@@ -1,4 +1,4 @@
-// Loads and runs one `deno bundle` output of a Swamp extension (item 23).
+// Loads and runs one `deno bundle` output of a Swamp extension.
 //
 //   bun --preload ./src/polyfill.ts test/swamp-compat/run_bundle.ts <bundle.js> <external|self-contained>
 //

@@ -1,6 +1,5 @@
 /**
- * `stat*`, `lstat*`, `chmod*`, `chown*`, `utime*`, `truncate*`, `umask`
- * (item 46 §3.3).
+ * `stat*`, `lstat*`, `chmod*`, `chown*`, `utime*`, `truncate*`, `umask`.
  */
 
 import * as fs from "node:fs";

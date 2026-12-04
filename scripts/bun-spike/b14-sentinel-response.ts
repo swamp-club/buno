@@ -1,5 +1,5 @@
 /**
- * B14 — Deno.upgradeWebSocket returns `response` with status 101. The plan assumed a sentinel Response
+ * B14 — Deno.upgradeWebSocket returns `response` with status 101. It was assumed a sentinel Response
  * subclass would be needed to report 101; check that and the simpler direct construction.
  */
 import { assert, check, done, info, onCleanup, row } from "./lib.ts";

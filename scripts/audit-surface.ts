@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Deno namespace surface audit (item 46 §5.1, item 15).
+ * Deno namespace surface audit.
  *
  * Dumps the `Deno` namespace on Deno 2.9.8 (with every `--unstable-*` flag
- * that adds members, giving the 136 names the Phase 4 exit criterion counts)
+ * that adds members, giving 136 names)
  * and on Bun with `./src/polyfill.ts` preloaded, then compares:
  *   - `Object.getOwnPropertyNames(Deno)` and the order of shared names;
  *   - each member's descriptor (data or accessor, writable, enumerable,
@@ -117,10 +117,10 @@ function dump(cmd: string[], cwd: string): Dump {
 }
 
 // ---------------------------------------------------------------------------
-// Expected differences, by the phase that closes them (item 46 §6).
+// Expected differences, with the reason for each.
 
-const P3 = "Phase 3 (FFI, full Deno.test adapter)";
-const P4 = "Phase 4 (unstable and legacy APIs)";
+const NOT_YET = "not implemented yet (FFI, full Deno.test adapter)";
+const OUT_OF_SCOPE = "out of scope (unstable and legacy APIs)";
 const INTERNAL = "never: Deno runtime internals, not public API";
 
 /**
@@ -131,36 +131,36 @@ const INTERNAL = "never: Deno runtime internals, not public API";
  * `*` matches by prefix.
  */
 const EXPECTED: Record<string, string> = {
-  // Phase 3
-  "missing:dlopen": P3,
-  "missing:UnsafeCallback": P3,
-  "missing:UnsafePointer": P3,
-  "missing:UnsafePointerView": P3,
-  "missing:UnsafeFnPointer": P3,
-  // Phase 4
-  "missing:run": P4,
-  "missing:Process": P4,
-  "missing:serveHttp": P4,
-  "missing:resolveDns": P4,
-  "missing:telemetry": P4,
-  "missing:jupyter": P4,
-  "missing:openKv": P4,
-  "missing:AtomicOperation": P4,
-  "missing:Kv": P4,
-  "missing:KvU64": P4,
-  "missing:KvListIterator": P4,
-  "missing:cron": P4,
-  "missing:bundle": P4,
-  "missing:listenDatagram": P4,
-  "missing:UnsafeWindowSurface": P4,
-  "missing:connectQuic": P4,
-  "missing:QuicEndpoint": P4,
-  "missing:upgradeWebTransport": P4,
-  "missing:webgpu": P4,
-  "missing:Quic*": P4,
-  // Phase 3: the full Deno.test surface (hooks, each, sanitizer options).
-  "test.length": P3,
-  "test.statics:*": P3,
+  // Not implemented yet: FFI.
+  "missing:dlopen": NOT_YET,
+  "missing:UnsafeCallback": NOT_YET,
+  "missing:UnsafePointer": NOT_YET,
+  "missing:UnsafePointerView": NOT_YET,
+  "missing:UnsafeFnPointer": NOT_YET,
+  // Out of scope: unstable and legacy APIs.
+  "missing:run": OUT_OF_SCOPE,
+  "missing:Process": OUT_OF_SCOPE,
+  "missing:serveHttp": OUT_OF_SCOPE,
+  "missing:resolveDns": OUT_OF_SCOPE,
+  "missing:telemetry": OUT_OF_SCOPE,
+  "missing:jupyter": OUT_OF_SCOPE,
+  "missing:openKv": OUT_OF_SCOPE,
+  "missing:AtomicOperation": OUT_OF_SCOPE,
+  "missing:Kv": OUT_OF_SCOPE,
+  "missing:KvU64": OUT_OF_SCOPE,
+  "missing:KvListIterator": OUT_OF_SCOPE,
+  "missing:cron": OUT_OF_SCOPE,
+  "missing:bundle": OUT_OF_SCOPE,
+  "missing:listenDatagram": OUT_OF_SCOPE,
+  "missing:UnsafeWindowSurface": OUT_OF_SCOPE,
+  "missing:connectQuic": OUT_OF_SCOPE,
+  "missing:QuicEndpoint": OUT_OF_SCOPE,
+  "missing:upgradeWebTransport": OUT_OF_SCOPE,
+  "missing:webgpu": OUT_OF_SCOPE,
+  "missing:Quic*": OUT_OF_SCOPE,
+  // Not implemented yet: the full Deno.test surface (hooks, each, sanitizer options).
+  "test.length": NOT_YET,
+  "test.statics:*": NOT_YET,
   // Deno internals.
   "[Deno.internal].keys:*": INTERNAL,
   "stdin.instanceOf:[REF]": INTERNAL,

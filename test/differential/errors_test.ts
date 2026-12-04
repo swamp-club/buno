@@ -1,5 +1,5 @@
 // Deno.errors parity: the 25 classes, their shape, and Deno.errors itself.
-// Expected values are Deno 2.9.8 behavior (item 46 §3.1).
+// Expected values are Deno 2.9.8 behavior.
 
 import {
   assert,

@@ -1,9 +1,8 @@
 /**
- * Advisory whole-file locks for `Deno.FsFile` (item 46 §3.3, §8.1, B11;
- * item 29).
+ * Advisory whole-file locks for `Deno.FsFile` (B11).
  *
  * Bun has no file-locking API, so the locks go through `bun:ffi`, which Bun
- * labels experimental (§8.3 decision 7 accepts that). The FFI surface is
+ * labels experimental. The FFI surface is
  * kept to fixed integer signatures:
  * - POSIX (Linux, macOS): `flock(2)`, plus the libc errno accessor
  *   (`__errno_location` / `__error`) to tell `EWOULDBLOCK` from a real
@@ -11,7 +10,7 @@
  *   descriptors for one file conflict even within a process, as Deno's do
  *   (measured on 2.9.8). Taking a lock while holding one converts it
  *   (`flock` semantics); unlocking an unlocked file succeeds.
- * - Windows (Tier 3 for v1, §8.3 decision 7; not run here): the descriptor's
+ * - Windows (not run here): the descriptor's
  *   `HANDLE` comes from `uv_get_osfhandle`, exported by the Bun executable
  *   itself (B11: the CRT `_get_osfhandle` crashes the process on a Bun
  *   descriptor). `LockFileEx`/`UnlockFileEx` lock the whole file

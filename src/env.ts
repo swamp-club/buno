@@ -1,5 +1,5 @@
 /**
- * `Deno.env` backed by `process.env` (item 46 §3.2, §2.3 contract 1).
+ * `Deno.env` backed by `process.env`.
  *
  * Measured on Deno 2.9.8:
  * - A plain object (prototype `Object.prototype`) whose five methods are own

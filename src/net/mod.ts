@@ -1,4 +1,4 @@
-/** Raw networking: TCP, Unix sockets and TLS (item 46 §3.7, §5.2). */
+/** Raw networking: TCP, Unix sockets and TLS. */
 
 export { Conn, TcpConn, TlsConn, UnixConn } from "./conn.ts";
 export type { Addr, NetAddr, UnixAddr } from "./conn.ts";

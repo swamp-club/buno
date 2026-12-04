@@ -1,6 +1,6 @@
 /**
- * `Deno.FsFile`, `Deno.SeekMode`, `open*`, `create*` (item 46 §3.3),
- * advisory locks included (src/fs/lock.ts, item 29).
+ * `Deno.FsFile`, `Deno.SeekMode`, `open*`, `create*`,
+ * advisory locks included (src/fs/lock.ts).
  *
  * node:fs has no `lseek`, so each file keeps its own cursor and passes
  * explicit positions to `fs.read`/`fs.write`; `SeekMode.End` uses `fstat`;

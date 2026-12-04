@@ -1,5 +1,5 @@
 /**
- * `Deno.inspect(value, options?)` (item 46 §3.4, §8.3 decision 6).
+ * `Deno.inspect(value, options?)`.
  *
  * Maps onto `node:util.inspect`, which is far closer to Deno's formatter
  * than `Bun.inspect` (`{ a: 1 }` on one line, `Map(1) { 1 => … }`, class
@@ -11,7 +11,7 @@
  * - `Symbol.for("Deno.customInspect")` is honored at any depth, called as
  *   `value[customInspect](inspect, options)`; `Symbol.for("nodejs.util.
  *   inspect.custom")` is honored natively.
- * Formatting is otherwise Node's (Tier 3): upstream `console_test.ts`
+ * Formatting is otherwise Node's: upstream `console_test.ts`
  * exact-string cases are `inspect-format` expected failures.
  */
 

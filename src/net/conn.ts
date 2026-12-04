@@ -1,6 +1,6 @@
 /**
  * `Deno.Conn`, `Deno.TcpConn`, `Deno.UnixConn` and `Deno.TlsConn` over
- * `node:net` / `node:tls` sockets (item 46 §3.7, item 28).
+ * `node:net` / `node:tls` sockets.
  *
  * Measured on Deno 2.9.8:
  * - `read(p)` resolves the number of bytes read, `null` at EOF, and `0` for

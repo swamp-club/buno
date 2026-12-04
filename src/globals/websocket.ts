@@ -1,6 +1,6 @@
 /**
- * `new WebSocket(url, { headers, client, protocols })` (item 46 §4.1 item 2,
- * B3): `installDenoGlobal({ patchWebSocket: true })` replaces
+ * `new WebSocket(url, { headers, client, protocols })` (B3):
+ * `installDenoGlobal({ patchWebSocket: true })` replaces
  * `globalThis.WebSocket` with a `Proxy` of the native constructor, so
  * `instanceof`, the prototype, the static constants and subclassing all stay
  * native. Bun's constructor already takes `{ headers, protocols, tls, proxy }`;
@@ -14,7 +14,7 @@
  * (measured), so for a socket without a client proxy the wrapper resolves
  * them (and `NO_PROXY`) itself.
  *
- * Known difference (B3, Tier 3): when the client offers subprotocols and the
+ * Known difference (B3): when the client offers subprotocols and the
  * server selects none, Deno opens with `protocol === ""` while Bun fails the
  * handshake ("Missing client protocol").
  */

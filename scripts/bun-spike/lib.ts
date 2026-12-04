@@ -1,5 +1,5 @@
 /**
- * Minimal probe harness for the Bun assumption spike (plan §8.2, rows B1–B15).
+ * Minimal probe harness for the Bun assumption spike (rows B1–B15).
  *
  * Each `bNN-*.ts` script calls `row()` once, registers sub-checks with
  * `check()`, and finishes with `await done()`, which prints one machine-readable

@@ -1,5 +1,5 @@
 /**
- * `Deno.serve` and `Deno.HttpServer` over `Bun.serve` (item 46 §3.6, B4).
+ * `Deno.serve` and `Deno.HttpServer` over `Bun.serve` (B4).
  *
  * Measured on Deno 2.9.8:
  * - Overloads `(handler)`, `(options, handler)`, `({ handler, ...options })`;

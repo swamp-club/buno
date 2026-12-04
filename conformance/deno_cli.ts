@@ -1,5 +1,5 @@
 /**
- * Minimal `deno` launcher for upstream conformance tests (item 46 §7.1).
+ * Minimal `deno` launcher for upstream conformance tests.
  *
  * Upstream tests spawn the runtime under test as
  * `new Deno.Command(Deno.execPath(), { args: ["eval", code] })` or

@@ -1,5 +1,5 @@
 /**
- * `Deno.refTimer(id)` / `Deno.unrefTimer(id)` (item 46 §3.8).
+ * `Deno.refTimer(id)` / `Deno.unrefTimer(id)`.
  *
  * Bun's `setTimeout`/`setInterval` return a `Timer` object with `ref()`,
  * `unref()`, and `[Symbol.toPrimitive]`, as Deno 2.9.8 does; given that

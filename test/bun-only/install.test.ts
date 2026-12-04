@@ -1,5 +1,5 @@
 // installDenoGlobal / uninstallDenoGlobal: force, restore, option flags,
-// and the lifecycle bridges they install (item 15, item 18).
+// and the lifecycle bridges they install.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { dirname, relative, resolve } from "node:path";
@@ -279,7 +279,7 @@ describe("lifecycle bridges in a child process", () => {
 
     // Bun reports an uncaught throw at its throw site, which JavaScript cannot
     // recover once it reaches \`uncaughtException\`, so buno reports the stack
-    // the Error captured (item 46 §4.1 item 3). The annotations follow it.
+    // the Error captured. The annotations follow it.
     test("an uncaught Error an error listener did not prevent is annotated like Bun's", async () => {
       const source = `addEventListener("error", () => {});
 function thrower() { throw new RangeError("thrown", { cause: new Error("why") }); }

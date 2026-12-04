@@ -1,5 +1,5 @@
 /**
- * `readFile*`, `readTextFile*`, `writeFile*`, `writeTextFile*` (item 46 §3.3).
+ * `readFile*`, `readTextFile*`, `writeFile*`, `writeTextFile*`.
  *
  * Measured on Deno 2.9.8: a leading BOM is kept (U+FEFF); invalid UTF-8
  * becomes U+FFFD; reading a directory throws `IsADirectory`; `writeFile`

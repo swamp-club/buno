@@ -1,6 +1,5 @@
 /**
- * `Deno.permissions`, `Deno.Permissions`, `Deno.PermissionStatus`
- * (item 46 §3.8, Tier 3).
+ * `Deno.permissions`, `Deno.Permissions`, `Deno.PermissionStatus`.
  *
  * An in-memory policy, **not a security boundary**: every descriptor is
  * `"granted"` unless `installDenoGlobal({ permissions })` supplies a policy;

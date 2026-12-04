@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Upstream Deno unit conformance runner (item 46 §6 Phase 0, §7.1).
+ * Upstream Deno unit conformance runner.
  *
  *  1. Sparse-checks-out `tests/unit/` and the manifest's fixture paths from
  *     denoland/deno at the pinned tag into `.cache/deno/<tag>/` (git-ignored,

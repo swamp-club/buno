@@ -2,7 +2,7 @@
  * `Deno.errors.*` and the central OS-error translation used by every
  * filesystem, process, and network adapter.
  *
- * Shapes measured on Deno 2.9.8 (see item 46 §3.1):
+ * Shapes measured on Deno 2.9.8:
  * - Each class directly extends `Error` and is written exactly like Deno's
  *   (`constructor(msg, opts) { super(msg, opts); this.name = "<Class>"; }`),
  *   so `name` is an own, writable, enumerable property set after `message`
@@ -217,7 +217,7 @@ export const errors: DenoErrors = createErrorsNamespace();
 type ErrorCtor = new (msg?: string, opts?: ErrorOptions) => Error;
 
 /**
- * errno code → error class (§3.1). `EINVAL` is handled separately. EBADF is
+ * errno code → error class. `EINVAL` is handled separately. EBADF is
  * not here: Deno 2.9.8 raises it as a plain `Error` (Rust's `io::ErrorKind`
  * has no kind for it), and `BadResource` is only for Deno's own resource
  * table ("Bad resource ID"), which buno throws itself.

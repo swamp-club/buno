@@ -1,5 +1,5 @@
 /**
- * Global lifecycle events (item 46 §4.1 item 3, B10): `error`,
+ * Global lifecycle events (B10): `error`,
  * `unhandledrejection`, `load`, `beforeunload`, `unload` dispatched on
  * `globalThis` as Deno does. Bun 1.4.5 dispatches none of them and lacks
  * `PromiseRejectionEvent`.

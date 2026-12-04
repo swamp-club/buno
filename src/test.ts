@@ -1,5 +1,5 @@
 /**
- * Core `Deno.test` bridge over `bun:test` (item 46 §3.10).
+ * Core `Deno.test` bridge over `bun:test`.
  *
  * - All overloads: `(name, fn)`, `(fn)`, `(def)`, `(name, opts, fn)`,
  *   `(opts, fn)`, plus `Deno.test.ignore` / `Deno.test.only`, with Deno
@@ -15,7 +15,7 @@
  *   `t.step()` runs the step inline and resolves to `boolean`. A failed or
  *   incomplete step fails the parent with Deno's messages.
  * - `sanitizeOps`, `sanitizeResources`, `sanitizeExit`, and `permissions`
- *   are accepted and ignored (Tier 3).
+ *   are accepted and ignored.
  */
 
 import { createRequire } from "node:module";

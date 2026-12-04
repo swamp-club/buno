@@ -1,16 +1,14 @@
 // mapError() parity cases.
 //
-// `mapError` is internal to buno, and Phase 0 has no Deno.* filesystem or
-// network adapters to drive it through, so it cannot be reached from a
-// test/differential file. Instead this script triggers the same real OS
-// failures on both runtimes and prints what was thrown as JSON:
+// `mapError` is internal to buno, so this script exercises it directly: it
+// triggers the same real OS failures on both runtimes and prints what was
+// thrown as JSON:
 //
 //   deno run -A test/parity/os_errors.ts   → Deno.* APIs (the reference)
 //   bun test/parity/os_errors.ts           → node:* APIs + mapError()
 //
 // scripts/run-differential-tests.ts runs both and fails on any difference
-// in class, name, message, or code. Once Phase 1 adds the Deno.* adapters,
-// these cases move into test/differential/ as ordinary tests.
+// in class, name, message, or code.
 
 type Platform = "linux" | "darwin" | "windows";
 

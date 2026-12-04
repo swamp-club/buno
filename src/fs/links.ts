@@ -1,4 +1,4 @@
-/** `link*`, `symlink*`, `readLink*`, `realPath*` (item 46 §3.3). */
+/** `link*`, `symlink*`, `readLink*`, `realPath*`. */
 
 import * as fs from "node:fs";
 import { async, isWindows, sync, toPath, toPathPair } from "./_util.ts";

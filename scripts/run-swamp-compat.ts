@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Swamp compatibility check: the Phase 1 exit criterion's Swamp parts
- * (item 23, item 46 §6 Phase 1, §7.3).
+ * Swamp compatibility check.
  *
  * 1. Contracts: test/swamp-compat/*_test.ts on Bun
  *    (`bun test --isolate --preload ./src/polyfill.ts`) and on Deno as the
@@ -156,7 +155,7 @@ if (!existsSync(extensionsDir) || !statSync(extensionsDir).isDirectory()) {
         continue;
       }
       // `buno/polyfill`, the package export consumers preload (resolved here
-      // by self-reference), exactly as the Phase 1 exit criterion states.
+      // by self-reference), exactly as consumers load it.
       const r = run([process.execPath, "--preload", "buno/polyfill", "test/swamp-compat/run_bundle.ts", out, mode]);
       let result: { ok: boolean; checks: { name: string; ok: boolean; detail?: string }[] } | undefined;
       try {

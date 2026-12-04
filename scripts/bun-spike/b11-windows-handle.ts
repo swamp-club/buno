@@ -11,7 +11,7 @@
  * Strategies:
  *  1. CRT `_get_osfhandle(fd)` (ucrtbase.dll, then msvcrt.dll).
  *  2. libuv `uv_get_osfhandle(fd)` exported by the Bun executable itself (for N-API addons).
- *  3. Fallback design (item 46 §3.3 / item 29): a dedicated `CreateFileW` handle per locked
+ *  3. Fallback design: a dedicated `CreateFileW` handle per locked
  *     FsFile, locked with `LockFileEx`, contended by a second process.
  */
 import { writeFileSync } from "node:fs";
@@ -117,7 +117,7 @@ check("fallback: CreateFileW handle + LockFileEx excludes another process", asyn
 
 check("summary", () => {
   skipUnlessPlatform("win32");
-  return info({ note: "If both fd strategies fail, item 29 uses the CreateFileW fallback (one extra handle per locked FsFile)." });
+  return info({ note: "If both fd strategies fail, the lock implementation falls back to CreateFileW (one extra handle per locked FsFile)." });
 });
 
 await done();

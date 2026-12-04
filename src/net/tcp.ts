@@ -1,6 +1,6 @@
 /**
  * `Deno.connect`, `Deno.listen` and `Deno.Listener` over `node:net`
- * (item 46 §3.7, B12, item 28).
+ * (B12).
  *
  * Measured on Deno 2.9.8:
  * - `connect` defaults to `hostname: "127.0.0.1"`; `listen` to

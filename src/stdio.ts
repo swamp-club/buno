@@ -1,6 +1,6 @@
 /**
  * `Deno.stdin`, `Deno.stdout`, `Deno.stderr`, `Deno.consoleSize()`, and the
- * legacy `Deno.isatty(rid)` (item 46 §3.4).
+ * legacy `Deno.isatty(rid)`.
  *
  * Measured on Deno 2.9.8: the three objects are instances of `Stdin` /
  * `Stdout` / `Stderr` classes (not `FsFile`) whose methods live on the

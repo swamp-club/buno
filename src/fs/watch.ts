@@ -1,6 +1,6 @@
 /**
- * `Deno.watchFs` and `Deno.FsWatcher` over `node:fs.watch` (item 46 §3.3,
- * B13; item 30).
+ * `Deno.watchFs` and `Deno.FsWatcher` over `node:fs.watch`
+ * (B13).
  *
  * Measured on Deno 2.9.8 (Linux, inotify through the notify crate):
  * - Events are null-prototype `{ kind, paths, flag }` objects with

@@ -1,5 +1,5 @@
 /**
- * buno — a `Deno.*` compatibility shim for Bun (item 46 §5.2).
+ * buno — a `Deno.*` compatibility shim for Bun.
  *
  * `import { Deno } from "buno"` gives the namespace without touching
  * globals; `import "buno/polyfill"` (or `bun --preload buno/polyfill`)
@@ -25,7 +25,7 @@ export type {
   PermissionPolicy,
 } from "./deno.ts";
 
-/** True: the running `Deno` namespace is buno's (item 46 §8.3 decision 4). */
+/** True: the running `Deno` namespace is buno's. */
 export const isBuno = true;
 
 /** buno's own version; `Deno.version.deno` stays the reference Deno semver. */

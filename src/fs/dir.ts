@@ -1,5 +1,5 @@
 /**
- * `mkdir*`, `remove*`, `rename*`, `copyFile*`, `readDir*` (item 46 §3.3).
+ * `mkdir*`, `remove*`, `rename*`, `copyFile*`, `readDir*`.
  *
  * Measured on Deno 2.9.8: `mkdir` on an existing path throws
  * `AlreadyExists` unless `recursive`; `remove` without `recursive` removes

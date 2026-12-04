@@ -1,8 +1,8 @@
 /**
- * Static triage for upstream test files (item 46 §7.1, "Permission-denial
- * tests"). With no sandbox under buno, a test whose options deny a
- * capability would perform for real the write, removal, or signal it expects
- * to be refused, and a test asserting `Deno.errors.NotCapable` cannot pass.
+ * Static triage for upstream permission-denial tests. With no sandbox under
+ * buno, a test whose options deny a capability would perform for real the
+ * write, removal, or signal it expects to be refused, and a test asserting
+ * `Deno.errors.NotCapable` cannot pass.
  * Before a file is enabled, every such test is listed here so it can be
  * given a `skip` / `permission-model` manifest entry without being run.
  */

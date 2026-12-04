@@ -1,9 +1,9 @@
 /**
- * `proxy: { transport: "tcp", hostname, port }` for `fetch` (item 46 §3.6,
- * B2): every request of the client goes, in plaintext, to the fixed
- * endpoint, with the URL's authority as `Host` (a caller's `Host` is
- * replaced, as in Deno) and proxy environment variables ignored (the
- * client's session has `proxy: false`).
+ * `proxy: { transport: "tcp", hostname, port }` for `fetch` (B2): every
+ * request of the client goes, in plaintext, to the fixed endpoint, with the
+ * URL's authority as `Host` (a caller's `Host` is replaced, as in Deno) and
+ * proxy environment variables ignored (the client's session has
+ * `proxy: false`).
  *
  * Measured on Deno 2.9.8: the listener sees `Host: <authority of the URL>` and
  * the original URL in `req.url`, also for an `https:` URL, which travels in

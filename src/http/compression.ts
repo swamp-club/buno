@@ -1,5 +1,5 @@
 /**
- * `Deno.serve({ automaticCompression })` (item 46 §3.6).
+ * `Deno.serve({ automaticCompression })`.
  *
  * Measured on Deno 2.9.8 (and serve_test.ts): compression is off unless the
  * option is `true`, or the option is left out and

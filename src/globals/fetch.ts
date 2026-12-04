@@ -1,5 +1,5 @@
 /**
- * `fetch(input, { client })` (item 46 §4.1 item 1): `installDenoGlobal({
+ * `fetch(input, { client })`: `installDenoGlobal({
  * patchFetch: true })` wraps `globalThis.fetch`. Without `init.client` the
  * wrapper calls the native `fetch` unchanged; with a `Deno.HttpClient` it
  * applies the client's settings (`http/client.ts`).

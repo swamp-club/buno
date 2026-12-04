@@ -1,5 +1,5 @@
 {
-  "$comment": "Upstream Deno unit conformance manifest (item 46 §7.1). Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime. An optional 'platforms' array (process.platform values) limits an entry to those platforms.",
+  "$comment": "Upstream Deno unit conformance manifest. Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime. An optional 'platforms' array (process.platform values) limits an entry to those platforms.",
   "deno": "v2.9.8",
   "repository": "https://github.com/denoland/deno.git",
   "fixtures": [
@@ -1635,77 +1635,77 @@
         "netUdpListenClose": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpListenEphemeralClose": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUnixPacketListenClose": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUnixPacketAnonListenClose": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpSendReceive": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpDefaultHostnameIsAnyAddress": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpSendReceiveTestSizeLimits": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpConcurrentSendReceive": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpBorrowMutError": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUnixPacketSendReceive": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpListenCloseWhileIterating": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUnixPacketListenCloseWhileIterating": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUnixPacketAbstractPathAddr": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpReuseAddr": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUdpNoReuseAddr": {
           "status": "expected-fail",
           "tag": "not-supported",
-          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), a Phase 4 API that Swamp does not use (item 46 §3.7)"
+          "reason": "uses Deno.listenDatagram (unstable UDP/unixpacket sockets), an unstable API that Swamp does not use"
         },
         "netUnixAllowNetRejectsNonAbsolutePath": {
           "status": "skip",

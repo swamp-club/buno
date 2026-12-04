@@ -1,5 +1,5 @@
 /**
- * Process, OS, signals, build, and version APIs (item 46 §3.2).
+ * Process, OS, signals, build, and version APIs.
  *
  * Descriptor rules (measured on Deno 2.9.8, applied in src/deno.ts):
  * `args`, `pid`, `ppid`, `noColor`, `mainModule` are getter accessors whose
@@ -480,7 +480,7 @@ export interface DenoVersion {
   typescript: string;
 }
 
-/** The reference runtime (item 46 §8.3 decisions 3 and 4): a clean semver, no buno suffix. */
+/** The reference runtime: a clean semver, no buno suffix. */
 export const REFERENCE_VERSION: Readonly<DenoVersion> = {
   deno: "2.9.8",
   v8: "15.0.245.2-rusty",

@@ -1,5 +1,5 @@
 /**
- * `Deno.createHttpClient` and `Deno.HttpClient` (item 46 §3.6, B2).
+ * `Deno.createHttpClient` and `Deno.HttpClient` (B2).
  *
  * A client holds its options and, once used, a `Bun.FetchSession`, which
  * gives it its own connection pool as in Deno and carries the TLS, proxy and
@@ -16,7 +16,7 @@
  *   disables the idle timeout (Deno's d.ts), so idle sockets stay pooled for
  *   Bun's longest timeout.
  * - `http1`/`http2`: Bun's `fetch` speaks HTTP/1.1, so `{ http1: true, http2:
- *   false }` is native and HTTP/2-only is not reproduced (Tier 3).
+ *   false }` is native and HTTP/2-only is not reproduced.
  * - `localAddress` and `allowHost` are accepted and not enforced (Bun always
  *   sends a caller-supplied `Host`).
  * - SOCKS5 and vsock proxies are accepted (as Deno does) and reject with

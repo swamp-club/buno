@@ -1,6 +1,5 @@
 /**
- * Assembles the `Deno` namespace and installs it on `globalThis`
- * (item 46 §5.1–§5.3).
+ * Assembles the `Deno` namespace and installs it on `globalThis`.
  *
  * Descriptor rules, measured on Deno 2.9.8 (`scripts/audit-surface.ts`
  * compares them):
@@ -72,7 +71,7 @@ function loadHttp(): HttpModule {
 type NetModule = typeof import("./net/mod.ts");
 let netModule: NetModule | undefined;
 function loadNet(): NetModule {
-  // node:net and node:tls load on first use, not at startup (item 46 §5.1).
+  // node:net and node:tls load on first use, not at startup.
   return (netModule ??= require("./net/mod.ts") as NetModule);
 }
 
@@ -121,7 +120,7 @@ function getterOnly(ns: object, name: string, get: () => unknown): void {
   });
 }
 
-/** Deno.bench outside `deno bench` is a no-op (item 46 §3.10); the runner arrives in Phase 3. */
+/** Deno.bench outside `deno bench` is a no-op; `deno bench` itself is not implemented. */
 function bench(): void {}
 
 /** Builds a fresh `Deno` namespace object. */

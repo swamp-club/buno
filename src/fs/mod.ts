@@ -1,4 +1,4 @@
-/** Re-exports every filesystem function and class (item 46 §5.2). */
+/** Re-exports every filesystem function and class. */
 
 export * from "./read_write.ts";
 export * from "./metadata.ts";

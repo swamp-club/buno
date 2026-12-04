@@ -1,7 +1,7 @@
 /**
  * `Deno.Command`, `Deno.ChildProcess`, `Deno.spawn`, `Deno.spawnAndWait`,
  * `Deno.spawnAndWaitSync`, and `Deno.kill` over `Bun.spawn` /
- * `Bun.spawnSync` (item 46 §3.5, B5). Loaded lazily by src/deno.ts.
+ * `Bun.spawnSync` (B5). Loaded lazily by src/deno.ts.
  *
  * Measured on Deno 2.9.8:
  * - `output()`/`outputSync()` default to `stdin: "null"`, `stdout`/`stderr:

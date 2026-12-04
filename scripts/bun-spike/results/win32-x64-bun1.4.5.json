@@ -1426,7 +1426,7 @@
             "name": "summary",
             "status": "INFO",
             "detail": {
-              "note": "If both fd strategies fail, item 29 uses the CreateFileW fallback (one extra handle per locked FsFile)."
+              "note": "If both fd strategies fail, the lock implementation falls back to CreateFileW (one extra handle per locked FsFile)."
             },
             "ms": 0
           }

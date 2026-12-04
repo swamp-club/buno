@@ -1,5 +1,5 @@
 /**
- * `makeTempDir*`, `makeTempFile*` (item 46 §3.3).
+ * `makeTempDir*`, `makeTempFile*`.
  *
  * Measured on Deno 2.9.8: the name is `prefix + random u64 in hex + suffix`,
  * unpadded (16 digits 15 times in 16, sometimes fewer),

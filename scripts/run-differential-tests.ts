@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Differential test runner (item 46 §6 Phase 0, §7.2).
+ * Differential test runner.
  *
  * 1. Runs every `*_test.ts` in test/differential/ under
  *      deno test -A --config test/differential/deno.json --junit-path=…
