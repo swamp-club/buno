@@ -55,3 +55,7 @@ localhost certificate into `.cache/bun-spike/tls/` on first use.
   the manifest, and writes `.cache/conformance/scorecard.md`. Use
   `--triage <file>` to list permission-denial tests before allowlisting a file,
   and `--run-skipped` to audit `skip` entries.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
