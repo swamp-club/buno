@@ -30,7 +30,7 @@ import { isIP, type Socket } from "node:net";
 import * as tls from "node:tls";
 import { Busy, InvalidData } from "../errors.ts";
 import { type Addr, badResource, stateOf, type TcpConn, type TlsConn, newTlsConn, tcpAddr } from "./conn.ts";
-import { connectTcpSocket, Listener, ListenerState, listenTcpServer, validatePort } from "./tcp.ts";
+import { connectTcpSocket, Listener, ListenerState, listenTcpServer, validatePort, validatePortRange } from "./tcp.ts";
 
 export interface ConnectTlsOptions {
   port: number;
@@ -140,7 +140,7 @@ function clientTls(
 
 export async function connectTls(options: ConnectTlsOptions): Promise<TlsConn> {
   const hostname = options.hostname ?? "127.0.0.1";
-  const port = validatePort(options.port);
+  const port = validatePortRange(options.port);
   if (options.transport !== undefined && options.transport !== "tcp") {
     throw new TypeError(`Unsupported transport: '${options.transport}'`);
   }

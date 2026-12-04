@@ -69,7 +69,14 @@ function isOptionsObject(v: unknown): v is DenoWebSocketOptions {
 }
 
 function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
-  const url = new URL(String(urlArg instanceof URL ? urlArg.href : urlArg), (globalThis as { location?: { href: string } }).location?.href);
+  let url: URL;
+  try {
+    url = new URL(String(urlArg instanceof URL ? urlArg.href : urlArg), (globalThis as { location?: { href: string } }).location?.href);
+  } catch {
+    // Let the native constructor reject it, with the `DOMException`
+    // ("SyntaxError") that Deno throws too, not URL's `TypeError`.
+    return [urlArg as string, second];
+  }
   if (url.protocol === "http:") url.protocol = "ws:";
   else if (url.protocol === "https:") url.protocol = "wss:";
   const opts: Record<string, unknown> = {};
@@ -93,7 +100,9 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
   if (url.username || url.password) {
     headers ??= new Headers();
     if (!headers.has("authorization")) {
-      headers.set("authorization", `Basic ${btoa(`${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`)}`);
+      // Base64 of the UTF-8 bytes, as Deno sends it (`btoa` rejects non-Latin-1 text).
+      const credentials = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
+      headers.set("authorization", `Basic ${Buffer.from(credentials, "utf8").toString("base64")}`);
     }
     url.username = "";
     url.password = "";

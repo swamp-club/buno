@@ -180,6 +180,9 @@ export class ServerWebSocketAdapter extends EventTarget {
       const next = prev.then(async () => {
         if (data instanceof Blob) write(new Uint8Array(await data.arrayBuffer()));
         else write(toPayload(data));
+      }).catch(() => {
+        // A Blob that cannot be read (a `Bun.file` that is gone) is dropped:
+        // no unhandled rejection, and the sends queued behind it still go out.
       });
       s.sendChain = next;
       void next.finally(() => {

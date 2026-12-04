@@ -68,8 +68,29 @@ export interface UnixListenOptions {
   path: string;
 }
 
-/** Deno's port validation (`op_net_*` take a u16). */
-export function validatePort(value: unknown): number {
+/**
+ * Deno's port validation for `connect`, `listen` and `listenTls` (measured
+ * on 2.9.8; the same rules as `Deno.serve`'s in src/http/serve.ts): a
+ * non-number, non-string is a `TypeError` "Invalid port (expected number)",
+ * a string must be all digits and a number an integer (`TypeError` "Invalid
+ * port"), and only then is the range checked (`RangeError`).
+ */
+export function validatePort(port: unknown): number {
+  if (typeof port !== "number" && typeof port !== "string") {
+    throw new TypeError(`Invalid port (expected number): ${String(port)}`);
+  }
+  if (typeof port === "string") {
+    if (!/^\d+$/.test(port)) throw new TypeError(`Invalid port: '${port}'`);
+    port = Number(port);
+  }
+  const n = port as number;
+  if (!Number.isInteger(n)) throw new TypeError(`Invalid port: ${n}`);
+  if (n < 0 || n > 65535) throw new RangeError(`Invalid port (out of range): ${n}`);
+  return n;
+}
+
+/** `connectTls` hands the port to its op unchecked; only the u16 range is enforced here. */
+export function validatePortRange(value: unknown): number {
   const port = typeof value === "string" ? Number(value) : value as number;
   if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535) {
     throw new RangeError(`Invalid port (out of range): ${String(value)}`);
@@ -329,6 +350,8 @@ export function listenTcpServer(
   port: number,
   reusePort: boolean,
 ): { server: net.Server; addr: NetAddr } {
+  // node:net would bind every interface for an empty host; Deno refuses it.
+  if (hostname === "") throw new URIError("invalid empty host: ''");
   hostname = unbracket(hostname);
   const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true });
   server.on("error", () => {});

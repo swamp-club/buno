@@ -280,6 +280,8 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
           ...(wantsHttps ? { tls: { cert: opts.cert, key: opts.key } } : {}),
         } as never);
       const hostname = opts.hostname ?? "0.0.0.0";
+      // Bun would bind every interface for an empty host; Deno refuses it.
+      if (hostname === "") throw new URIError("invalid empty host: ''");
       if (hostname === "localhost") {
         // Deno binds the first address `localhost` resolves to (::1 where
         // IPv6 is up). Bun tries ::1 then 127.0.0.1 even when ::1's port is

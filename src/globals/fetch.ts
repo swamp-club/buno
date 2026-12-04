@@ -28,9 +28,9 @@ function makeFetch(native: Fetch): Fetch {
       return Promise.reject(err);
     }
   } as Fetch;
-  // Keep Bun's extras (`fetch.preconnect`).
+  // Keep Bun's extras (`fetch.preconnect`) and the native `length`.
   for (const key of Reflect.ownKeys(native)) {
-    if (key === "length" || key === "name" || key === "prototype") continue;
+    if (key === "name" || key === "prototype") continue;
     const desc = Object.getOwnPropertyDescriptor(native, key);
     if (desc) Object.defineProperty(patched, key, desc);
   }

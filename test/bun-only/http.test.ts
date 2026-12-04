@@ -165,10 +165,13 @@ describe("HttpClient", () => {
 
   test("caCerts keep the default roots (Bun's tls.ca replaces them)", async () => {
     const { clientSettings } = await import("../../src/http/client.ts");
-    const { rootCertificates } = await import("node:tls");
+    const tls = await import("node:tls");
+    // The default set includes NODE_EXTRA_CA_CERTS, which rootCertificates omits.
+    const defaults = (tls as { getCACertificates?: (type?: string) => string[] }).getCACertificates?.("default") ??
+      tls.rootCertificates;
     const c = Deno.createHttpClient({ caCerts: [caCert] });
     const ca = clientSettings(c).tls!.ca as string[];
-    expect(ca.length).toBe(rootCertificates.length + 1);
+    expect(ca.length).toBe(defaults.length + 1);
     expect(ca.at(-1)).toBe(caCert);
     c.close();
   });

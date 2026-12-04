@@ -208,9 +208,9 @@ export function clientSettings(client: HttpClient): ClientSettings {
         unsupported = "SOCKS5 proxies are not supported by buno";
       } else {
         const auth = p.basicAuth as BasicAuth | undefined;
-        proxy = auth
-          ? { url: url.href, headers: { "Proxy-Authorization": `Basic ${btoa(`${auth.username}:${auth.password}`)}` } }
-          : { url: url.href };
+        // Base64 of the UTF-8 bytes, as Deno sends it (`btoa` rejects non-Latin-1 text).
+        const token = auth && Buffer.from(`${auth.username}:${auth.password}`, "utf8").toString("base64");
+        proxy = auth ? { url: url.href, headers: { "Proxy-Authorization": `Basic ${token}` } } : { url: url.href };
       }
     }
   }
