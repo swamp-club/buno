@@ -182,4 +182,4 @@ runs separately on Linux x64/arm64, Linux musl (Alpine), macOS, and Windows.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Apache License 2.0 — see [LICENSE](LICENSE).
