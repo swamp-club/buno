@@ -11,14 +11,20 @@
  * the response's `url` is the requested URL. Bun's `fetch` cannot send an
  * absolute-form target outside its proxy support (which tunnels `https:`
  * with CONNECT), so `https:` URLs go through `node:http`, which from Bun
- * 1.4.0 runs on `node:net` and ignores proxy variables.
+ * 1.4.0 runs on `node:net` and ignores proxy variables. That path adds the
+ * default `accept`, `accept-encoding` and `user-agent` headers Bun's `fetch`
+ * sends, and decodes a `gzip`/`deflate`/`br` response body as `fetch` (and
+ * Deno) do, keeping the `content-encoding` header.
  *
  * Bun resolves an absolute redirect to the original authority through DNS,
  * so redirects are fetched manually and each hop is re-issued against the
  * endpoint here. A cross-origin hop drops `authorization`, `cookie` and
  * `proxy-authorization`, as Deno does. A 307/308 hop resends the body only
- * when the caller passed a reusable one (string, buffer, `Blob`, `FormData`,
- * `URLSearchParams`); a streaming body cannot be replayed (as in Deno).
+ * when it can be replayed: one the caller passed in `init` that is reusable
+ * (string, buffer, `Blob`, `FormData`, `URLSearchParams`), or the body of a
+ * `Request` input, kept as a tee (Deno replays the string or buffer such a
+ * `Request` was built with, and its body cannot be told apart from a stream
+ * here); a streaming `init` body cannot be replayed (as in Deno).
  */
 
 import type { ClientSettings } from "./client.ts";
@@ -53,6 +59,22 @@ function markResponse(res: Response, url: string, redirected: boolean): Response
   return res;
 }
 
+/** A decoder for a response's `content-encoding`, as `fetch` applies one. */
+function decoderFor(encoding: string | undefined): import("node:stream").Transform | undefined {
+  const zlib = require("node:zlib") as typeof import("node:zlib");
+  switch (encoding?.trim().toLowerCase()) {
+    case "gzip":
+    case "x-gzip":
+      return zlib.createGunzip();
+    case "deflate":
+      return zlib.createInflate();
+    case "br":
+      return zlib.createBrotliDecompress();
+    default:
+      return undefined;
+  }
+}
+
 /** One request with an absolute-form target over a plaintext connection. */
 async function absoluteFormRequest(
   url: URL,
@@ -63,12 +85,16 @@ async function absoluteFormRequest(
   signal: AbortSignal,
 ): Promise<Response> {
   const http = require("node:http") as typeof import("node:http");
-  const { Readable } = require("node:stream") as typeof import("node:stream");
+  const { pipeline, Readable } = require("node:stream") as typeof import("node:stream");
   // Serialize the body first: node:http needs bytes (or a stream) and a length.
   const req0 = new Request("http://x/", { method: "POST", body, headers: body === null ? undefined : headers });
   const bytes = body === null ? null : new Uint8Array(await req0.arrayBuffer());
   const outHeaders: Record<string, string> = {};
   headers.forEach((v, k) => (outHeaders[k] = v));
+  // The defaults Bun's `fetch` sends on the plain-HTTP path (node:http sends none).
+  outHeaders["accept"] ??= "*/*";
+  outHeaders["accept-encoding"] ??= "gzip, deflate, br";
+  outHeaders["user-agent"] ??= `Bun/${Bun.version}`;
   if (bytes) {
     outHeaders["content-length"] = String(bytes.byteLength);
     const ct = req0.headers.get("content-type");
@@ -91,8 +117,15 @@ async function absoluteFormRequest(
       for (let i = 0; i + 1 < raw.length; i += 2) responseHeaders.append(raw[i]!, raw[i + 1]!);
       const noBody = method === "HEAD" || status === 204 || status === 304;
       if (noBody) res.resume();
+      let source: import("node:stream").Readable = res;
+      const decoder = noBody ? undefined : decoderFor(res.headers["content-encoding"]);
+      if (decoder) {
+        // A decoding error (or the connection failing) errors the body stream.
+        pipeline(res, decoder, () => {});
+        source = decoder;
+      }
       resolve(
-        new Response(noBody ? null : (Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>), {
+        new Response(noBody ? null : (Readable.toWeb(source) as unknown as ReadableStream<Uint8Array>), {
           status,
           statusText: res.statusMessage,
           headers: responseHeaders,
@@ -123,8 +156,12 @@ export async function directFetch(
   if (url.protocol !== "http:" && url.protocol !== "https:") return nativeFetch(request);
   let method = request.method;
   const headers = new Headers(request.headers);
-  // A body the caller passed directly can be resent on a 307/308 hop.
-  const replayable = !(input instanceof Request && input.body !== null) && reusableBody(init.body);
+  // A `Request` input's body (when `init` gives none) is kept as a tee for a
+  // 307/308 hop; a body passed in `init` (which replaces a `Request`'s) can
+  // be resent when it is reusable.
+  const fromRequest = init.body === undefined && input instanceof Request && input.body !== null;
+  let spare = fromRequest ? request.clone() : undefined;
+  const replayable = fromRequest || reusableBody(init.body);
   // `request` serialized a FormData with a multipart boundary that its
   // content-type (copied below) names; serializing it again would pick a new
   // boundary, so its bytes are sent (and resent) instead.
@@ -172,7 +209,14 @@ export async function directFetch(
       }
     } else if (body !== null) {
       if (!replayable) throw new TypeError("Fetch failed: Can not redirect a request with a streaming body");
-      body = initBody as Body;
+      if (spare) {
+        // Tee again first, so a further 307/308 hop can resend it too.
+        const again = spare.clone();
+        body = spare.body;
+        spare = again;
+      } else {
+        body = initBody as Body;
+      }
     }
     if (next.origin !== url.origin) for (const h of ORIGIN_SCOPED_HEADERS) headers.delete(h);
     url = next;

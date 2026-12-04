@@ -55,13 +55,29 @@ function noProxy(url: URL): boolean {
   return false;
 }
 
-/** The environment proxy Deno would use for a WebSocket URL, if any. */
+/**
+ * The environment proxy Deno would use for a WebSocket URL, if any, as a URL
+ * Bun's `proxy` option takes. Deno reads a value without a scheme
+ * (`proxy.corp:3128`) as an HTTP proxy, and Bun's constructor would throw
+ * on it. Bun tunnels only through HTTP(S) proxies, so a SOCKS one (which
+ * Deno uses) is left out and the socket connects directly, as Bun's `fetch`
+ * does with `ALL_PROXY`; a constructor that throws for every socket would be
+ * worse.
+ */
 export function environmentProxy(url: URL): string | undefined {
   const value = url.protocol === "wss:" || url.protocol === "https:"
     ? env("HTTPS_PROXY") ?? env("ALL_PROXY")
     : env("HTTP_PROXY") ?? env("ALL_PROXY");
   if (!value || noProxy(url)) return undefined;
-  return value;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`;
+  let proxy: URL;
+  try {
+    proxy = new URL(withScheme);
+  } catch {
+    return undefined;
+  }
+  if (proxy.protocol !== "http:" && proxy.protocol !== "https:") return undefined;
+  return withScheme;
 }
 
 function isOptionsObject(v: unknown): v is DenoWebSocketOptions {

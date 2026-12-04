@@ -20,9 +20,10 @@
  * - The handler's `info` is a `ServeHandlerInfo` with prototype getters
  *   `remoteAddr` (`{ transport: "tcp", hostname, port }`; for a Unix socket
  *   `{ transport: "unix", path }` naming the listening socket) and
- *   `completed`, which resolves when the response has been sent and rejects
- *   when the client goes away first. `remoteAddr` after the response throws
- *   `TypeError("Request closed")`.
+ *   `completed`, which resolves when the response has been sent. It also
+ *   resolves (never rejects) when the client goes away mid-body or before
+ *   the response, for a HEAD request, and at once for a WebSocket upgrade.
+ *   `remoteAddr` after the response throws `TypeError("Request closed")`.
  * - A throwing handler, or one returning something other than a `Response`
  *   (`TypeError("Return value from serve handler must be a response or a
  *   promise resolving to a response")`), goes to `onError`; the default logs
@@ -41,6 +42,11 @@
  * the server raises `maxPayloadLength` to Deno's 64 MiB and disables Bun's
  * idle timeout; the adapter in `websocket.ts` implements Deno's per-upgrade
  * `idleTimeout`. `automaticCompression` is in `compression.ts`.
+ *
+ * Known difference: for an absolute-form request target (`GET
+ * https://host/path`, as a direct-TCP client sends for `https:` URLs) Deno's
+ * `req.url` is that target; `Bun.serve` rebuilds it from `Host` and the path
+ * (`http://host/path`), and does not expose the original target.
  */
 
 import type { Server, ServerWebSocket } from "bun";
@@ -489,6 +495,8 @@ function makeDispatcher(
     // attached"), since Bun has already completed the handshake (B4).
     if (ctx.upgrade) {
       ctx.done = true;
+      // Deno resolves `completed` as soon as the upgrade has been answered.
+      ctx.completed?.resolve();
       if (ctx.upgrade.isSentinel(response)) ctx.upgrade.attach();
       else disposeUnattached(ctx.upgrade);
       return undefined;
@@ -501,16 +509,20 @@ function makeDispatcher(
   }
 }
 
-/** Wraps the body so `info.completed` settles when it has been sent (or the client left). */
+/**
+ * Wraps the body so `info.completed` settles when it has been sent. Measured
+ * on Deno 2.9.8: it resolves, never rejects, also when the client goes away
+ * first (mid-body, or before a late response) and for a HEAD request (whose
+ * body Bun never reads, ending with the request's abort signal).
+ */
 function trackCompletion(ctx: ServeContext, response: Response): Response {
   const completed = ctx.completed!;
   const body = response.body;
-  const onAbort = () => completed.reject(new TypeError("Request closed"));
-  ctx.request.signal?.addEventListener("abort", onAbort, { once: true });
   const done = () => {
-    ctx.request.signal?.removeEventListener("abort", onAbort);
+    ctx.request.signal?.removeEventListener("abort", done);
     completed.resolve();
   };
+  ctx.request.signal?.addEventListener("abort", done, { once: true });
   if (body === null) {
     setTimeout(done, 0);
     return response;
@@ -528,16 +540,14 @@ function trackCompletion(ctx: ServeContext, response: Response): Response {
         }
       } catch (err) {
         controller.error(err);
-        completed.reject(err);
+        done();
       }
     },
-    cancel(reason) {
-      ctx.request.signal?.removeEventListener("abort", onAbort);
-      completed.reject(reason ?? new TypeError("Request closed"));
+    cancel() {
+      done();
       // Deno cancels a response body the client abandoned with "resource closed".
       return reader.cancel("resource closed");
     },
   });
-  completed.promise.catch(() => {});
   return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
 }

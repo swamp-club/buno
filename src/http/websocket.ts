@@ -268,7 +268,9 @@ function toPayload(data: string | ArrayBufferLike | ArrayBufferView): string | U
 
 function closeBun(ws: ServerWebSocket<BunSocketData>, code: number | undefined, reason: string | undefined): void {
   try {
-    if (code === undefined) ws.close();
+    // `close()` without a code sends a Close frame without one, as Deno does
+    // (the peer sees 1005); Bun's `ws.close()` would send 1000, `close(0)` none.
+    if (code === undefined) ws.close(0);
     else ws.close(code, reason);
   } catch {
     // Already closed.
@@ -388,6 +390,8 @@ export function socketDrain(_ws: ServerWebSocket<BunSocketData>): void {}
 export function socketClosed(ws: ServerWebSocket<BunSocketData>, code: number, reason: string): void {
   const target = ws.data.adapter;
   const s = target[kInternal];
+  // Bun reports a Close frame without a status code as 0; Deno (per the spec) as 1005.
+  if (code === 0) code = 1005;
   if (s.idleTimer !== undefined) clearTimeout(s.idleTimer);
   s.idleTimer = undefined;
   if (s.disposed || s.state === CLOSED) {

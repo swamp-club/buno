@@ -6,10 +6,11 @@
  * - `read(p)` resolves the number of bytes read, `null` at EOF, and `0` for
  *   an empty buffer. Reads are pull-based: bytes stay in the kernel until a
  *   read asks for them, so a later `Deno.startTls` sees the raw stream.
- * - `write(p)` resolves `p.byteLength` once the bytes reached the kernel; an
- *   empty write resolves `0` even after `closeWrite()`. After `closeWrite()`
- *   a write rejects `BrokenPipe` "Broken pipe (os error 32)" on TCP/Unix and
- *   `NotConnected` "not connected" (code `ENOTCONN`) on TLS.
+ * - `write(p)` resolves `p.byteLength` once the bytes reached the kernel, and
+ *   `0` for an empty buffer. After `closeWrite()` a write rejects
+ *   `BrokenPipe` "Broken pipe (os error 32)" on TCP/Unix, even an empty one;
+ *   on TLS an empty write still resolves `0` and others reject
+ *   `NotConnected` "not connected" (code `ENOTCONN`).
  * - `closeWrite()` returns a promise (resolving `null`); a second call is a
  *   no-op. Reads keep working after it.
  * - `close()` throws `BadResource` "Bad resource ID" the second time; reads,
