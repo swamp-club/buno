@@ -45,7 +45,7 @@ describe("mapError", () => {
       ENOTCONN: "NotConnected",
       EPIPE: "BrokenPipe",
       ETIMEDOUT: "TimedOut",
-      EBADF: "BadResource",
+      EBADF: "Error",
       EBUSY: "Busy",
       EAGAIN: "WouldBlock",
       EWOULDBLOCK: "WouldBlock",

@@ -36,6 +36,49 @@ Deno.test("open returns an FsFile; default is read-only", async () => {
   }
 });
 
+/** `[class, message, code]` of what `fn` throws or rejects with. */
+async function errorDetail(fn: () => unknown): Promise<[string, string, string | undefined]> {
+  try {
+    await fn();
+  } catch (err) {
+    const e = err as Error & { code?: string };
+    return [e.constructor.name, e.message, e.code];
+  }
+  throw new Error("expected function to throw");
+}
+
+// Deno raises the OS error as-is: EBADF has no Deno.errors class, and on
+// Windows ReadFile/WriteFile/SetFileInformationByHandle fail with
+// ERROR_ACCESS_DENIED (which libuv reports to Bun as EBADF for reads and writes).
+Deno.test("reading or writing a file opened without that access rejects with the OS error", async () => {
+  const windows = Deno.build.os === "windows";
+  const denied = windows
+    ? ["PermissionDenied", "Access is denied. (os error 5)", "EACCES"]
+    : ["Error", "Bad file descriptor (os error 9)", "EBADF"];
+  const p = await tempFile("abc");
+  try {
+    {
+      using f = Deno.openSync(p, { read: true });
+      const x = enc.encode("x");
+      assertEquals(await errorDetail(() => f.write(x)), denied);
+      assertEquals(await errorDetail(() => f.writeSync(x)), denied);
+      assertEquals(
+        await errorDetail(() => f.truncate(1)),
+        windows ? denied : ["TypeError", "Invalid argument (os error 22)", "EINVAL"],
+      );
+    }
+    {
+      using f = Deno.openSync(p, { write: true });
+      const buf = new Uint8Array(4);
+      assertEquals(await errorDetail(() => f.read(buf)), denied);
+      assertEquals(await errorDetail(() => f.readSync(buf)), denied);
+    }
+    assertStrictEquals(Deno.readTextFileSync(p), "abc");
+  } finally {
+    Deno.removeSync(p);
+  }
+});
+
 Deno.test("read returns null at EOF and 0 for an empty buffer", async () => {
   const p = await tempFile("hello");
   try {

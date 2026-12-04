@@ -216,7 +216,12 @@ export const errors: DenoErrors = createErrorsNamespace();
 
 type ErrorCtor = new (msg?: string, opts?: ErrorOptions) => Error;
 
-/** errno code → error class (§3.1). `EINVAL` is handled separately. */
+/**
+ * errno code → error class (§3.1). `EINVAL` is handled separately. EBADF is
+ * not here: Deno 2.9.8 raises it as a plain `Error` (Rust's `io::ErrorKind`
+ * has no kind for it), and `BadResource` is only for Deno's own resource
+ * table ("Bad resource ID"), which buno throws itself.
+ */
 const CODE_TO_CLASS: Readonly<Record<string, ErrorCtor>> = {
   ENOENT: NotFound,
   ESRCH: NotFound,
@@ -234,7 +239,6 @@ const CODE_TO_CLASS: Readonly<Record<string, ErrorCtor>> = {
   ENOTCONN: NotConnected,
   EPIPE: BrokenPipe,
   ETIMEDOUT: TimedOut,
-  EBADF: BadResource,
   EBUSY: Busy,
   EAGAIN: WouldBlock,
   EWOULDBLOCK: WouldBlock,

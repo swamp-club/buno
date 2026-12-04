@@ -139,7 +139,10 @@ describe("FsFile ordering", () => {
     const { f } = file("x", { read: true });
     const w = f.write(enc.encode("no"));
     expect(() => f.statSync()).not.toThrow();
-    await expect(w).rejects.toThrow("Bad file descriptor");
+    // The OS error for a write without write access (test/differential/fsfile_test.ts).
+    await expect(w).rejects.toThrow(
+      process.platform === "win32" ? "Access is denied. (os error 5)" : "Bad file descriptor (os error 9)",
+    );
     f.close();
   });
 

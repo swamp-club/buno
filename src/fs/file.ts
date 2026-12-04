@@ -94,6 +94,20 @@ function isEspipe(err: unknown): boolean {
   return (err as { code?: string }).code === "ESPIPE";
 }
 
+/**
+ * Maps a read, write, or truncate failure. On Windows a descriptor opened
+ * without that access fails with ERROR_ACCESS_DENIED, which Deno reports as
+ * `PermissionDenied` ("Access is denied. (os error 5)") and libuv hands Bun
+ * as EBADF. buno rejects use after close itself, so EBADF here can only mean
+ * the missing access.
+ */
+function mapAccessError(err: unknown): unknown {
+  if (process.platform === "win32" && (err as { code?: string } | null)?.code === "EBADF") {
+    return mapError(Object.assign(new Error("EACCES"), { code: "EACCES" }));
+  }
+  return mapError(err);
+}
+
 interface PendingOp {
   runAsync: () => Promise<unknown>;
   runSync: () => unknown;
@@ -304,7 +318,7 @@ export class FsFile implements Disposable {
       this.#afterWrite(n);
       return n;
     } catch (err) {
-      throw mapError(err);
+      throw mapAccessError(err);
     }
   }
 
@@ -325,7 +339,7 @@ export class FsFile implements Disposable {
         } else throw err;
       }
     } catch (err) {
-      throw mapError(err);
+      throw mapAccessError(err);
     } finally {
       this.#release(at, len, n);
     }
@@ -338,7 +352,7 @@ export class FsFile implements Disposable {
     try {
       fs.ftruncateSync(fd, coerceLen(len));
     } catch (err) {
-      throw mapError(err);
+      throw mapAccessError(err);
     }
   }
 
@@ -351,7 +365,7 @@ export class FsFile implements Disposable {
       if (this.#seekable) this.#cursor += n;
       return n === 0 ? null : n;
     } catch (err) {
-      throw mapError(err);
+      throw mapAccessError(err);
     }
   }
 
@@ -374,7 +388,7 @@ export class FsFile implements Disposable {
     } catch (err) {
       // close() during the read: Deno cancels it.
       if (this.#closed) throw canceled();
-      throw mapError(err);
+      throw mapAccessError(err);
     } finally {
       this.#release(at, len, n);
     }
@@ -446,7 +460,7 @@ export class FsFile implements Disposable {
     return this.#enqueue(async () => {
       const fd = this.#check();
       await new Promise<void>((resolve, reject) =>
-        fs.ftruncate(fd, coerceLen(len), (err) => (err ? reject(mapError(err)) : resolve()))
+        fs.ftruncate(fd, coerceLen(len), (err) => (err ? reject(mapAccessError(err)) : resolve()))
       );
     }, () => this.#truncateSyncOp(len));
   }
