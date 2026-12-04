@@ -7,8 +7,24 @@
  * in append mode the cursor moves to the end after each write. Files that
  * cannot be positioned (pipes, FIFOs, terminals) fall back to the kernel
  * offset (`position: null`) the first time a positioned call reports
- * `ESPIPE`. Async operations on one file run in order, as Deno serializes
- * ops on a resource.
+ * `ESPIPE`.
+ *
+ * Ordering: async operations run one at a time, in call order, starting in a
+ * microtask. A sync call made while async operations are queued and none
+ * has started yet first runs those synchronously (regular files only: on a
+ * pipe that could block indefinitely). An async read or write reserves its
+ * byte range when it starts (a read only up to the end of a regular file),
+ * so a sync call made while it is in flight continues after it; operations
+ * still queued behind an in-flight one run after the sync call, as in Deno,
+ * because they cannot overtake it. Deno instead races sync calls against
+ * its threadpool (measured on 2.9.8: `write(); writeSync()` lands either way
+ * round); program order is always one of its outcomes except with two or
+ * more async calls pending, where Deno's sync call always beats the second.
+ * In append mode nothing is reserved: O_APPEND places each write. `close()`
+ * lets queued and in-flight non-read operations finish in order (the
+ * descriptor closes after the last of them) and rejects reads with
+ * `Interrupted: operation canceled`, as Deno does; a read in flight on a
+ * pipe is rejected at once, since it may never return.
  *
  * Measured on Deno 2.9.8: `read` returns `null` at EOF and `0` for an empty
  * buffer; seeking before the start throws `TypeError`; a second `close()`
@@ -19,7 +35,7 @@
 
 import * as fs from "node:fs";
 import * as tty from "node:tty";
-import { BadResource, mapError } from "../errors.ts";
+import { BadResource, Interrupted, mapError } from "../errors.ts";
 import { openFlags, type OpenOptions, toPath, toSeconds } from "./_util.ts";
 import { coerceLen, type FileInfo, toFileInfo } from "./metadata.ts";
 
@@ -70,6 +86,24 @@ function fstatAsync(fd: number): Promise<fs.Stats> {
   return new Promise((resolve, reject) => fs.fstat(fd, (err, s) => (err ? reject(err) : resolve(s))));
 }
 
+function canceled(): Interrupted {
+  return new Interrupted("operation canceled");
+}
+
+function isEspipe(err: unknown): boolean {
+  return (err as { code?: string }).code === "ESPIPE";
+}
+
+interface PendingOp {
+  runAsync: () => Promise<unknown>;
+  runSync: () => unknown;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+  isRead: boolean;
+  /** Queued before `close()`: still runs (a read is canceled in its turn). */
+  admitted?: boolean;
+}
+
 function toBytes(p: unknown): Uint8Array {
   if (p instanceof Uint8Array) return p;
   if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
@@ -83,7 +117,17 @@ export class FsFile implements Disposable {
   #append: boolean;
   /** `false` once a positioned call reported ESPIPE: use the kernel offset. */
   #seekable = true;
-  #queue: Promise<unknown> = Promise.resolve();
+  /** Async operations not started yet, in call order. */
+  #pending: PendingOp[] = [];
+  /** The async operation running now (at most one). */
+  #inflight: PendingOp | undefined;
+  #pumpScheduled = false;
+  /** Set by `close()` while operations admitted before it remain; the last one closes the descriptor. */
+  #closeDeferred = false;
+  /** True while an admitted operation starts, so `#check()` lets it past `close()`. */
+  #admit = false;
+  /** Whether the descriptor is a regular file; computed on first need. */
+  #regular: boolean | undefined;
   #readable: ReadableStream<Uint8Array> | undefined;
   #writable: WritableStream<Uint8Array> | undefined;
   /** The terminal stream `setRaw` toggles; reused so `setRaw(false)` restores the mode it saved. */
@@ -101,19 +145,117 @@ export class FsFile implements Disposable {
   }
 
   #check(): number {
-    if (this.#closed) throw badResource();
+    if (this.#closed && !this.#admit) throw badResource();
     return this.#fd;
   }
 
-  /** Runs async operations on this file one at a time. */
-  #enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.#queue.then(fn, fn);
-    this.#queue = run.catch(() => {});
-    return run;
+  /** Queues an async operation; `runSync` is used if a sync call drains the queue first. */
+  #enqueue<T>(runAsync: () => Promise<T>, runSync: () => T, isRead = false): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.#pending.push({ runAsync, runSync, resolve: resolve as (v: unknown) => void, reject, isRead });
+      this.#schedulePump();
+    });
+  }
+
+  #schedulePump(): void {
+    if (this.#inflight || this.#pumpScheduled || this.#pending.length === 0) return;
+    this.#pumpScheduled = true;
+    queueMicrotask(() => {
+      this.#pumpScheduled = false;
+      this.#pump();
+    });
+  }
+
+  #pump(): void {
+    if (this.#inflight) return;
+    const op = this.#pending.shift();
+    if (!op) return;
+    this.#inflight = op;
+    let run: Promise<unknown>;
+    // Async operations call #check() before their first await.
+    this.#admit = op.admitted === true;
+    try {
+      run = op.runAsync();
+    } catch (err) {
+      run = Promise.reject(err);
+    } finally {
+      this.#admit = false;
+    }
+    // Finish before settling, so the caller's continuation sees the next
+    // operation started (or the descriptor closed), not a stale in-flight one.
+    run.then(
+      (value) => {
+        this.#finish(op);
+        op.resolve(value);
+      },
+      (err) => {
+        this.#finish(op);
+        op.reject(err);
+      },
+    );
+  }
+
+  /** Ends the in-flight operation: closes a deferred descriptor once no admitted operation is left, then starts the next. */
+  #finish(op: PendingOp): void {
+    // A pipe read that close() already canceled.
+    if (this.#inflight !== op) return;
+    this.#inflight = undefined;
+    if (this.#closeDeferred && !this.#pending[0]?.admitted) {
+      this.#closeDeferred = false;
+      this.#closeFd();
+    }
+    this.#pump();
+  }
+
+  /** Runs every queued async operation now, in order. */
+  #drain(): void {
+    while (this.#pending.length > 0) {
+      const op = this.#pending.shift()!;
+      try {
+        op.resolve(op.runSync());
+      } catch (err) {
+        op.reject(err);
+      }
+    }
+  }
+
+  /**
+   * Before a sync call: completes queued async operations on a regular file.
+   * Not while one is in flight: those queued behind it must not overtake it.
+   */
+  #settle(): void {
+    if (this.#pending.length > 0 && !this.#inflight && !this.#closed && this.#isRegularFile()) this.#drain();
   }
 
   #position(): number | null {
     return this.#seekable ? this.#cursor : null;
+  }
+
+  /** Claims `len` bytes at the cursor for an async read or write; `null` if unpositioned. */
+  #reserve(len: number): number | null {
+    if (!this.#seekable) return null;
+    const at = this.#cursor;
+    this.#cursor = at + len;
+    return at;
+  }
+
+  /** Gives back the unused part of a reservation, unless another call has moved the cursor since. */
+  #release(at: number | null, len: number, used: number): void {
+    if (at !== null && this.#seekable && this.#cursor === at + len) this.#cursor = at + used;
+  }
+
+  /**
+   * How much an async read at the cursor reserves: on a regular file no more
+   * than remains before the end, so a sync write made while it is in flight
+   * lands where the read stops rather than past the end (leaving a hole).
+   */
+  #readReservation(fd: number, len: number): number {
+    if (!this.#seekable || !this.#isRegularFile()) return len;
+    try {
+      return Math.max(0, Math.min(len, fs.fstatSync(fd).size - this.#cursor));
+    } catch {
+      return len;
+    }
   }
 
   #readSyncRaw(buf: Uint8Array): number {
@@ -121,22 +263,9 @@ export class FsFile implements Disposable {
     try {
       return fs.readSync(fd, buf, 0, buf.byteLength, this.#position());
     } catch (err) {
-      if ((err as { code?: string }).code === "ESPIPE" && this.#seekable) {
+      if (isEspipe(err) && this.#seekable) {
         this.#seekable = false;
         return fs.readSync(fd, buf, 0, buf.byteLength, null);
-      }
-      throw err;
-    }
-  }
-
-  async #readRaw(buf: Uint8Array): Promise<number> {
-    const fd = this.#check();
-    try {
-      return await readAsync(fd, buf, this.#position());
-    } catch (err) {
-      if ((err as { code?: string }).code === "ESPIPE" && this.#seekable) {
-        this.#seekable = false;
-        return await readAsync(fd, buf, null);
       }
       throw err;
     }
@@ -145,43 +274,21 @@ export class FsFile implements Disposable {
   #afterWrite(n: number): void {
     if (!this.#seekable) return;
     if (this.#append) {
-      try {
-        this.#cursor = fs.fstatSync(this.#fd).size;
-      } catch {
-        this.#cursor += n;
-      }
+      this.#appendCursor(n);
     } else {
       this.#cursor += n;
     }
   }
 
-  // Deno's prototype order: write, writeSync, truncate, truncateSync, read,
-  // readSync, seek, seekSync, stat, statSync, syncData, syncDataSync, close,
-  // readable, writable, sync, syncSync, utime, utimeSync, isTerminal, setRaw.
-
-  write(p: Uint8Array): Promise<number> {
-    return this.#enqueue(async () => {
-      const fd = this.#check();
-      const buf = toBytes(p);
-      try {
-        let n: number;
-        try {
-          n = await writeAsync(fd, buf, this.#append ? null : this.#position());
-        } catch (err) {
-          if ((err as { code?: string }).code === "ESPIPE" && this.#seekable) {
-            this.#seekable = false;
-            n = await writeAsync(fd, buf, null);
-          } else throw err;
-        }
-        this.#afterWrite(n);
-        return n;
-      } catch (err) {
-        throw mapError(err);
-      }
-    });
+  #appendCursor(n: number): void {
+    try {
+      this.#cursor = fs.fstatSync(this.#fd).size;
+    } catch {
+      this.#cursor += n;
+    }
   }
 
-  writeSync(p: Uint8Array): number {
+  #writeSyncOp(p: Uint8Array): number {
     const fd = this.#check();
     const buf = toBytes(p);
     try {
@@ -189,7 +296,7 @@ export class FsFile implements Disposable {
       try {
         n = fs.writeSync(fd, buf, 0, buf.byteLength, this.#append ? null : this.#position());
       } catch (err) {
-        if ((err as { code?: string }).code === "ESPIPE" && this.#seekable) {
+        if (isEspipe(err) && this.#seekable) {
           this.#seekable = false;
           n = fs.writeSync(fd, buf, 0, buf.byteLength, null);
         } else throw err;
@@ -201,16 +308,32 @@ export class FsFile implements Disposable {
     }
   }
 
-  truncate(len?: number): Promise<void> {
-    return this.#enqueue(async () => {
-      const fd = this.#check();
-      await new Promise<void>((resolve, reject) =>
-        fs.ftruncate(fd, coerceLen(len), (err) => (err ? reject(mapError(err)) : resolve()))
-      );
-    });
+  async #writeAsyncOp(p: Uint8Array): Promise<number> {
+    const fd = this.#check();
+    const buf = toBytes(p);
+    const len = buf.byteLength;
+    // O_APPEND ignores the position; the cursor follows the end afterwards.
+    const at = this.#append ? null : this.#reserve(len);
+    let n = 0;
+    try {
+      try {
+        n = await writeAsync(fd, buf, at);
+      } catch (err) {
+        if (isEspipe(err) && at !== null) {
+          this.#seekable = false;
+          n = await writeAsync(fd, buf, null);
+        } else throw err;
+      }
+    } catch (err) {
+      throw mapError(err);
+    } finally {
+      this.#release(at, len, n);
+    }
+    if (this.#append && this.#seekable) this.#appendCursor(n);
+    return n;
   }
 
-  truncateSync(len?: number): void {
+  #truncateSyncOp(len?: number): void {
     const fd = this.#check();
     try {
       fs.ftruncateSync(fd, coerceLen(len));
@@ -219,22 +342,7 @@ export class FsFile implements Disposable {
     }
   }
 
-  read(p: Uint8Array): Promise<number | null> {
-    return this.#enqueue(async () => {
-      this.#check();
-      const buf = toBytes(p);
-      if (buf.byteLength === 0) return 0;
-      try {
-        const n = await this.#readRaw(buf);
-        if (this.#seekable) this.#cursor += n;
-        return n === 0 ? null : n;
-      } catch (err) {
-        throw mapError(err);
-      }
-    });
-  }
-
-  readSync(p: Uint8Array): number | null {
+  #readSyncOp(p: Uint8Array): number | null {
     this.#check();
     const buf = toBytes(p);
     if (buf.byteLength === 0) return 0;
@@ -245,6 +353,116 @@ export class FsFile implements Disposable {
     } catch (err) {
       throw mapError(err);
     }
+  }
+
+  async #readAsyncOp(p: Uint8Array): Promise<number | null> {
+    const fd = this.#check();
+    const buf = toBytes(p);
+    if (buf.byteLength === 0) return 0;
+    const len = this.#readReservation(fd, buf.byteLength);
+    const at = this.#reserve(len);
+    let n = 0;
+    try {
+      try {
+        n = await readAsync(fd, buf, at);
+      } catch (err) {
+        if (isEspipe(err) && at !== null) {
+          this.#seekable = false;
+          n = await readAsync(fd, buf, null);
+        } else throw err;
+      }
+    } catch (err) {
+      // close() during the read: Deno cancels it.
+      if (this.#closed) throw canceled();
+      throw mapError(err);
+    } finally {
+      this.#release(at, len, n);
+    }
+    if (this.#closed) throw canceled();
+    return n === 0 ? null : n;
+  }
+
+  #seekSyncOp(offset: number | bigint, whence: SeekModeValue): number {
+    const fd = this.#check();
+    return this.#seekTo(offset, whence, () => {
+      try {
+        return fs.fstatSync(fd).size;
+      } catch (err) {
+        throw mapError(err);
+      }
+    });
+  }
+
+  #statSyncOp(): FileInfo {
+    const fd = this.#check();
+    try {
+      return toFileInfo(fs.fstatSync(fd));
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  #syncDataSyncOp(): void {
+    const fd = this.#check();
+    try {
+      fs.fdatasyncSync(fd);
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  #syncSyncOp(): void {
+    const fd = this.#check();
+    try {
+      fs.fsyncSync(fd);
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  #utimeSyncOp(atime: number | Date, mtime: number | Date): void {
+    const fd = this.#check();
+    try {
+      fs.futimesSync(fd, toSeconds(atime), toSeconds(mtime));
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  // Deno's prototype order: write, writeSync, truncate, truncateSync, read,
+  // readSync, seek, seekSync, stat, statSync, syncData, syncDataSync, close,
+  // readable, writable, sync, syncSync, utime, utimeSync, isTerminal, setRaw.
+
+  write(p: Uint8Array): Promise<number> {
+    return this.#enqueue(() => this.#writeAsyncOp(p), () => this.#writeSyncOp(p));
+  }
+
+  writeSync(p: Uint8Array): number {
+    this.#settle();
+    return this.#writeSyncOp(p);
+  }
+
+  truncate(len?: number): Promise<void> {
+    return this.#enqueue(async () => {
+      const fd = this.#check();
+      await new Promise<void>((resolve, reject) =>
+        fs.ftruncate(fd, coerceLen(len), (err) => (err ? reject(mapError(err)) : resolve()))
+      );
+    }, () => this.#truncateSyncOp(len));
+  }
+
+  truncateSync(len?: number): void {
+    this.#settle();
+    this.#truncateSyncOp(len);
+  }
+
+  read(p: Uint8Array): Promise<number | null> {
+    return this.#enqueue(() => this.#readAsyncOp(p), () => this.#readSyncOp(p), true);
+  }
+
+  readSync(p: Uint8Array): number | null {
+    this.#settle();
+    return this.#readSyncOp(p);
   }
 
   #seekTo(offset: number | bigint, whence: number, size: () => number): number {
@@ -285,18 +503,12 @@ export class FsFile implements Disposable {
         }
       }
       return this.#seekTo(offset, whence, () => size);
-    });
+    }, () => this.#seekSyncOp(offset, whence));
   }
 
   seekSync(offset: number | bigint, whence: SeekModeValue): number {
-    const fd = this.#check();
-    return this.#seekTo(offset, whence, () => {
-      try {
-        return fs.fstatSync(fd).size;
-      } catch (err) {
-        throw mapError(err);
-      }
-    });
+    this.#settle();
+    return this.#seekSyncOp(offset, whence);
   }
 
   stat(): Promise<FileInfo> {
@@ -307,16 +519,12 @@ export class FsFile implements Disposable {
       } catch (err) {
         throw mapError(err);
       }
-    });
+    }, () => this.#statSyncOp());
   }
 
   statSync(): FileInfo {
-    const fd = this.#check();
-    try {
-      return toFileInfo(fs.fstatSync(fd));
-    } catch (err) {
-      throw mapError(err);
-    }
+    this.#settle();
+    return this.#statSyncOp();
   }
 
   syncData(): Promise<void> {
@@ -325,25 +533,73 @@ export class FsFile implements Disposable {
       await new Promise<void>((resolve, reject) =>
         fs.fdatasync(fd, (err) => (err ? reject(mapError(err)) : resolve()))
       );
-    });
+    }, () => this.#syncDataSyncOp());
   }
 
   syncDataSync(): void {
-    const fd = this.#check();
+    this.#settle();
+    this.#syncDataSyncOp();
+  }
+
+  close(): void {
+    this.#check();
+    this.#shutdown();
+    if (this.#closeDeferred) return;
     try {
-      fs.fdatasyncSync(fd);
+      fs.closeSync(this.#fd);
     } catch (err) {
       throw mapError(err);
     }
   }
 
-  close(): void {
-    const fd = this.#check();
+  /**
+   * Marks the file closed. Queued operations stay admitted and run in order
+   * (queued reads reject with `Interrupted` in their turn): synchronously
+   * now on a regular file with nothing in flight, otherwise after the
+   * in-flight one, with the descriptor kept open (`#closeDeferred`) until
+   * the last has settled. A read in flight on a regular file finishes
+   * quickly and is then canceled; one on a pipe may wait indefinitely (a
+   * blocked `read(2)` is not woken by closing), so it is rejected at once.
+   */
+  #shutdown(): void {
+    for (const op of this.#pending) {
+      op.admitted = true;
+      if (op.isRead) {
+        op.runAsync = () => Promise.reject(canceled());
+        op.runSync = () => {
+          throw canceled();
+        };
+      }
+    }
+    const inflight = this.#inflight;
+    if (inflight?.isRead && !this.#isRegularFile()) {
+      this.#inflight = undefined;
+      inflight.reject(canceled());
+    }
+    if (!this.#inflight && this.#pending.length > 0 && this.#isRegularFile()) this.#drain();
     this.#closed = true;
+    if (this.#inflight || this.#pending.length > 0) {
+      this.#closeDeferred = true;
+      this.#schedulePump();
+    }
+  }
+
+  #isRegularFile(): boolean {
+    if (this.#regular === undefined) {
+      try {
+        this.#regular = fs.fstatSync(this.#fd).isFile();
+      } catch {
+        this.#regular = false;
+      }
+    }
+    return this.#regular;
+  }
+
+  #closeFd(): void {
     try {
-      fs.closeSync(fd);
-    } catch (err) {
-      throw mapError(err);
+      fs.closeSync(this.#fd);
+    } catch {
+      // ignore
     }
   }
 
@@ -451,16 +707,12 @@ export class FsFile implements Disposable {
     return this.#enqueue(async () => {
       const fd = this.#check();
       await new Promise<void>((resolve, reject) => fs.fsync(fd, (err) => (err ? reject(mapError(err)) : resolve())));
-    });
+    }, () => this.#syncSyncOp());
   }
 
   syncSync(): void {
-    const fd = this.#check();
-    try {
-      fs.fsyncSync(fd);
-    } catch (err) {
-      throw mapError(err);
-    }
+    this.#settle();
+    this.#syncSyncOp();
   }
 
   utime(atime: number | Date, mtime: number | Date): Promise<void> {
@@ -469,16 +721,12 @@ export class FsFile implements Disposable {
       await new Promise<void>((resolve, reject) =>
         fs.futimes(fd, toSeconds(atime), toSeconds(mtime), (err) => (err ? reject(mapError(err)) : resolve()))
       );
-    });
+    }, () => this.#utimeSyncOp(atime, mtime));
   }
 
   utimeSync(atime: number | Date, mtime: number | Date): void {
-    const fd = this.#check();
-    try {
-      fs.futimesSync(fd, toSeconds(atime), toSeconds(mtime));
-    } catch (err) {
-      throw mapError(err);
-    }
+    this.#settle();
+    this.#utimeSyncOp(atime, mtime);
   }
 
   isTerminal(): boolean {
@@ -500,12 +748,8 @@ export class FsFile implements Disposable {
 
   #tryClose(): void {
     if (this.#closed) return;
-    this.#closed = true;
-    try {
-      fs.closeSync(this.#fd);
-    } catch {
-      // ignore
-    }
+    this.#shutdown();
+    if (!this.#closeDeferred) this.#closeFd();
   }
 
   [Symbol.dispose](): void {

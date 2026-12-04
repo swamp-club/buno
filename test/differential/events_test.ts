@@ -107,3 +107,114 @@ Deno.test("removing the listener restores the default crash", async () => {
   assertStrictEquals(r.stdout, "");
   assertStrictEquals(r.code, 1);
 });
+
+Deno.test("load fires after the main module's microtasks, before its timers", async () => {
+  const r = await runScript(`
+    addEventListener("load", (e) => console.log("load", e.constructor.name, e.cancelable));
+    addEventListener("beforeunload", () => console.log("beforeunload"));
+    addEventListener("unload", () => console.log("unload"));
+    setTimeout(() => console.log("timeout"), 0);
+    queueMicrotask(() => console.log("micro"));
+    console.log("main");
+  `);
+  assertEquals([r.code, r.stdout], [0, "main\nmicro\nload Event false\ntimeout\nbeforeunload\nunload\n"]);
+});
+
+Deno.test("load waits for top-level await; onload receives it", async () => {
+  const r = await runScript(`
+    globalThis.onload = (e) => console.log("onload", e.type);
+    setTimeout(() => console.log("timeout"), 0);
+    await new Promise((res) => setTimeout(res, 20));
+    console.log("after await");
+    setTimeout(() => console.log("timeout after await"), 0);
+  `);
+  assertEquals([r.code, r.stdout], [0, "timeout\nafter await\nonload load\ntimeout after await\n"]);
+});
+
+Deno.test("load does not fire when the main module throws", async () => {
+  const r = await runScript(`
+    addEventListener("load", () => console.log("load"));
+    addEventListener("unload", () => console.log("unload"));
+    await new Promise((res) => setTimeout(res, 10));
+    throw new Error("boom");
+  `);
+  assertEquals([r.code, r.stdout], [1, ""]);
+});
+
+Deno.test("a load listener added after load never runs", async () => {
+  const r = await runScript(`
+    setTimeout(() => addEventListener("load", () => console.log("late load")), 0);
+    setTimeout(() => console.log("done"), 20);
+  `);
+  assertEquals([r.code, r.stdout], [0, "done\n"]);
+});
+
+Deno.test("unload does not fire on a rejection no listener handles", async () => {
+  const r = await runScript(`
+    addEventListener("unload", () => console.log("unload"));
+    Promise.reject(new Error("rej"));
+  `);
+  assertEquals([r.code, r.stdout], [1, ""]);
+});
+
+Deno.test("unload does not fire on a rejection a listener sees but does not prevent", async () => {
+  const r = await runScript(`
+    addEventListener("unhandledrejection", () => console.log("saw"));
+    addEventListener("unload", () => console.log("unload"));
+    Promise.reject(new Error("rej"));
+  `);
+  assertEquals([r.code, r.stdout], [1, "saw\n"]);
+});
+
+Deno.test("only the first of two rejections in one pass is reported", async () => {
+  const r = await runScript(`
+    Promise.reject(new Error("first"));
+    Promise.reject(new Error("second"));
+  `);
+  assertEquals(r.code, 1);
+  assert(r.stderr.includes("first"), r.stderr);
+  assert(!r.stderr.includes("second"), r.stderr);
+});
+
+Deno.test("a listener that does not prevent sees only the first of two rejections in one pass", async () => {
+  const r = await runScript(`
+    addEventListener("unhandledrejection", (e) => console.log("saw", e.reason.message));
+    Promise.reject(new Error("first"));
+    Promise.reject(new Error("second"));
+  `);
+  assertEquals([r.code, r.stdout], [1, "saw first\n"]);
+  assert(r.stderr.includes("first"), r.stderr);
+  assert(!r.stderr.includes("second"), r.stderr);
+});
+
+Deno.test("unload does not fire on a fatal rejection when NODE_OPTIONS asks to warn", async () => {
+  // Neither runtime honors --unhandled-rejections from NODE_OPTIONS.
+  const r = await runScript(
+    `
+    addEventListener("unload", () => console.log("unload"));
+    Promise.reject(new Error("rej"));
+  `,
+    { NODE_OPTIONS: "--unhandled-rejections=warn" },
+  );
+  assertEquals([r.code, r.stdout], [1, ""]);
+});
+
+Deno.test("a process listener sees a rejection once when a global listener does not prevent it", async () => {
+  const r = await runScript(`
+    import process from "node:process";
+    addEventListener("unhandledrejection", () => console.log("global saw"));
+    process.on("unhandledRejection", (reason) => console.log("process saw", reason.message));
+    Promise.reject(new Error("rej"));
+  `);
+  assertEquals([r.code, r.stdout], [0, "global saw\nprocess saw rej\n"]);
+});
+
+Deno.test("unload fires when a process listener handles the rejection", async () => {
+  const r = await runScript(`
+    import process from "node:process";
+    addEventListener("unload", () => console.log("unload"));
+    process.on("unhandledRejection", (reason) => console.log("process saw", reason.message));
+    Promise.reject(new Error("rej"));
+  `);
+  assertEquals([r.code, r.stdout], [0, "process saw rej\nunload\n"]);
+});

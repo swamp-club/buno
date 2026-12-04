@@ -1,7 +1,7 @@
 /**
  * Global lifecycle events (item 46 §4.1 item 3, B10): `error`,
- * `unhandledrejection`, `beforeunload`, `unload` dispatched on `globalThis`
- * as Deno does. Bun 1.4.5 dispatches none of them and lacks
+ * `unhandledrejection`, `load`, `beforeunload`, `unload` dispatched on
+ * `globalThis` as Deno does. Bun 1.4.5 dispatches none of them and lacks
  * `PromiseRejectionEvent`.
  *
  * - `PromiseRejectionEvent` is defined on `globalThis` when missing.
@@ -13,12 +13,22 @@
  *   `error` that is not prevented is reported with its own stack and exits 1
  *   (under `bun test` it is re-raised with the bridge detached so the runner
  *   fails the test); an `unhandledrejection` is re-raised the same way, so
- *   Bun's default (report once, exit 1) applies.
+ *   Bun's default (report once, exit 1) applies, unless another `process`
+ *   listener saw it (Bun and Deno then keep running).
+ * - `load` once the main module has finished evaluating (top-level await
+ *   included): after its microtasks, before its timers; never if it throws.
+ *   Bun has no such hook, so a timer set at install calls `import(Bun.main)`,
+ *   which joins the entry module's evaluation (the same module record, never
+ *   a second evaluation) and settles when it does. Main thread only, not
+ *   under `bun test`, and only when `Bun.main` is a real file (not `-e`).
  * - `beforeunload` from `process.on("beforeExit")`; `unload` from
  *   `process.on("exit")` and from `Deno.exit()`, dispatched once. As in Deno,
  *   a process ending on an uncaught error or rejection does not dispatch
- *   `unload` (except a rejection with no `unhandledrejection` listener, which
- *   Bun ends without a hook the bridge could observe).
+ *   `unload`. Bun ends the process on an unhandled rejection without any
+ *   observable hook (its `exit` event even reports code 0), so outside
+ *   `bun test` the `unhandledRejection` bridge stays attached even with no
+ *   `globalThis` listener: when nothing else handles the rejection it marks
+ *   `unload` done and re-raises it to Bun's default.
  * - `on…` handler properties receive the event; their return value is
  *   ignored, as on Deno's main thread.
  *
@@ -26,7 +36,7 @@
  * consulting `error` listeners; here a listener can prevent it.
  */
 
-import { writeSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 
 type Listener = ((ev: Event) => unknown) | { handleEvent(ev: Event): unknown };
@@ -96,6 +106,35 @@ export function dispatchUnloadOnce(): void {
   if (g[UNLOAD_FLAG as unknown as string]) return;
   g[UNLOAD_FLAG as unknown as string] = true;
   dispatch(new Event("unload"));
+}
+
+// ---------------------------------------------------------------------------
+// load
+
+let loadScheduled = false;
+
+/** Dispatches `load` once the main module has finished evaluating (see the header). */
+function scheduleLoad(): void {
+  if (loadScheduled) return;
+  loadScheduled = true;
+  let main: string;
+  try {
+    main = Bun.main;
+    if (!Bun.isMainThread || !existsSync(main)) return;
+  } catch {
+    return;
+  }
+  // Not unref'd: Deno dispatches `load` even when the module leaves nothing pending.
+  nativeSetTimeout(() => {
+    if (isUnderBunTest()) return;
+    import(main).then(
+      () => {
+        if (state.installed) dispatch(new Event("load"));
+      },
+      // The entry module threw; Bun reports that itself, and Deno skips `load`.
+      () => {},
+    );
+  }, 0);
 }
 
 /**
@@ -186,11 +225,25 @@ function isUnderBunTest(): boolean {
   return underBunTest;
 }
 
-/** Bun's own uncaught-exception report (source excerpt, message, stack), minus the version footer. */
+/**
+ * Bun's own report of an uncaught exception or unhandled rejection, minus the
+ * version footer (Bun 1.4.5). An Error prints its source excerpt, message and
+ * stack. Any other object prints "error" over its inspection; a primitive
+ * prints "error: <value>" over its inspection, with strings unquoted.
+ */
+function formatUncaught(error: unknown): string {
+  if (error instanceof Error) return Bun.inspect(error);
+  if ((typeof error === "object" && error !== null) || typeof error === "function") {
+    return `error\n${Bun.inspect(error)}`;
+  }
+  const head = typeof error === "symbol" ? (error.description ?? "") : String(error);
+  return `error: ${head}\n${typeof error === "string" ? error : Bun.inspect(error)}`;
+}
+
 function reportUncaught(error: unknown): void {
   let text: string;
   try {
-    text = error instanceof Error ? Bun.inspect(error) : `error: ${Bun.inspect(error)}`;
+    text = formatUncaught(error);
   } catch {
     text = "error: Uncaught";
   }
@@ -221,15 +274,54 @@ function reraiseUncaught(error: unknown): void {
   nativeSetTimeout(() => syncAttachments(), 0);
 }
 
+/**
+ * Handles a rejection nothing else handled. When it is fatal (a plain
+ * process, no other `unhandledRejection` listener, no
+ * `--unhandled-rejections=warn|none`), it is reported in Bun's format and the
+ * process exits 1 right away without dispatching `unload`. That way only the
+ * first rejection is reported, as in Deno. Re-raising instead would make Bun
+ * report later rejections from the same pass before the re-raised one,
+ * because the bridge has already seen them.
+ *
+ * Otherwise it is re-raised with the bridge detached, synchronously, so Bun
+ * handles it in the same pass as the original, before timers that are already
+ * due, exactly as without the bridge.
+ */
 function reraiseRejection(reason: unknown): void {
   detachRejection();
-  nativeSetTimeout(() => {
-    // With no other `unhandledRejection` listener, Bun's default ends the
-    // process (exit 1), where Deno would not dispatch `unload`.
-    if (!isUnderBunTest() && process.listenerCount("unhandledRejection") === 0) suppressUnload();
-    void Promise.reject(reason);
-    nativeSetTimeout(() => syncAttachments(), 0);
-  }, 0);
+  if (!isUnderBunTest() && process.listenerCount("unhandledRejection") === 0 && rejectionsAreFatal()) {
+    reportUncaught(reason);
+    suppressUnload();
+    process.exit(1);
+  }
+  void Promise.reject(reason);
+  nativeSetTimeout(() => syncAttachments(), 0);
+}
+
+/**
+ * False under `--unhandled-rejections=warn|none|warn-with-error-code`, where
+ * Bun keeps running. Only the command line counts: Bun 1.4.5 ignores the
+ * flag in `NODE_OPTIONS` (the rejection still ends the process).
+ */
+let fatalRejections: boolean | undefined;
+function rejectionsAreFatal(): boolean {
+  if (fatalRejections !== undefined) return fatalRejections;
+  const args = process.execArgv;
+  let mode: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a.startsWith("--unhandled-rejections=")) mode = a.slice("--unhandled-rejections=".length);
+    else if (a === "--unhandled-rejections") mode = args[i + 1];
+  }
+  return (fatalRejections = mode === undefined || mode === "throw" || mode === "strict");
+}
+
+/**
+ * Outside `bun test`, the rejection bridge stays attached without a
+ * `globalThis` listener so a fatal rejection can suppress `unload`.
+ */
+function watchFatalRejections(): boolean {
+  return state.installed && !isUnderBunTest() && rejectionsAreFatal();
 }
 
 /**
@@ -257,7 +349,21 @@ function onUncaughtException(error: unknown): void {
   if (notPrevented) reraiseUncaught(error);
 }
 
+/**
+ * Whether a `process` listener besides the bridge saw the rejection: Bun then
+ * keeps running (as Deno does), and re-raising would deliver it to that
+ * listener a second time.
+ */
+function otherRejectionListeners(): boolean {
+  return process.listenerCount("unhandledRejection") > 1;
+}
+
 function onUnhandledRejection(reason: unknown, promise: Promise<unknown>): void {
+  if (!hasListeners("unhandledrejection")) {
+    // Attached only to watch for a fatal rejection (watchFatalRejections).
+    if (!otherRejectionListeners()) reraiseRejection(reason);
+    return;
+  }
   const Ctor = (g.PromiseRejectionEvent as typeof PromiseRejectionEvent | undefined) ??
     PromiseRejectionEvent;
   const ev = new Ctor("unhandledrejection", { reason, promise, cancelable: true });
@@ -267,7 +373,7 @@ function onUnhandledRejection(reason: unknown, promise: Promise<unknown>): void 
   } catch {
     notPrevented = true;
   }
-  if (notPrevented) reraiseRejection(reason);
+  if (notPrevented && !otherRejectionListeners()) reraiseRejection(reason);
 }
 
 function onBeforeExit(): void {
@@ -311,7 +417,7 @@ function syncAttachments(): void {
   }
   if (hasListeners("error")) attachError();
   else detachError();
-  if (hasListeners("unhandledrejection")) attachRejection();
+  if (hasListeners("unhandledrejection") || watchFatalRejections()) attachRejection();
   else detachRejection();
 }
 
@@ -464,6 +570,7 @@ export function installGlobalEvents(): void {
   process.on("beforeExit", onBeforeExit);
   process.on("exit", onExit);
   process.on("uncaughtExceptionMonitor", onUncaughtExceptionMonitor);
+  scheduleLoad();
   // Listeners tracked before an uninstall are still registered on globalThis.
   syncAttachments();
 }

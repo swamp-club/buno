@@ -211,3 +211,28 @@ Deno.test("closing under a readable stream reports a closed resource", async () 
     Deno.removeSync(p);
   }
 });
+
+Deno.test("close lets an unawaited write finish", async () => {
+  const p = await tempFile("0123456789");
+  try {
+    const f = await Deno.open(p, { read: true, write: true });
+    const w = f.write(enc.encode("AAAA"));
+    f.close();
+    assertStrictEquals(await w, 4);
+    assertStrictEquals(Deno.readTextFileSync(p), "AAAA456789");
+  } finally {
+    Deno.removeSync(p);
+  }
+});
+
+Deno.test("close cancels an unawaited read", async () => {
+  const p = await tempFile("0123456789");
+  try {
+    const f = await Deno.open(p);
+    const r = f.read(new Uint8Array(4));
+    f.close();
+    await assertRejects(() => r, Deno.errors.Interrupted, "operation canceled");
+  } finally {
+    Deno.removeSync(p);
+  }
+});

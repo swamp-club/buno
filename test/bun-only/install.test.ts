@@ -212,4 +212,23 @@ describe("lifecycle bridges in a child process", () => {
     expect(r.stdout).toBe("");
     expect(r.code).not.toBe(0);
   });
+
+  // buno reports a fatal rejection itself; the report must read as Bun's own.
+  test.each([
+    ["an Error", `Promise.reject(new Error("boom"))`],
+    ["an Error with a cause", `Promise.reject(new Error("outer", { cause: new Error("inner") }))`],
+    ["a number", `Promise.reject(42)`],
+    ["a string", `Promise.reject("str")`],
+    ["null", `Promise.reject(null)`],
+    ["a symbol", `Promise.reject(Symbol("s"))`],
+    ["a bigint", `Promise.reject(10n)`],
+    ["an object", `Promise.reject({ a: 1 })`],
+    ["an array", `Promise.reject([1, 2])`],
+  ])("a fatal rejection of %s is reported as plain Bun reports it", async (_, source) => {
+    const [buno, bun] = await Promise.all([runBun(source), runBun(source, false)]);
+    const footer = /\s*Bun v[^\n]*\n?$/;
+    expect(bun.stderr).toMatch(footer);
+    expect(buno.code).toBe(1);
+    expect(buno.stderr.trimEnd()).toBe(bun.stderr.replace(footer, "").trimEnd());
+  });
 });
