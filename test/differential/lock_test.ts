@@ -105,6 +105,29 @@ Deno.test("async lock waits for a same-process holder, then acquires", withFile(
   }
 }));
 
+Deno.test("a sync call after a waiting lock() does not wait for the lock", withFile(async (path) => {
+  const a = Deno.openSync(path, { read: true, write: true });
+  const b = Deno.openSync(path, { read: true });
+  try {
+    a.lockSync(true);
+    let acquired = false;
+    const pending = b.lock(true).then(() => {
+      acquired = true;
+    });
+    // Called before the queued lock() starts: it must not block on a's lock.
+    assertStrictEquals(b.statSync().isFile, true);
+    assertStrictEquals(acquired, false);
+    a.unlockSync();
+    await pending;
+    assertStrictEquals(acquired, true);
+    assertStrictEquals(a.tryLockSync(false), false);
+    b.unlockSync();
+  } finally {
+    a.close();
+    b.close();
+  }
+}));
+
 Deno.test("closing a file releases its lock", withFile((path) => {
   const a = Deno.openSync(path, { read: true, write: true });
   const b = Deno.openSync(path, { read: true });

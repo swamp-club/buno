@@ -158,8 +158,15 @@ function checkKeyPair(cert: string, key: string): void {
 }
 
 let rootCertificates: readonly string[] | undefined;
+/**
+ * The roots a connection trusts without `ca`: the bundled ones plus
+ * `NODE_EXTRA_CA_CERTS` (and the system store when enabled), which
+ * `tls.rootCertificates` leaves out.
+ */
 function defaultRoots(): readonly string[] {
-  return (rootCertificates ??= (require("node:tls") as typeof import("node:tls")).rootCertificates);
+  if (rootCertificates) return rootCertificates;
+  const tls = require("node:tls") as typeof import("node:tls") & { getCACertificates?: (type?: string) => string[] };
+  return (rootCertificates = tls.getCACertificates?.("default") ?? tls.rootCertificates);
 }
 
 /**

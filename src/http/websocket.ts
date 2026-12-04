@@ -61,7 +61,12 @@ export interface WebSocketUpgrade {
   socket: WebSocket;
 }
 
-/** The native constructor, captured before `patchWebSocket` can wrap it. */
+/**
+ * The global constructor when this module loads (on first use of
+ * `Deno.serve`/`upgradeWebSocket`, so usually after `patchWebSocket` wrapped
+ * it). Only its `prototype` is used, which the wrapping `Proxy` forwards to
+ * the native one.
+ */
 const NativeWebSocket: typeof WebSocket = globalThis.WebSocket;
 
 const CONNECTING = 0;

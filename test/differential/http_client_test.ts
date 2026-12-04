@@ -108,6 +108,29 @@ Deno.test("direct TCP: Host and url keep the original authority", async () => {
   }
 });
 
+Deno.test("direct TCP: a FormData body arrives with a matching boundary, also after a 307", async () => {
+  const server = listen(async (req) => {
+    if (new URL(req.url).pathname === "/redirect") {
+      return new Response(null, { status: 307, headers: { location: "/form" } });
+    }
+    const form = await req.formData();
+    return new Response(`${form.get("a")} ${form.get("b")}`);
+  });
+  const client = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: "127.0.0.1", port: server.addr.port } });
+  try {
+    for (const path of ["/form", "/redirect"]) {
+      const body = new FormData();
+      body.append("a", "1");
+      body.append("b", "two");
+      const r = await fetch(`http://form.invalid${path}`, { client, method: "POST", body });
+      assertStrictEquals(await r.text(), "1 two");
+    }
+  } finally {
+    client.close();
+    await server.shutdown();
+  }
+});
+
 Deno.test("direct TCP: streaming request and response bodies", async () => {
   const server = listen((req) => new Response(req.body));
   const client = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: "127.0.0.1", port: server.addr.port } });

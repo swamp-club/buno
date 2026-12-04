@@ -77,6 +77,11 @@ export function validatePort(value: unknown): number {
   return port;
 }
 
+/** Deno accepts a bracketed IPv6 address (`[::1]`) as a hostname; `node:net` does not. */
+function unbracket(hostname: string): string {
+  return hostname.length > 2 && hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
 function transportError(): ReferenceError {
   // Deno 2.9.8 builds its "unsupported transport" message from an undefined
   // variable, so what surfaces is this ReferenceError.
@@ -119,7 +124,7 @@ export async function connectTcpSocket(
 ): Promise<net.Socket> {
   throwIfAborted(signal);
   if (hostname === "") throw new URIError("invalid empty host: ''");
-  const socket = net.connect({ host: hostname, port, allowHalfOpen: true });
+  const socket = net.connect({ host: unbracket(hostname), port, allowHalfOpen: true });
   socket.on("error", () => {});
   await waitConnected(socket, signal);
   return socket;
@@ -324,6 +329,7 @@ export function listenTcpServer(
   port: number,
   reusePort: boolean,
 ): { server: net.Server; addr: NetAddr } {
+  hostname = unbracket(hostname);
   const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true });
   server.on("error", () => {});
   server.listen({ host: hostname, port, reusePort: reusePort && process.platform === "linux" } as net.ListenOptions);

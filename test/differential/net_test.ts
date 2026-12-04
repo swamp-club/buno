@@ -495,6 +495,19 @@ Deno.test("TLS certificate failures surface on handshake, read and write", async
   listener.close();
 });
 
+Deno.test("close() cancels a pending TLS handshake with Interrupted", async () => {
+  const listener = Deno.listenTls({ hostname: "127.0.0.1", port: 0, cert: CERT, key: KEY });
+  const port = (listener.addr as Deno.NetAddr).port;
+  // A plain TCP client that never sends a ClientHello.
+  const raw = await Deno.connect({ hostname: "127.0.0.1", port });
+  const conn = await listener.accept();
+  const handshake = conn.handshake();
+  conn.close();
+  assertEquals(await asyncErrorShape(handshake), ["Interrupted", "operation canceled", "EINTR"]);
+  raw.close();
+  listener.close();
+});
+
 Deno.test("startTls upgrades a plain conn; the TCP conn is consumed", async () => {
   const listener = Deno.listenTls({ hostname: "127.0.0.1", port: 0, cert: CERT, key: KEY, alpnProtocols: ["smtp"] });
   const port = (listener.addr as Deno.NetAddr).port;

@@ -42,7 +42,9 @@ function noProxy(url: URL): boolean {
     entry = entry.trim().toLowerCase();
     if (!entry) continue;
     if (entry === "*") return true;
-    entry = entry.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+    // Drop a port (`host:80`, `[::1]:80`), but not the last group of a bare IPv6 address (`::1`).
+    if (entry.startsWith("[")) entry = entry.replace(/^\[([^\]]*)\](?::\d+)?$/, "$1");
+    else if (entry.indexOf(":") === entry.lastIndexOf(":")) entry = entry.replace(/:\d+$/, "");
     if (entry.startsWith("*.")) entry = entry.slice(1);
     if (entry.startsWith(".")) {
       if (host.endsWith(entry) || host === entry.slice(1)) return true;

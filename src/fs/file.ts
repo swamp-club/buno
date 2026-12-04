@@ -131,6 +131,11 @@ interface PendingOp {
   isRead: boolean;
   /** Queued before `close()`: still runs (a read is canceled in its turn). */
   admitted?: boolean;
+  /**
+   * May wait indefinitely (a blocking `lock()`): never run through `runSync`,
+   * which would block the thread, possibly on a lock this process holds.
+   */
+  blocking?: boolean;
 }
 
 function toBytes(p: unknown): Uint8Array {
@@ -186,9 +191,9 @@ export class FsFile implements Disposable {
   }
 
   /** Queues an async operation; `runSync` is used if a sync call drains the queue first. */
-  #enqueue<T>(runAsync: () => Promise<T>, runSync: () => T, isRead = false): Promise<T> {
+  #enqueue<T>(runAsync: () => Promise<T>, runSync: () => T, isRead = false, blocking = false): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      this.#pending.push({ runAsync, runSync, resolve: resolve as (v: unknown) => void, reject, isRead });
+      this.#pending.push({ runAsync, runSync, resolve: resolve as (v: unknown) => void, reject, isRead, blocking });
       this.#schedulePump();
     });
   }
@@ -252,9 +257,12 @@ export class FsFile implements Disposable {
     this.#closeFd();
   }
 
-  /** Runs every queued async operation now, in order. */
+  /**
+   * Runs queued async operations now, in order, up to the first blocking one
+   * (a `lock()`): it and those behind it stay queued for `#pump`.
+   */
   #drain(): void {
-    while (this.#pending.length > 0) {
+    while (this.#pending.length > 0 && !this.#pending[0]!.blocking) {
       const op = this.#pending.shift()!;
       try {
         op.resolve(op.runSync());
@@ -803,6 +811,8 @@ export class FsFile implements Disposable {
     return this.#enqueue(
       () => locks.lock(this.#check(), !!exclusive),
       () => locks.lockSync(this.#check(), !!exclusive),
+      false,
+      true,
     );
   }
 

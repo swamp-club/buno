@@ -96,8 +96,11 @@ function checkHostname(hostname: string): void {
 
 function rootsWith(caCerts: string[] | undefined): string[] | undefined {
   if (!caCerts || caCerts.length === 0) return undefined;
-  // Deno adds caCerts to its default roots; Node's `ca` replaces them.
-  return [...tls.rootCertificates, ...caCerts.map(String)];
+  // Deno adds caCerts to its default roots; Node's `ca` replaces them. The
+  // default set includes NODE_EXTRA_CA_CERTS, which `rootCertificates` omits.
+  const defaults = (tls as { getCACertificates?: (type?: string) => string[] }).getCACertificates?.("default") ??
+    tls.rootCertificates;
+  return [...defaults, ...caCerts.map(String)];
 }
 
 function secureContextError(err: unknown): InvalidData {

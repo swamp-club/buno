@@ -40,6 +40,13 @@ function reusableBody(body: unknown): boolean {
     ArrayBuffer.isView(body) || body instanceof Blob || body instanceof FormData || body instanceof URLSearchParams;
 }
 
+/** `url` without its fragment, as a response's `url` and a request target are. */
+function withoutFragment(url: URL): string {
+  const u = new URL(url);
+  u.hash = "";
+  return u.href;
+}
+
 function markResponse(res: Response, url: string, redirected: boolean): Response {
   Object.defineProperty(res, "url", { value: url, configurable: true, enumerable: false });
   if (redirected) Object.defineProperty(res, "redirected", { value: true, configurable: true, enumerable: false });
@@ -67,12 +74,13 @@ async function absoluteFormRequest(
     const ct = req0.headers.get("content-type");
     if (ct && !headers.has("content-type")) outHeaders["content-type"] = ct;
   }
+  const target = withoutFragment(url);
   return await new Promise<Response>((resolve, reject) => {
     const req = http.request({
       host: direct.hostname,
       port: direct.port,
       method,
-      path: url.href,
+      path: target,
       headers: outHeaders,
       signal,
     });
@@ -91,7 +99,11 @@ async function absoluteFormRequest(
         }),
       );
     });
-    req.on("error", (err) => reject(new TypeError(`error sending request for url (${url.href}): ${err.message}`, { cause: err })));
+    req.on("error", (err) => {
+      // An abort rejects with the signal's reason, as `fetch` does.
+      if (signal.aborted) reject(signal.reason);
+      else reject(new TypeError(`error sending request for url (${target}):${err.message}`, { cause: err }));
+    });
     req.end(bytes ?? undefined);
   });
 }
@@ -110,8 +122,13 @@ export async function directFetch(
   let method = request.method;
   const headers = new Headers(request.headers);
   // A body the caller passed directly can be resent on a 307/308 hop.
-  const initBody = init.body;
-  const replayable = !(input instanceof Request && input.body !== null) && reusableBody(initBody);
+  const replayable = !(input instanceof Request && input.body !== null) && reusableBody(init.body);
+  // `request` serialized a FormData with a multipart boundary that its
+  // content-type (copied below) names; serializing it again would pick a new
+  // boundary, so its bytes are sent (and resent) instead.
+  const initBody = replayable && init.body instanceof FormData
+    ? new Uint8Array(await request.arrayBuffer())
+    : init.body;
   // The caller's own body keeps its framing (a fixed `content-length`).
   let body: Body | null = method === "GET" || method === "HEAD"
     ? null
@@ -139,7 +156,7 @@ export async function directFetch(
     }
     const location = res.headers.get("location");
     if (mode === "manual" || !REDIRECT_STATUSES.has(res.status) || location === null) {
-      return markResponse(res, url.href, redirected);
+      return markResponse(res, withoutFragment(url), redirected);
     }
     await res.body?.cancel();
     if (mode === "error") throw new TypeError("Fetch failed: Redirect mode is 'error'");

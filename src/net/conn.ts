@@ -417,6 +417,8 @@ export class ConnState {
     for (const r of reads) r.reject(interrupted());
     for (const w of this.writes) w.reject(interrupted());
     this.writes.clear();
+    // A handshake still under way is canceled too (a finished one stays resolved).
+    this.handshakeSettle?.reject(interrupted());
     this.shutdown();
   }
 
