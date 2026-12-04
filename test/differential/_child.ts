@@ -41,3 +41,54 @@ export async function runScript(source: string, env: Record<string, string> = {}
     await Deno.remove(dir, { recursive: true });
   }
 }
+
+export interface SpawnedScript {
+  child: Deno.ChildProcess;
+  /** Resolves with the next line the child writes to stdout. */
+  line(): Promise<string>;
+  /** Writes a line to the child's stdin. */
+  send(text: string): Promise<void>;
+  /** Closes stdin, waits for the child, and removes its script. */
+  finish(): Promise<Deno.CommandStatus>;
+}
+
+/** Starts a long-lived script with piped stdin/stdout, for line-by-line handshakes. */
+export async function spawnScript(source: string, args: string[] = []): Promise<SpawnedScript> {
+  const dir = await Deno.makeTempDir({ prefix: "buno_diff_" });
+  const file = `${dir}/script.ts`;
+  await Deno.writeTextFile(file, source);
+  const child = new Deno.Command(Deno.execPath(), {
+    args: isBun ? ["--preload", polyfill, file, ...args] : ["run", "-A", "--quiet", file, ...args],
+    env: { NO_COLOR: "1" },
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "inherit",
+  }).spawn();
+  const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+  const writer = child.stdin.getWriter();
+  let buf = "";
+  return {
+    child,
+    async line() {
+      while (!buf.includes("\n")) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error(`child exited before a line (buffered: ${JSON.stringify(buf)})`);
+        buf += value;
+      }
+      const i = buf.indexOf("\n");
+      const out = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      return out;
+    },
+    async send(text: string) {
+      await writer.write(new TextEncoder().encode(`${text}\n`));
+    },
+    async finish() {
+      await writer.close().catch(() => {});
+      const status = await child.status;
+      await reader.cancel().catch(() => {});
+      await Deno.remove(dir, { recursive: true });
+      return status;
+    },
+  };
+}
