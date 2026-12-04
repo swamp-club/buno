@@ -1,5 +1,6 @@
 /** Shared helpers for the filesystem adapters (item 46 §3.3). */
 
+import * as fs from "node:fs";
 import { constants } from "node:fs";
 import { mapError, pathFromURL } from "../errors.ts";
 
@@ -26,9 +27,12 @@ function coercePath(p: string | URL): string {
   return p instanceof URL ? pathFromURL(p) : String(p);
 }
 
-/** Deno's message keeps the NUL byte in the quoted path. */
+/** Deno's message (Rust's, per platform) keeps the NUL byte in the quoted path. */
 function nulByte(context: string): TypeError {
-  const err = new TypeError(`file name contained an unexpected NUL byte: ${context}`) as TypeError & {
+  const reason = isWindows
+    ? "strings passed to WinAPI cannot contain NULs"
+    : "file name contained an unexpected NUL byte";
+  const err = new TypeError(`${reason}: ${context}`) as TypeError & {
     code?: string;
   };
   err.code = "EINVAL";
@@ -87,6 +91,58 @@ export function openFlags(o: OpenOptions): number {
     if (o.truncate) flags |= constants.O_TRUNC;
   }
   return flags;
+}
+
+/**
+ * Bun on Windows rejects O_TRUNC without O_CREAT with EINVAL; Rust opens
+ * such a file with TRUNCATE_EXISTING. Those opens drop O_TRUNC and
+ * truncate the descriptor right after.
+ */
+function truncatesAfterOpen(flags: number): boolean {
+  return isWindows && (flags & constants.O_TRUNC) !== 0 && (flags & constants.O_CREAT) === 0;
+}
+
+/** `fs.openSync` with Rust's `OpenOptions` behavior for `flags` from `openFlags`. */
+export function openFdSync(path: string, flags: number, mode: number): number {
+  if (!truncatesAfterOpen(flags)) return fs.openSync(path, flags, mode);
+  const fd = fs.openSync(path, flags & ~constants.O_TRUNC, mode);
+  try {
+    fs.ftruncateSync(fd, 0);
+  } catch (err) {
+    fs.closeSync(fd);
+    throw err;
+  }
+  return fd;
+}
+
+/** Async counterpart of `openFdSync`, as a `FileHandle`. */
+export async function openHandle(path: string, flags: number, mode: number): Promise<fs.promises.FileHandle> {
+  if (!truncatesAfterOpen(flags)) return await fs.promises.open(path, flags, mode);
+  const handle = await fs.promises.open(path, flags & ~constants.O_TRUNC, mode);
+  try {
+    await handle.truncate(0);
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
+  return handle;
+}
+
+/** Async counterpart of `openFdSync`, as a descriptor. */
+export function openFd(path: string, flags: number, mode: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (!truncatesAfterOpen(flags)) {
+      fs.open(path, flags, mode, (err, fd) => (err ? reject(err) : resolve(fd)));
+      return;
+    }
+    fs.open(path, flags & ~constants.O_TRUNC, mode, (err, fd) => {
+      if (err) return reject(err);
+      fs.ftruncate(fd, 0, (terr) => {
+        if (!terr) return resolve(fd);
+        fs.close(fd, () => reject(terr));
+      });
+    });
+  });
 }
 
 /** Throws the abort reason if the signal has been aborted (Deno's `signal.throwIfAborted()`). */

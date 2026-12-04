@@ -53,7 +53,7 @@ async function errorDetail(fn: () => unknown): Promise<[string, string, string |
 Deno.test("reading or writing a file opened without that access rejects with the OS error", async () => {
   const windows = Deno.build.os === "windows";
   const denied = windows
-    ? ["PermissionDenied", "Access is denied. (os error 5)", "EACCES"]
+    ? ["PermissionDenied", "Access is denied. (os error 5)", "EPERM"]
     : ["Error", "Bad file descriptor (os error 9)", "EBADF"];
   const p = await tempFile("abc");
   try {
@@ -107,7 +107,12 @@ Deno.test("seek: Start, Current, End, and errors", async () => {
     await f.read(one);
     assertStrictEquals(dec.decode(one), "9");
     assertStrictEquals(f.seekSync(20, Deno.SeekMode.Start), 20, "seeking past the end is allowed");
-    assertEquals(errorShape(() => f.seekSync(-1, Deno.SeekMode.Start)), ["TypeError", "Invalid argument (os error 22)"]);
+    assertEquals(
+      errorShape(() => f.seekSync(-1, Deno.SeekMode.Start)),
+      Deno.build.os === "windows"
+        ? ["Error", "An attempt was made to move the file pointer before the beginning of the file. (os error 131)"]
+        : ["TypeError", "Invalid argument (os error 22)"],
+    );
     assertEquals(errorShape(() => f.seekSync(0, 7 as Deno.SeekMode)), ["TypeError", "Invalid seek mode: 7"]);
     assertStrictEquals(await f.seek(BigInt(1), Deno.SeekMode.Start), 1);
   } finally {

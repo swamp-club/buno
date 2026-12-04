@@ -13,7 +13,16 @@
 
 import * as fs from "node:fs";
 import { mapError } from "../errors.ts";
-import { checkAborted, decodeUtf8, isWindows, openFlags, toPath, toUint8Array } from "./_util.ts";
+import {
+  checkAborted,
+  decodeUtf8,
+  isWindows,
+  openFdSync,
+  openFlags,
+  openHandle,
+  toPath,
+  toUint8Array,
+} from "./_util.ts";
 
 export interface ReadFileOptions {
   signal?: AbortSignal;
@@ -104,7 +113,7 @@ export function writeFileSync(path: string | URL, data: Uint8Array, options: Wri
   const bytes = asBytes(data);
   let fd: number | undefined;
   try {
-    fd = fs.openSync(p, writeFlags(options), options.mode ?? 0o666);
+    fd = openFdSync(p, writeFlags(options), options.mode ?? 0o666);
     if (options.mode !== undefined && !isWindows) fs.fchmodSync(fd, options.mode);
     let off = 0;
     while (off < bytes.byteLength) {
@@ -127,7 +136,7 @@ export async function writeFile(
   const p = toPath(path, "writefile");
   let handle: fs.promises.FileHandle | undefined;
   try {
-    handle = await fs.promises.open(p, writeFlags(options), options.mode ?? 0o666);
+    handle = await openHandle(p, writeFlags(options), options.mode ?? 0o666);
     if (options.mode !== undefined && !isWindows) await handle.chmod(options.mode);
     if (isReadableStream(data)) {
       const reader = data.getReader();

@@ -103,13 +103,14 @@ Deno.test("read errors name the op and path", withDir(async (dir) => {
     ]);
   }
   await assertRejects(() => Deno.readFile(missing), Deno.errors.NotFound);
+  const nul = unix ? "file name contained an unexpected NUL byte" : "strings passed to WinAPI cannot contain NULs";
   assertEquals(errorShape(() => Deno.statSync(`${dir}/a\0b`)), [
     "TypeError",
-    `file name contained an unexpected NUL byte: stat '${dir}/a\0b'`,
+    `${nul}: stat '${dir}/a\0b'`,
   ]);
   assertEquals(errorShape(() => Deno.renameSync("a\0b", "c")), [
     "TypeError",
-    "file name contained an unexpected NUL byte: rename 'a\0b' -> 'c'",
+    `${nul}: rename 'a\0b' -> 'c'`,
   ]);
 }));
 
@@ -196,10 +197,12 @@ Deno.test("copyFile copies, rejects directories and copying onto itself", withDi
   await Deno.copyFile(a, `${dir}/c.txt`);
   assertStrictEquals(Deno.readTextFileSync(`${dir}/c.txt`), "data");
   const fromDir = errorShape(() => Deno.copyFileSync(dir, `${dir}/d`));
-  assertEquals(fromDir, [
-    "TypeError",
-    `the source path is neither a regular file nor a symlink to a regular file: copy '${dir}' -> '${dir}/d'`,
-  ]);
+  assertEquals(
+    fromDir,
+    unix
+      ? ["TypeError", `the source path is neither a regular file nor a symlink to a regular file: copy '${dir}' -> '${dir}/d'`]
+      : ["PermissionDenied", `Access is denied. (os error 5): copy '${dir}' -> '${dir}/d'`],
+  );
   assertEquals(errorShape(() => Deno.copyFileSync(a, a)), [
     "TypeError",
     `Source and destination paths refer to the same file: copy '${a}' -> '${a}'`,

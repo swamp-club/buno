@@ -96,7 +96,12 @@ export async function rename(oldpath: string | URL, newpath: string | URL): Prom
   await async(() => fs.promises.rename(from, to), "rename", from, to);
 }
 
-function notRegularFile(from: string, to: string): TypeError {
+/**
+ * Deno's error for copying a directory: Rust's own check on Unix; on Windows
+ * `CopyFileExW` fails with ERROR_ACCESS_DENIED.
+ */
+function notRegularFile(from: string, to: string): Error {
+  if (isWindows) return mapError(Object.assign(new Error("EPERM"), { code: "EPERM" }), "copy", from, to) as Error;
   const err = new TypeError(
     `the source path is neither a regular file nor a symlink to a regular file: copy '${from}' -> '${to}'`,
   ) as TypeError & { code?: string };

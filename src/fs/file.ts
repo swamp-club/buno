@@ -36,7 +36,7 @@
 import * as fs from "node:fs";
 import * as tty from "node:tty";
 import { BadResource, Interrupted, mapError } from "../errors.ts";
-import { openFlags, type OpenOptions, toPath, toSeconds } from "./_util.ts";
+import { openFd, openFdSync, openFlags, type OpenOptions, toPath, toSeconds } from "./_util.ts";
 import { coerceLen, type FileInfo, toFileInfo } from "./metadata.ts";
 
 export const SeekMode = {
@@ -86,6 +86,19 @@ function fstatAsync(fd: number): Promise<fs.Stats> {
   return new Promise((resolve, reject) => fs.fstat(fd, (err, s) => (err ? reject(err) : resolve(s))));
 }
 
+/**
+ * Deno's error for seeking before the start: EINVAL on Unix; on Windows
+ * `SetFilePointerEx` fails with ERROR_NEGATIVE_SEEK, which Rust leaves
+ * uncategorized (a plain `Error`) and libuv's table names EINVAL.
+ */
+function negativeSeek(): Error {
+  const err: Error & { code?: string } = process.platform === "win32"
+    ? new Error("An attempt was made to move the file pointer before the beginning of the file. (os error 131)")
+    : new TypeError("Invalid argument (os error 22)");
+  err.code = "EINVAL";
+  return err;
+}
+
 function canceled(): Interrupted {
   return new Interrupted("operation canceled");
 }
@@ -97,13 +110,14 @@ function isEspipe(err: unknown): boolean {
 /**
  * Maps a read, write, or truncate failure. On Windows a descriptor opened
  * without that access fails with ERROR_ACCESS_DENIED, which Deno reports as
- * `PermissionDenied` ("Access is denied. (os error 5)") and libuv hands Bun
- * as EBADF. buno rejects use after close itself, so EBADF here can only mean
- * the missing access.
+ * `PermissionDenied` ("Access is denied. (os error 5)", code EPERM from
+ * libuv's error table). Bun reports it as EPERM from async calls but EBADF
+ * from sync ones. buno rejects use after close itself, so EBADF here can only
+ * mean the missing access.
  */
 function mapAccessError(err: unknown): unknown {
   if (process.platform === "win32" && (err as { code?: string } | null)?.code === "EBADF") {
-    return mapError(Object.assign(new Error("EACCES"), { code: "EACCES" }));
+    return mapError(Object.assign(new Error("EPERM"), { code: "EPERM" }));
   }
   return mapError(err);
 }
@@ -512,11 +526,7 @@ export class FsFile implements Disposable {
         throw new TypeError(`Invalid seek mode: ${whence}`);
     }
     const target = base + off;
-    if (!Number.isFinite(target) || target < 0) {
-      const err = new TypeError("Invalid argument (os error 22)") as TypeError & { code?: string };
-      err.code = "EINVAL";
-      throw err;
-    }
+    if (!Number.isFinite(target) || target < 0) throw negativeSeek();
     this.#cursor = target;
     return target;
   }
@@ -830,7 +840,7 @@ export function openSync(path: string | URL, options?: OpenOptions): FsFile {
   checkAppendTruncate(o, p);
   let fd: number;
   try {
-    fd = fs.openSync(p, openFlags(o), o.mode ?? 0o666);
+    fd = openFdSync(p, openFlags(o), o.mode ?? 0o666);
   } catch (err) {
     throw mapError(err, "open", p);
   }
@@ -841,9 +851,12 @@ export async function open(path: string | URL, options?: OpenOptions): Promise<F
   const o = resolveOptions(options);
   const p = toPath(path, "open");
   checkAppendTruncate(o, p);
-  const fd = await new Promise<number>((resolve, reject) =>
-    fs.open(p, openFlags(o), o.mode ?? 0o666, (err, fd) => (err ? reject(mapError(err, "open", p)) : resolve(fd)))
-  );
+  let fd: number;
+  try {
+    fd = await openFd(p, openFlags(o), o.mode ?? 0o666);
+  } catch (err) {
+    throw mapError(err, "open", p);
+  }
   return new FsFile(fd, fsFileConstructorKey, !!o.append);
 }
 
