@@ -42,6 +42,9 @@ bun run test:conformance      # upstream denoland/deno tests/unit (pinned tag) a
 bun run spike                 # Bun assumption probes B1–B15 (scripts/bun-spike/)
 ```
 
+`bun run spike` also needs `openssl`: the TLS probes generate a throwaway CA and
+localhost certificate into `.cache/bun-spike/tls/` on first use.
+
 - `test/differential/` files use only `Deno.*` globals and `./_assert.ts`; they run
   under `deno test -A` and `bun test --isolate --preload ./src/polyfill.ts`, and
   any per-test divergence fails. `test/parity/os_errors.ts` compares real OS

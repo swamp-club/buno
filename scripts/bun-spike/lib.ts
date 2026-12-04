@@ -11,7 +11,7 @@
  *   INFO – an observation with no pass/fail expectation (e.g. "replaces roots")
  *   SKIP – not applicable here (platform, missing tool, no network)
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -288,18 +288,55 @@ export function which(bin: string): string | null {
   return Bun.which(bin);
 }
 
-export const fixturesDir = join(import.meta.dir, "fixtures");
+export const repoRoot = join(import.meta.dir, "..", "..");
+
+/**
+ * Throwaway TLS fixtures: a test CA and a localhost leaf it signs. They are
+ * generated with `openssl` on first use into the git-ignored `.cache/`, so no
+ * private key is ever committed.
+ */
+const tlsDir = join(repoRoot, ".cache", "bun-spike", "tls");
 export const fixtures = {
-  caCert: join(fixturesDir, "ca.pem"),
-  cert: join(fixturesDir, "localhost.pem"),
-  key: join(fixturesDir, "localhost-key.pem"),
+  caCert: join(tlsDir, "ca.pem"),
+  cert: join(tlsDir, "localhost.pem"),
+  key: join(tlsDir, "localhost-key.pem"),
 };
 
-export async function readFixture(path: string): Promise<string> {
-  return await Bun.file(path).text();
+function ensureTlsFixtures(): void {
+  if (Object.values(fixtures).every((p) => existsSync(p))) return;
+  const openssl = Bun.which("openssl");
+  if (!openssl) throw new Error("openssl not found on PATH: the spike needs it to generate its TLS fixtures");
+  mkdirSync(join(tlsDir, ".."), { recursive: true });
+  const stage = mkdtempSync(join(tlsDir, "..", "tls-"));
+  const openSsl = (args: string[]) => {
+    const r = Bun.spawnSync([openssl, ...args], { cwd: stage, stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) throw new Error(`openssl ${args[0]} failed: ${r.stderr.toString().trim()}`);
+  };
+  try {
+    openSsl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=buno bun-spike test CA",
+      "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+      "-keyout", "ca-key.pem", "-out", "ca.pem"]);
+    openSsl(["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", "localhost-key.pem", "-out", "localhost.csr"]);
+    writeFileSync(join(stage, "localhost.ext"), [
+      "basicConstraints=CA:FALSE",
+      "keyUsage=critical,digitalSignature,keyEncipherment",
+      "extendedKeyUsage=serverAuth",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1",
+      "",
+    ].join("\n"));
+    openSsl(["x509", "-req", "-in", "localhost.csr", "-CA", "ca.pem", "-CAkey", "ca-key.pem", "-CAcreateserial",
+      "-days", "3650", "-extfile", "localhost.ext", "-out", "localhost.pem"]);
+    rmSync(tlsDir, { recursive: true, force: true });
+    renameSync(stage, tlsDir);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
 }
 
-export const repoRoot = join(import.meta.dir, "..", "..");
+export async function readFixture(path: string): Promise<string> {
+  ensureTlsFixtures();
+  return await Bun.file(path).text();
+}
 
 /** True if an outbound HTTPS request to a well-known host succeeds. */
 export async function hasNetwork(url = "https://example.com/"): Promise<boolean> {

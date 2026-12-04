@@ -128,7 +128,7 @@ jobs:
       - name: Run spike in oven/bun alpine
         run: |
           docker run --rm -v "$PWD:/w" -w /w oven/bun:${BUN_VERSION}-alpine \
-            sh -c "apk add --no-cache git curl >/dev/null && bun install --frozen-lockfile && bun run spike"
+            sh -c "apk add --no-cache git curl openssl >/dev/null && bun install --frozen-lockfile && bun run spike"
 
       - name: Upload spike results
         if: always()
