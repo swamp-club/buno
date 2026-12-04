@@ -21,7 +21,7 @@
 import { type Stats, statSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { errorClassForCode, formatOsErrorMessage, NotFound, pathFromURL } from "./errors.ts";
-import { kill as processKill, signalNumber } from "./process.ts";
+import { checkWindowsKill, kill as processKill, signalNumber } from "./process.ts";
 
 type Stdio = "inherit" | "piped" | "null";
 
@@ -67,9 +67,17 @@ function bunStdio(v: Stdio | undefined, fallback: Stdio): "inherit" | "pipe" | "
   }
 }
 
+/**
+ * On Windows a killed child exits through TerminateProcess(handle, 1), so
+ * Deno reports code 1 and no signal; Bun reports the signal it was sent.
+ */
 function makeStatus(exitCode: number | null, signalCode: string | null): CommandStatus {
   const status = Object.create(null) as CommandStatus;
-  if (signalCode) {
+  if (signalCode && isWindows) {
+    status.success = false;
+    status.code = 1;
+    status.signal = null;
+  } else if (signalCode) {
     const signo = signalNumber(signalCode) ?? 0;
     status.success = false;
     status.code = 128 + signo;
@@ -412,6 +420,7 @@ export class ChildProcess implements AsyncDisposable {
       if (s === undefined) throw new TypeError(`Invalid signal: ${String(signo)}`);
       n = s;
     }
+    checkWindowsKill(this.#proc.pid, n);
     this.#proc.kill(n);
   }
 

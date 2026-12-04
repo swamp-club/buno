@@ -1,5 +1,5 @@
 {
-  "$comment": "Upstream Deno unit conformance manifest (item 46 \u00a77.1). Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime.",
+  "$comment": "Upstream Deno unit conformance manifest (item 46 §7.1). Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime. An optional 'platforms' array (process.platform values) limits an entry to those platforms.",
   "deno": "v2.9.8",
   "repository": "https://github.com/denoland/deno.git",
   "fixtures": [
@@ -294,6 +294,14 @@
           "status": "skip",
           "tag": "permission-model",
           "reason": "denies a capability (never run without a sandbox)"
+        },
+        "utimeSyncLargeNumberSuccess": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "Bun on Windows truncates utime seconds past 2^32 to 32 bits (0x100000001 becomes 1)",
+          "platforms": [
+            "win32"
+          ]
         }
       }
     },
@@ -472,6 +480,11 @@
           "status": "skip",
           "tag": "permission-model",
           "reason": "denies a capability (never run without a sandbox)"
+        },
+        "envCaseInsensitive": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "Windows only: Bun folds environment names with full Unicode case mapping (µ and Μ, ǅ and Ǆ collide), while Windows and Deno leave them distinct"
         }
       }
     },
@@ -534,6 +547,11 @@
           "status": "expected-fail",
           "tag": "not-supported",
           "reason": "uses FsFile.lock, which arrives in Phase 2 (item 29)"
+        },
+        "rejectBatAndCmdFiles": {
+          "status": "expected-fail",
+          "tag": "not-supported",
+          "reason": "Windows only: Bun refuses to spawn .bat/.cmd files without a shell (CVE-2024-27980) and buno does not yet port Rust's batch-file argument escaping; Swamp runs its batch scripts through cmd.exe"
         }
       }
     },

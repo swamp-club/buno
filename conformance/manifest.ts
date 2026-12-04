@@ -30,9 +30,14 @@ export const EXPECTED_FAIL_TAGS: readonly ExpectedFailTag[] = [
   "bun-runtime",
 ];
 
+export type Platform = "linux" | "darwin" | "win32";
+
+export const PLATFORMS: readonly Platform[] = ["linux", "darwin", "win32"];
+
+/** `platforms` limits a rule to those `process.platform` values (default: all). */
 export type TestRule =
-  | { status: "skip"; tag: SkipTag; reason?: string }
-  | { status: "expected-fail"; tag: ExpectedFailTag; reason?: string };
+  | { status: "skip"; tag: SkipTag; reason?: string; platforms?: Platform[] }
+  | { status: "expected-fail"; tag: ExpectedFailTag; reason?: string; platforms?: Platform[] };
 
 export interface FileEntry {
   subsystem: string;
@@ -55,7 +60,9 @@ export interface Manifest {
  * `Object.prototype` member and be treated as a skip entry.
  */
 export function ruleFor(entry: FileEntry, name: string): TestRule | undefined {
-  return Object.hasOwn(entry.tests, name) ? entry.tests[name] : undefined;
+  const rule = Object.hasOwn(entry.tests, name) ? entry.tests[name] : undefined;
+  if (rule?.platforms && !rule.platforms.includes(process.platform as Platform)) return undefined;
+  return rule;
 }
 
 /** Returns a list of schema problems (empty when valid). */
@@ -74,6 +81,15 @@ export function validateManifest(m: Manifest): string[] {
       }
     }
     for (const [name, rule] of Object.entries(e.tests ?? {})) {
+      if (rule.platforms !== undefined) {
+        if (!Array.isArray(rule.platforms) || rule.platforms.length === 0) {
+          problems.push(`${file} › ${name}: platforms must be a non-empty array`);
+        } else {
+          for (const p of rule.platforms) {
+            if (!PLATFORMS.includes(p)) problems.push(`${file} › ${name}: bad platform ${p}`);
+          }
+        }
+      }
       if (rule.status === "skip") {
         if (!SKIP_TAGS.includes(rule.tag)) problems.push(`${file} › ${name}: bad skip tag ${rule.tag}`);
       } else if (rule.status === "expected-fail") {

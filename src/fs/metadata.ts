@@ -58,7 +58,7 @@ export function toFileInfo(s: fs.Stats): FileInfo {
     gid: unix ? s.gid : null,
     rdev: unix ? s.rdev : null,
     blksize: unix ? s.blksize : null,
-    blocks: unix ? s.blocks : null,
+    blocks: s.blocks,
     isBlockDevice: unix ? s.isBlockDevice() : null,
     isCharDevice: unix ? s.isCharacterDevice() : null,
     isFifo: unix ? s.isFIFO() : null,
@@ -86,14 +86,16 @@ export async function lstat(path: string | URL): Promise<FileInfo> {
   return toFileInfo(await async(() => fs.promises.lstat(p), "lstat", p));
 }
 
+// Windows chmod does not follow symlinks, so Deno resolves the path first.
+
 export function chmodSync(path: string | URL, mode: number): void {
   const p = toPath(path, "chmod");
-  sync(() => fs.chmodSync(p, mode), "chmod", p);
+  sync(() => fs.chmodSync(isWindows ? fs.realpathSync(p) : p, mode), "chmod", p);
 }
 
 export async function chmod(path: string | URL, mode: number): Promise<void> {
   const p = toPath(path, "chmod");
-  await async(() => fs.promises.chmod(p, mode), "chmod", p);
+  await async(async () => fs.promises.chmod(isWindows ? await fs.promises.realpath(p) : p, mode), "chmod", p);
 }
 
 export function chownSync(path: string | URL, uid: number | null, gid: number | null): void {

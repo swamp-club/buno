@@ -118,22 +118,38 @@ export function umask(mask?: number): number {
 // ---------------------------------------------------------------------------
 // Signals
 
-/** Signals deno_signals refuses to bind (signal-hook's FORBIDDEN set). */
-const FORBIDDEN_SIGNALS = new Set(["SIGKILL", "SIGSTOP", "SIGILL", "SIGFPE", "SIGSEGV"]);
+/**
+ * Signals deno_signals refuses to bind: signal-hook's FORBIDDEN set, plus
+ * SIGKILL and SIGABRT on Windows (ext/signals/lib.rs `is_forbidden`).
+ */
+const FORBIDDEN_SIGNALS = new Set(
+  isWindows ? ["SIGKILL", "SIGABRT"] : ["SIGKILL", "SIGSTOP", "SIGILL", "SIGFPE", "SIGSEGV"],
+);
 
+/** deno_signals' Windows table (ext/signals/dict.rs; SIGABRT is the CRT's 22). */
 const WINDOWS_SIGNALS: Readonly<Record<string, number>> = {
+  SIGHUP: 1,
   SIGINT: 2,
-  SIGILL: 4,
-  SIGFPE: 8,
+  SIGQUIT: 3,
   SIGKILL: 9,
-  SIGSEGV: 11,
   SIGTERM: 15,
   SIGBREAK: 21,
   SIGABRT: 22,
-  SIGQUIT: 3,
-  SIGHUP: 1,
   SIGWINCH: 28,
 };
+
+/** Signals Deno's Windows `kill` sends (all as TerminateProcess). */
+const WINDOWS_KILL_SIGNALS = new Set([2, 3, 9, 15, 22]);
+
+/**
+ * Deno's Windows `kill` checks (ext/process/lib.rs): only signals it maps to
+ * TerminateProcess, reported by number, then a positive pid.
+ */
+export function checkWindowsKill(pid: number, signal: number): void {
+  if (!isWindows || signal === 0) return;
+  if (!WINDOWS_KILL_SIGNALS.has(signal)) throw new TypeError(`Invalid signal: ${signal}`);
+  if (pid <= 0) throw new TypeError("Invalid pid");
+}
 
 /** Aliases deno_signals accepts that `os.constants.signals` may omit. */
 const SIGNAL_ALIASES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -255,6 +271,7 @@ export function kill(pid: number, signo: string | number = "SIGTERM"): void {
     if (n === undefined) throw new TypeError(`Invalid signal: ${String(signo)}`);
     signal = n;
   }
+  checkWindowsKill(pid, signal);
   try {
     process.kill(pid, signal);
   } catch (err) {

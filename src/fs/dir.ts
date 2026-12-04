@@ -86,14 +86,50 @@ export async function remove(path: string | URL, options: RemoveOptions = {}): P
   }, "remove", p);
 }
 
+/**
+ * Rust renames with POSIX semantics on Windows: a directory replaces an
+ * empty directory, and a non-empty one fails with ERROR_DIR_NOT_EMPTY
+ * ("The directory is not empty. (os error 145)"). libuv's MoveFileExW
+ * refuses both with EPERM. Returns the error to raise instead, `"retry"`
+ * once an empty target directory is removed, or `undefined` to keep `err`.
+ */
+function windowsDirRename(err: unknown, from: string, to: string): unknown {
+  const code = (err as { code?: string } | null)?.code;
+  if (!isWindows || (code !== "EPERM" && code !== "EACCES")) return undefined;
+  try {
+    if (!fs.lstatSync(from).isDirectory() || !fs.lstatSync(to).isDirectory()) return undefined;
+    if (fs.readdirSync(to).length > 0) return Object.assign(new Error("ENOTEMPTY"), { code: "ENOTEMPTY" });
+    fs.rmdirSync(to);
+    return "retry";
+  } catch {
+    return undefined;
+  }
+}
+
 export function renameSync(oldpath: string | URL, newpath: string | URL): void {
   const [from, to] = toPathPair(oldpath, newpath, "rename");
-  sync(() => fs.renameSync(from, to), "rename", from, to);
+  sync(() => {
+    try {
+      fs.renameSync(from, to);
+    } catch (err) {
+      const instead = windowsDirRename(err, from, to);
+      if (instead === "retry") return fs.renameSync(from, to);
+      throw instead ?? err;
+    }
+  }, "rename", from, to);
 }
 
 export async function rename(oldpath: string | URL, newpath: string | URL): Promise<void> {
   const [from, to] = toPathPair(oldpath, newpath, "rename");
-  await async(() => fs.promises.rename(from, to), "rename", from, to);
+  await async(async () => {
+    try {
+      await fs.promises.rename(from, to);
+    } catch (err) {
+      const instead = windowsDirRename(err, from, to);
+      if (instead === "retry") return await fs.promises.rename(from, to);
+      throw instead ?? err;
+    }
+  }, "rename", from, to);
 }
 
 /**
