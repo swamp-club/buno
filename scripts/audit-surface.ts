@@ -135,11 +135,6 @@ const EXPECTED: Record<string, string> = {
   // Phase 2
   "missing:serve": P2,
   "missing:upgradeWebSocket": P2,
-  "missing:connect": P2,
-  "missing:listen": P2,
-  "missing:connectTls": P2,
-  "missing:listenTls": P2,
-  "missing:startTls": P2,
   "missing:HttpClient": P2,
   "missing:createHttpClient": P2,
   "missing:watchFs": P2,
