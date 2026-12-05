@@ -125,6 +125,47 @@ Deno.test("the upgrade response and the socket before open", async () => {
   }
 });
 
+Deno.test("server close(): CLOSING until a later close event; queued sends go out first; later sends are dropped", async () => {
+  const seen: unknown[] = [];
+  let serverClosed!: Promise<void>;
+  const server = listen((req) => {
+    const { socket, response } = Deno.upgradeWebSocket(req);
+    serverClosed = new Promise((resolve) => {
+      socket.onclose = () => {
+        seen.push(["close event", socket.readyState]);
+        // Neither throws on a closed socket.
+        socket.send("after closed");
+        socket.close();
+        resolve();
+      };
+    });
+    socket.onopen = () => {
+      socket.send("s1");
+      // The Blob is read asynchronously; it and the sends behind it precede the Close frame.
+      socket.send(new Blob(["blob"]));
+      socket.send(new Uint8Array([1, 2]));
+      socket.send("s2");
+      socket.close(1000, "done");
+      seen.push(["after close()", socket.readyState]);
+      socket.send("dropped");
+      queueMicrotask(() => seen.push(["microtask", socket.readyState]));
+    };
+    return response;
+  });
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.addr.port}/`);
+    ws.binaryType = "arraybuffer";
+    const messages: unknown[] = [];
+    ws.onmessage = (e) => messages.push(typeof e.data === "string" ? e.data : [...new Uint8Array(e.data as ArrayBuffer)]);
+    assertEquals(await closed(ws), [1000, "done", true]);
+    await serverClosed;
+    assertEquals(messages, ["s1", [98, 108, 111, 98], [1, 2], "s2"]);
+    assertEquals(seen, [["after close()", 2], ["microtask", 2], ["close event", 3]]);
+  } finally {
+    await server.shutdown();
+  }
+});
+
 Deno.test("text and binary echo; server-initiated close code", async () => {
   const { server, sockets, url } = echoServer();
   try {

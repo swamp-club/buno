@@ -239,6 +239,18 @@ describe("global patches", () => {
       expect(environmentProxy(new URL("ws://other.example/"))).toBe("http://proxy:1");
       process.env.NO_PROXY = "*";
       expect(environmentProxy(new URL("ws://other.example/"))).toBeUndefined();
+      // An empty variable counts as unset (measured on Deno): the lower-case
+      // one and ALL_PROXY still apply.
+      process.env.NO_PROXY = "";
+      process.env.HTTP_PROXY = "";
+      process.env.HTTPS_PROXY = "";
+      process.env.ALL_PROXY = "http://all-proxy:3";
+      expect(environmentProxy(new URL("ws://other.example/"))).toBe("http://all-proxy:3");
+      expect(environmentProxy(new URL("wss://other.example/"))).toBe("http://all-proxy:3");
+      process.env.http_proxy = "http://lower-proxy:4";
+      expect(environmentProxy(new URL("ws://other.example/"))).toBe("http://lower-proxy:4");
+      process.env.no_proxy = "other.example";
+      expect(environmentProxy(new URL("ws://other.example/"))).toBeUndefined();
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);

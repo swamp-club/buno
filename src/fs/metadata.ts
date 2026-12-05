@@ -117,10 +117,15 @@ export async function utime(path: string | URL, atime: number | Date, mtime: num
   await async(() => fs.promises.utimes(p, toSeconds(atime), toSeconds(mtime)), "utime", p);
 }
 
-/** Deno's `coerceLen`: `null`, `undefined`, and negatives become 0. */
+/**
+ * Deno's `coerceLen`, then its op's conversion of the number to a `u64`:
+ * `null`, `undefined`, negatives and `NaN` become 0, and a fraction is
+ * dropped (measured on 2.9.8: `truncate(1.9)` leaves 1 byte). node:fs would
+ * throw a `RangeError` for anything but an integer.
+ */
 export function coerceLen(len: number | undefined | null): number {
-  if (len == null || len < 0) return 0;
-  return len;
+  if (len == null || len < 0 || Number.isNaN(len)) return 0;
+  return typeof len === "number" ? Math.trunc(len) : len;
 }
 
 /** Deno truncates without following a final symlink (`O_NOFOLLOW` → `FilesystemLoop`). */

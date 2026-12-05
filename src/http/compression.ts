@@ -15,9 +15,13 @@
  * body is streamed chunked, as in Deno; over HTTP/2 Deno also sends the
  * compressed `content-length` and buno does not.
  *
- * Known difference: Deno leaves a body of known length under 64 bytes
+ * Known differences: Deno leaves a body of known length under 64 bytes
  * uncompressed. A Bun `Response` does not expose its body's length without
  * reading it, so buno compresses those too (clients decode them as usual).
+ * And Bun keeps the `text/plain;charset=utf-8` a string body implies off
+ * `response.headers` (it adds the header when it sends the string), so a
+ * string body is compressed only with an explicit `content-type`; Deno
+ * compresses it either way.
  */
 
 /**
@@ -243,7 +247,7 @@ function preferredEncoding(acceptEncoding: string | null): "br" | "gzip" | undef
 
 /** The response to send: `response` itself, or a compressed copy. */
 export function maybeCompress(request: Request, response: Response): Response {
-  if (response.body === null || request.method === "HEAD") return response;
+  if (request.method === "HEAD") return response;
   const h = response.headers;
   if (h.has("content-encoding") || h.has("content-range")) return response;
   if (/(^|,)\s*no-transform\s*(,|$)/i.test(h.get("cache-control") ?? "")) return response;
@@ -251,6 +255,11 @@ export function maybeCompress(request: Request, response: Response): Response {
   const encoding = preferredEncoding(request.headers.get("accept-encoding"));
   if (!encoding) return response;
   if (h.get("content-length") === "0") return response;
+  // Read `body` only now: once it has been read, Bun no longer sends the
+  // content-type a string body implies (the response would go out as
+  // `application/octet-stream`). Here the type is in the headers.
+  const body = response.body;
+  if (body === null) return response;
 
   const headers = new Headers(h);
   headers.delete("content-length");
@@ -261,7 +270,7 @@ export function maybeCompress(request: Request, response: Response): Response {
   const etag = headers.get("etag");
   if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`);
   const format = (encoding === "br" ? "brotli" : "gzip") as ConstructorParameters<typeof CompressionStream>[0];
-  return new Response(response.body.pipeThrough(new CompressionStream(format)), {
+  return new Response(body.pipeThrough(new CompressionStream(format)), {
     status: response.status,
     statusText: response.statusText,
     headers,

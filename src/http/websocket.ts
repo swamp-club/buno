@@ -29,11 +29,14 @@
  *   `WebSocket.prototype`), with `readyState` 0 until open, `protocol`, `url`
  *   and `extensions` all `""` (also after open), `binaryType`
  *   `"arraybuffer"`, `bufferedAmount` 0.
- * - `send()` when not open throws `DOMException("'readyState' not OPEN",
- *   "InvalidStateError")`; `close()` does not validate the code on the server
- *   side, a reason over 123 bytes throws `DOMException("The close reason may
- *   not be longer than 123 bytes", "SyntaxError")`, and `close()` before open
- *   moves to CLOSING.
+ * - `send()` before open throws `DOMException("'readyState' not OPEN",
+ *   "InvalidStateError")`; on a closing or closed socket it does nothing.
+ *   `close()` does not validate the code on the server side, a reason over
+ *   123 bytes throws `DOMException("The close reason may not be longer than
+ *   123 bytes", "SyntaxError")`, and `close()` before open moves to CLOSING.
+ * - `close()` returns with `readyState` CLOSING; the `close` event follows
+ *   later, never from inside the call. What was sent before it (a `Blob`
+ *   still being read included) is delivered ahead of the Close frame.
  * - Messages are `MessageEvent`s with `origin` `""`; closes are `CloseEvent`s.
  * - `idleTimeout` (seconds, default 30, `0` disables): after half of it
  *   without traffic the server pings; without an answer within the other
@@ -111,6 +114,8 @@ export class ServerWebSocketAdapter extends EventTarget {
     idleTimeout: number;
     idleTimer: ReturnType<typeof setTimeout> | undefined;
     closeRequest: [number | undefined, string | undefined] | undefined;
+    /** `ws.close()` is running: Bun calls its `close` handler from inside it. */
+    closingBun: boolean;
     sendChain: Promise<void> | undefined;
     handlers: Record<string, { fn: Handler; listener: EventListener } | undefined>;
   };
@@ -130,6 +135,7 @@ export class ServerWebSocketAdapter extends EventTarget {
       idleTimeout,
       idleTimer: undefined,
       closeRequest: undefined,
+      closingBun: false,
       sendChain: undefined,
       handlers: {},
     };
@@ -167,7 +173,9 @@ export class ServerWebSocketAdapter extends EventTarget {
 
   send(data: string | ArrayBufferLike | ArrayBufferView | Blob): void {
     const s = this[kInternal];
-    if (s.state !== OPEN) throw new DOMException("'readyState' not OPEN", "InvalidStateError");
+    if (s.state === CONNECTING) throw new DOMException("'readyState' not OPEN", "InvalidStateError");
+    // Deno drops a send on a closing or closed socket without an error.
+    if (s.state !== OPEN) return;
     const ws = s.ws!;
     const write = (payload: string | Uint8Array) => {
       try {
@@ -215,7 +223,10 @@ export class ServerWebSocketAdapter extends EventTarget {
       return;
     }
     s.state = CLOSING;
-    closeBun(s.ws!, code, reason);
+    const ws = s.ws!;
+    // Sends still queued behind a Blob go out before the Close frame.
+    if (s.sendChain) void s.sendChain.then(() => closeBun(ws, code, reason));
+    else closeBun(ws, code, reason);
   }
 
   get onopen(): Handler {
@@ -270,6 +281,9 @@ function toPayload(data: string | ArrayBufferLike | ArrayBufferView): string | U
 }
 
 function closeBun(ws: ServerWebSocket<BunSocketData>, code: number | undefined, reason: string | undefined): void {
+  const s = ws.data.adapter[kInternal];
+  const outer = s.closingBun;
+  s.closingBun = true;
   try {
     // `close()` without a code sends a Close frame without one, as Deno does
     // (the peer sees 1005); Bun's `ws.close()` would send 1000, `close(0)` none.
@@ -277,6 +291,8 @@ function closeBun(ws: ServerWebSocket<BunSocketData>, code: number | undefined, 
     else ws.close(code, reason);
   } catch {
     // Already closed.
+  } finally {
+    s.closingBun = outer;
   }
 }
 
@@ -393,10 +409,18 @@ export function socketDrain(_ws: ServerWebSocket<BunSocketData>): void {}
 export function socketClosed(ws: ServerWebSocket<BunSocketData>, code: number, reason: string): void {
   const target = ws.data.adapter;
   const s = target[kInternal];
-  // Bun reports a Close frame without a status code as 0; Deno (per the spec) as 1005.
-  if (code === 0) code = 1005;
   if (s.idleTimer !== undefined) clearTimeout(s.idleTimer);
   s.idleTimer = undefined;
+  if (s.closingBun) {
+    // Bun runs this handler inside `ws.close()`. Deno's `close` event comes
+    // once the peer has answered the Close frame: after `close()` has
+    // returned and the caller's microtasks have run, with `readyState`
+    // CLOSING until then. So the socket's own close is handled in a later task.
+    setTimeout(() => socketClosed(ws, code, reason), 0);
+    return;
+  }
+  // Bun reports a Close frame without a status code as 0; Deno (per the spec) as 1005.
+  if (code === 0) code = 1005;
   if (s.disposed || s.state === CLOSED) {
     s.state = CLOSED;
     return;

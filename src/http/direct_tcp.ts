@@ -16,6 +16,15 @@
  * sends, and decodes a `gzip`/`deflate`/`br` response body as `fetch` (and
  * Deno) do, keeping the `content-encoding` header.
  *
+ * The URL's credentials (`http://user:pass@host/`) go out as Basic auth, as
+ * in Deno and in Bun's own `fetch` (which would take them from the URL, but
+ * the URL fetched here names the endpoint), unless the caller set an
+ * `Authorization` header; the response's `url` keeps them and the request
+ * target does not. The `text/plain;charset=UTF-8` of a string body passed in
+ * `init` is set here too: Bun keeps it off `Request.headers` and adds it only
+ * when it sends the string itself. (Known difference: the string body of a
+ * `Request` input is sent as a stream, without a content-type.)
+ *
  * Bun resolves an absolute redirect to the original authority through DNS,
  * so redirects are fetched manually and each hop is re-issued against the
  * endpoint here. A cross-origin hop drops `authorization`, `cookie` and
@@ -27,7 +36,7 @@
  * here); a streaming `init` body cannot be replayed (as in Deno).
  */
 
-import type { ClientSettings } from "./client.ts";
+import { type ClientSettings, urlBasicAuth } from "./client.ts";
 
 type Body = ConstructorParameters<typeof Response>[0];
 type NativeFetch = (input: string | URL | Request, init?: RequestInit & Record<string, unknown>) => Promise<Response>;
@@ -46,10 +55,19 @@ function reusableBody(body: unknown): boolean {
     ArrayBuffer.isView(body) || body instanceof Blob || body instanceof FormData || body instanceof URLSearchParams;
 }
 
-/** `url` without its fragment, as a response's `url` and a request target are. */
+/** `url` without its fragment, as a response's `url` is. */
 function withoutFragment(url: URL): string {
   const u = new URL(url);
   u.hash = "";
+  return u.href;
+}
+
+/** An absolute-form request target: `url` without its fragment and credentials. */
+function requestTarget(url: URL): string {
+  const u = new URL(url);
+  u.hash = "";
+  u.username = "";
+  u.password = "";
   return u.href;
 }
 
@@ -100,7 +118,7 @@ async function absoluteFormRequest(
     const ct = req0.headers.get("content-type");
     if (ct && !headers.has("content-type")) outHeaders["content-type"] = ct;
   }
-  const target = withoutFragment(url);
+  const target = requestTarget(url);
   return await new Promise<Response>((resolve, reject) => {
     const req = http.request({
       host: direct.hostname,
@@ -156,6 +174,10 @@ export async function directFetch(
   if (url.protocol !== "http:" && url.protocol !== "https:") return nativeFetch(request);
   let method = request.method;
   const headers = new Headers(request.headers);
+  // Bun leaves the type a string body implies out of `request.headers`.
+  if (typeof init.body === "string" && !headers.has("content-type")) {
+    headers.set("content-type", "text/plain;charset=UTF-8");
+  }
   // A `Request` input's body (when `init` gives none) is kept as a tee for a
   // 307/308 hop; a body passed in `init` (which replaces a `Request`'s) can
   // be resent when it is reusable.
@@ -178,6 +200,8 @@ export async function directFetch(
 
   for (let hop = 0;; hop++) {
     headers.set("host", url.host);
+    const auth = urlBasicAuth(url);
+    if (auth !== undefined && !headers.has("authorization")) headers.set("authorization", auth);
     let res: Response;
     if (url.protocol === "https:") {
       res = await absoluteFormRequest(url, direct, method, headers, body, request.signal);

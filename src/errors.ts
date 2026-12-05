@@ -452,6 +452,18 @@ function isErrnoLike(err: unknown): err is ErrnoLike {
 }
 
 /**
+ * `setRaw` on something that is not a terminal. Measured on Deno 2.9.8
+ * (Linux), for `Deno.stdin` and for an `FsFile`: `BadResource` "ENOTTY: Not a
+ * typewriter", the errno's name and its description; other Unix systems
+ * describe ENOTTY as "Inappropriate ioctl for device". Windows has no such
+ * errno there, so it keeps the mapped OS error.
+ */
+export function notATerminal(): Error {
+  if (process.platform === "win32") return mapError(Object.assign(new Error("ENOTTY"), { code: "ENOTTY" })) as Error;
+  return new BadResource(`ENOTTY: ${process.platform === "linux" ? "Not a typewriter" : "Inappropriate ioctl for device"}`);
+}
+
+/**
  * Translates a Node/Bun `ErrnoException` into the error Deno would throw for
  * the same failure. Errors that are not errno exceptions (including errors
  * that are already `Deno.errors.*`) are returned unchanged.

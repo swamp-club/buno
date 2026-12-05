@@ -13,7 +13,7 @@
 
 import * as fs from "node:fs";
 import * as tty from "node:tty";
-import { BadResource, mapError } from "./errors.ts";
+import { BadResource, mapError, notATerminal } from "./errors.ts";
 
 const READ_CHUNK = 64 * 1024;
 
@@ -160,11 +160,11 @@ export class Stdin {
 
   setRaw(mode: boolean, _options?: { cbreak?: boolean }): void {
     if (!isTerminalFd(this.#rid)) {
-      throw mapError(Object.assign(new Error("ENOTTY"), { code: "ENOTTY" }));
+      throw notATerminal();
     }
     const stdin = process.stdin as unknown as { setRawMode?: (m: boolean) => void };
     if (typeof stdin.setRawMode !== "function") {
-      throw mapError(Object.assign(new Error("ENOTTY"), { code: "ENOTTY" }));
+      throw notATerminal();
     }
     stdin.setRawMode(!!mode);
   }

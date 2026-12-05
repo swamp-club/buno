@@ -108,6 +108,54 @@ Deno.test("direct TCP: Host and url keep the original authority", async () => {
   }
 });
 
+Deno.test("poolMaxIdlePerHost: 0 (no pooling) and a very large count still fetch", async () => {
+  const server = listen(() => new Response("ok"));
+  try {
+    for (const poolMaxIdlePerHost of [0, 1, 1e9]) {
+      using client = Deno.createHttpClient({ poolMaxIdlePerHost });
+      for (let i = 0; i < 2; i++) {
+        const r = await fetch(`http://127.0.0.1:${server.addr.port}/`, { client });
+        assertStrictEquals(await r.text(), "ok", `poolMaxIdlePerHost ${poolMaxIdlePerHost}`);
+      }
+    }
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("direct TCP: URL credentials become Basic auth; a string body has its content-type", async () => {
+  const server = listen(async (req) => {
+    if (new URL(req.url).pathname === "/away") return Response.redirect("http://other.invalid/z", 302);
+    // The path, not `req.url`: Bun.serve rebuilds an absolute-form `https:` target as `http:`.
+    const u = new URL(req.url);
+    return Response.json({
+      url: `${u.host}${u.pathname}`,
+      auth: req.headers.get("authorization"),
+      type: req.headers.get("content-type")?.toLowerCase() ?? null,
+      body: await req.text(),
+    });
+  });
+  const client = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: "127.0.0.1", port: server.addr.port } });
+  try {
+    let r = await fetch("http://user:p%40w@swamp.invalid/z", { client });
+    assertStrictEquals(r.url, "http://user:p%40w@swamp.invalid/z");
+    assertEquals(await r.json(), { url: "swamp.invalid/z", auth: "Basic dXNlcjpwQHc=", type: null, body: "" });
+    r = await fetch("https://user:pw@swamp.invalid/z", { client, method: "POST", body: "text" });
+    assertEquals(await r.json(), {
+      url: "swamp.invalid/z",
+      auth: "Basic dXNlcjpwdw==",
+      type: "text/plain;charset=utf-8",
+      body: "text",
+    });
+    // Credentials are not carried to another origin.
+    r = await fetch("http://user:pw@swamp.invalid/away", { client });
+    assertEquals(await r.json(), { url: "other.invalid/z", auth: null, type: null, body: "" });
+  } finally {
+    client.close();
+    await server.shutdown();
+  }
+});
+
 Deno.test("direct TCP: a FormData body arrives with a matching boundary, also after a 307", async () => {
   const server = listen(async (req) => {
     if (new URL(req.url).pathname === "/redirect") {

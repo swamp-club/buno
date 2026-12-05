@@ -284,3 +284,40 @@ Deno.test("close cancels an unawaited read", async () => {
     Deno.removeSync(p);
   }
 });
+
+Deno.test("truncate drops a fraction; NaN and negatives truncate to 0", async () => {
+  const p = await tempFile();
+  try {
+    const sizes: number[] = [];
+    for (const len of [1.9, 3.2, NaN, -0.5]) {
+      Deno.writeTextFileSync(p, "0123456789");
+      Deno.truncateSync(p, len);
+      sizes.push(Deno.statSync(p).size);
+      Deno.writeTextFileSync(p, "0123456789");
+      await Deno.truncate(p, len);
+      sizes.push(Deno.statSync(p).size);
+      Deno.writeTextFileSync(p, "0123456789");
+      using f = Deno.openSync(p, { write: true });
+      f.truncateSync(len);
+      sizes.push(f.statSync().size);
+      await f.truncate(9);
+      await f.truncate(len);
+      sizes.push(f.statSync().size);
+    }
+    assertEquals(sizes, [1, 1, 1, 1, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0]);
+  } finally {
+    Deno.removeSync(p);
+  }
+});
+
+Deno.test({ name: "setRaw on a file that is not a terminal", ignore: Deno.build.os === "windows" }, async () => {
+  const p = await tempFile();
+  try {
+    using f = await Deno.open(p);
+    assertStrictEquals(f.isTerminal(), false);
+    const err = assertThrows(() => f.setRaw(true), Deno.errors.BadResource) as Error;
+    assert(err.message.startsWith("ENOTTY: "), err.message);
+  } finally {
+    Deno.removeSync(p);
+  }
+});

@@ -132,6 +132,25 @@ function ownEntries(o: Record<string, unknown>): [string, unknown][] {
   return out;
 }
 
+/** How Deno's op names a value that is not the string it expects (measured on 2.9.8). */
+function serdeKind(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  switch (typeof value) {
+    case "number":
+      return "Number";
+    case "boolean":
+      return "Boolean";
+    case "undefined":
+    case "symbol":
+    case "bigint":
+    case "function":
+      return typeof value;
+    default:
+      return value instanceof Date ? "Date" : "unknown";
+  }
+}
+
 function prepare(command: string | URL, options: CommandOptions | undefined): Prepared {
   const o = options ?? {};
   const original = command instanceof URL ? pathFromURL(command) : String(command);
@@ -150,7 +169,15 @@ function prepare(command: string | URL, options: CommandOptions | undefined): Pr
   }
   if (o.env) {
     const extra = ownEntries(o.env);
-    for (let i = 0; i < extra.length; i++) env[extra[i]![0]] = String(extra[i]![1]);
+    for (let i = 0; i < extra.length; i++) {
+      const value = extra[i]![1];
+      // Deno's op takes strings only; `String(undefined)` would hand the
+      // child the text "undefined" for `env: { KEY: maybeUnset }`.
+      if (typeof value !== "string") {
+        throw new TypeError(`serde_v8 error: invalid type; expected: string, got: ${serdeKind(value)}`);
+      }
+      env[extra[i]![0]] = value;
+    }
   }
   let resolved = original;
   if (!/[\\/]/.test(original)) {
@@ -159,9 +186,10 @@ function prepare(command: string | URL, options: CommandOptions | undefined): Pr
     const PATH = env.PATH ?? env.Path ?? process.env.PATH ?? process.env.Path;
     const found = Bun.which(original, { PATH, cwd });
     if (found) resolved = found;
-  } else if (cwd !== undefined && !isAbsolute(original)) {
-    // A relative path with a separator is relative to the child's cwd.
-    resolved = resolvePath(cwd, original);
+  } else if (!isAbsolute(original)) {
+    // A relative path with a separator is relative to the child's cwd (ours
+    // without a `cwd` option); Deno spawns, and reports, the absolute path.
+    resolved = cwd !== undefined ? resolvePath(cwd, original) : resolvePath(original);
   }
   const cmd: string[] = [resolved];
   for (let i = 0; i < rawArgs.length; i++) cmd[cmd.length] = String(rawArgs[i]);
@@ -262,16 +290,15 @@ export class ReadableStreamWithCollectors extends ReadableStream<Uint8Array> {
 async function collect(stream: { getReader(): unknown }): Promise<Uint8Array<ArrayBuffer>> {
   const chunks: Uint8Array[] = [];
   let total = 0;
+  // The reader is kept, as Deno keeps it: a collected stream stays locked, so
+  // a second `output()` (or `text()`, `bytes()`...) throws instead of
+  // resolving with nothing.
   const reader = stream.getReader() as ReadableStreamDefaultReader<Uint8Array>;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  } finally {
-    reader.releaseLock();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
   }
   const out = new Uint8Array(total);
   let off = 0;

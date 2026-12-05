@@ -35,7 +35,7 @@
 
 import * as fs from "node:fs";
 import * as tty from "node:tty";
-import { BadResource, Interrupted, mapError } from "../errors.ts";
+import { BadResource, Interrupted, mapError, notATerminal } from "../errors.ts";
 import * as locks from "./lock.ts";
 import { openFd, openFdSync, openFlags, type OpenOptions, toPath, toSeconds } from "./_util.ts";
 import { coerceLen, type FileInfo, toFileInfo } from "./metadata.ts";
@@ -788,7 +788,7 @@ export class FsFile implements Disposable {
   setRaw(mode: boolean, _options?: { cbreak?: boolean }): void {
     const fd = this.#check();
     if (!tty.isatty(fd)) {
-      throw mapError(Object.assign(new Error("ENOTTY"), { code: "ENOTTY" }));
+      throw notATerminal();
     }
     // A fresh tty.ReadStream starts in normal mode, so `setRawMode(false)` on
     // a new one is a no-op and would leave the terminal raw. The stream uses

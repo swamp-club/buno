@@ -502,6 +502,18 @@ Deno.test("an aborted signal stops abruptly: in-flight responses and WebSockets 
   await server.finished;
 });
 
+Deno.test("automaticCompression keeps the content-type a string body implies", async () => {
+  const body = "a".repeat(1000);
+  const server = listen(() => new Response(body), { automaticCompression: true });
+  try {
+    const r = await fetch(`http://127.0.0.1:${port(server)}/`, { headers: { "accept-encoding": "gzip" } });
+    assertStrictEquals(await r.text(), body);
+    assertStrictEquals(r.headers.get("content-type")?.toLowerCase(), "text/plain;charset=utf-8");
+  } finally {
+    await server.shutdown();
+  }
+});
+
 Deno.test("automaticCompression: opt-in, br over gzip, rules for skipping", async () => {
   const body = "a".repeat(1000);
   const server = listen((req) => {

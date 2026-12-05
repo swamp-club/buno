@@ -20,7 +20,7 @@
  */
 
 import { NotSupported } from "../errors.ts";
-import { checkSupported, clientSettings, type HttpClient } from "../http/client.ts";
+import { checkSupported, clientSettings, type HttpClient, urlBasicAuth } from "../http/client.ts";
 
 interface DenoWebSocketOptions {
   headers?: ConstructorParameters<typeof Headers>[0];
@@ -30,8 +30,13 @@ interface DenoWebSocketOptions {
 
 let installed: { previous: PropertyDescriptor | undefined; patched: typeof WebSocket } | undefined;
 
+/**
+ * An environment variable, upper-case name first. An empty value counts as
+ * unset, as in Deno (measured): `HTTPS_PROXY=` leaves `https_proxy` and
+ * `ALL_PROXY` in effect.
+ */
 function env(name: string): string | undefined {
-  return process.env[name] ?? process.env[name.toLowerCase()] ?? undefined;
+  return process.env[name] || process.env[name.toLowerCase()] || undefined;
 }
 
 /** An IPv4 or IPv6 address as bytes (4 or 16), or `undefined` for anything else. */
@@ -124,17 +129,6 @@ export function environmentProxy(url: URL): string | undefined {
   return withScheme;
 }
 
-/** Percent-decodes URL userinfo, leaving escapes that do not decode (`%zz`, a lone `%C3`) as they are. */
-function decodeLenient(text: string): string {
-  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run;
-    }
-  });
-}
-
 function isOptionsObject(v: unknown): v is DenoWebSocketOptions {
   return v !== null && typeof v === "object" && !Array.isArray(v) && !(Symbol.iterator in (v as object));
 }
@@ -168,13 +162,10 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
   }
   // Deno sends URL credentials as Basic auth and strips them from `url`.
   let plainUrl = urlArg instanceof URL ? urlArg : String(urlArg);
-  if (url.username || url.password) {
+  const auth = urlBasicAuth(url);
+  if (auth !== undefined) {
     headers ??= new Headers();
-    if (!headers.has("authorization")) {
-      // Base64 of the UTF-8 bytes, as Deno sends it (`btoa` rejects non-Latin-1 text).
-      const credentials = `${decodeLenient(url.username)}:${decodeLenient(url.password)}`;
-      headers.set("authorization", `Basic ${Buffer.from(credentials, "utf8").toString("base64")}`);
-    }
+    if (!headers.has("authorization")) headers.set("authorization", auth);
     url.username = "";
     url.password = "";
     plainUrl = url.href;

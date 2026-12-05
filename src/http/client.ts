@@ -14,7 +14,9 @@
  * - `poolIdleTimeout` (ms) / `poolMaxIdlePerHost` → the session's
  *   `keepAlive.idleTimeout` (s) / `maxIdleSockets`; `poolIdleTimeout: false`
  *   disables the idle timeout (Deno's d.ts), so idle sockets stay pooled for
- *   Bun's longest timeout.
+ *   Bun's longest timeout. `poolMaxIdlePerHost: 0` (Deno's way to turn
+ *   pooling off) → `keepAlive: false`, and a count past Bun's limit of 65535
+ *   is capped: Bun rejects both values.
  * - `http1`/`http2`: Bun's `fetch` speaks HTTP/1.1, so `{ http1: true, http2:
  *   false }` is native and HTTP/2-only is not reproduced.
  * - `localAddress` and `allowHost` are accepted and not enforced (Bun always
@@ -136,6 +138,9 @@ const PROXY_SCHEMES = new Set(["http:", "https:", "socks5:", "socks5h:"]);
 /** `Bun.FetchSession`'s longest `keepAlive.idleTimeout`, in seconds. */
 const MAX_IDLE_TIMEOUT_S = 14280;
 
+/** `Bun.FetchSession`'s largest `keepAlive.maxIdleSockets` (the smallest is 1). */
+const MAX_IDLE_SOCKETS = 65535;
+
 /** `Deno.createHttpClient()`. */
 export function createHttpClient(options?: CreateHttpClientOptions): HttpClient {
   options = snapshot(options);
@@ -248,18 +253,45 @@ export function clientSettings(client: HttpClient): ClientSettings {
   if (direct) init.proxy = false;
   else if (proxy) init.proxy = proxy;
   if (unix !== undefined) init.unix = unix;
-  if (o.poolIdleTimeout !== undefined || o.poolMaxIdlePerHost !== undefined) {
+  const maxIdle = o.poolMaxIdlePerHost === undefined ? undefined : Number(o.poolMaxIdlePerHost);
+  if (maxIdle !== undefined && !(maxIdle >= 1)) {
+    // No idle socket is kept, so every request opens a connection of its own.
+    init.keepAlive = false;
+  } else if (o.poolIdleTimeout !== undefined || maxIdle !== undefined) {
     const keepAlive: Record<string, number> = {};
     // `false` turns the idle timeout off (it does not turn keep-alive off):
     // Bun has no unlimited timeout, so its longest (238 minutes) stands in.
     if (o.poolIdleTimeout === false) keepAlive.idleTimeout = MAX_IDLE_TIMEOUT_S;
     else if (typeof o.poolIdleTimeout === "number") keepAlive.idleTimeout = Math.max(1, Math.ceil(o.poolIdleTimeout / 1000));
-    if (o.poolMaxIdlePerHost !== undefined) keepAlive.maxIdleSockets = o.poolMaxIdlePerHost;
+    if (maxIdle !== undefined) keepAlive.maxIdleSockets = Math.min(Math.floor(maxIdle), MAX_IDLE_SOCKETS);
     init.keepAlive = keepAlive;
   }
   const session = new Bun.FetchSession(init as Bun.FetchSessionInit);
   state.settings = { session, tls, direct, proxy, unix, unsupported };
   return state.settings;
+}
+
+/** Percent-decodes URL userinfo, leaving escapes that do not decode (`%zz`, a lone `%C3`) as they are. */
+function decodeLenient(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
+/**
+ * The `Authorization` value Deno sends for a URL's credentials
+ * (`http://user:pass@host/`), or `undefined` for a URL without any: Basic
+ * auth over the UTF-8 bytes of the decoded userinfo (`btoa` rejects
+ * non-Latin-1 text).
+ */
+export function urlBasicAuth(url: URL): string | undefined {
+  if (!url.username && !url.password) return undefined;
+  const credentials = `${decodeLenient(url.username)}:${decodeLenient(url.password)}`;
+  return `Basic ${Buffer.from(credentials, "utf8").toString("base64")}`;
 }
 
 /** Throws for a client whose proxy kind buno cannot use. */

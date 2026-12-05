@@ -184,3 +184,32 @@ Deno.test({ name: "spawn, spawnAndWait, spawnAndWaitSync", ignore }, async () =>
     await (Deno.spawnAndWait as any)("sh", ["-c", "true"], { args: ["x"] });
   }, TypeError);
 });
+
+Deno.test({ name: "env values must be strings", ignore }, () => {
+  for (
+    const [value, kind] of [[undefined, "undefined"], [1, "Number"], [null, "null"], [true, "Boolean"]] as [unknown, string][]
+  ) {
+    const command = sh("true", { env: { KEY: value as string } });
+    const expected = ["TypeError", `serde_v8 error: invalid type; expected: string, got: ${kind}`];
+    assertEquals(errorShape(() => command.spawn()), expected);
+    assertEquals(errorShape(() => command.outputSync()), expected);
+  }
+});
+
+Deno.test({ name: "a collected stream stays locked: output() twice, text() twice", ignore }, async () => {
+  const child = sh("printf x", { stdout: "piped", stderr: "piped" }).spawn();
+  assertStrictEquals(dec.decode((await child.output()).stdout), "x");
+  assertEquals([child.stdout.locked, child.stderr.locked], [true, true]);
+  await assertRejects(() => child.output(), TypeError, "Cannot collect output: 'stdout' is locked");
+  const other = sh("printf y", { stdout: "piped", stderr: "null" }).spawn();
+  assertStrictEquals(await other.stdout.text(), "y");
+  assertStrictEquals(other.stdout.locked, true);
+  await assertRejects(() => other.stdout.text(), TypeError, "ReadableStream is locked");
+  await other.status;
+});
+
+Deno.test({ name: "a relative command path is spawned, and reported, as an absolute path", ignore }, () => {
+  const [name, message] = errorShape(() => new Deno.Command("./buno_no_such_command").spawn());
+  assertStrictEquals(name, "NotFound");
+  assert(message.startsWith(`Failed to spawn '${Deno.cwd()}/buno_no_such_command': `), message);
+});
