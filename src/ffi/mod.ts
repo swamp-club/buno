@@ -424,7 +424,12 @@ function convertArg(t: NativeType, v: unknown, byAddress: boolean, keep?: unknow
   }
 }
 
-function convertResult(t: NativeType, v: unknown): unknown {
+/**
+ * A `bun:ffi` result as Deno returns it. A `void` result is `undefined` from
+ * a synchronous dlopen symbol and `null` from the other paths (nonblocking
+ * calls and `UnsafeFnPointer#call`, whose ops return a serde value).
+ */
+function convertResult(t: NativeType, v: unknown, voidValue: undefined | null = undefined): unknown {
   switch (t) {
     case "pointer":
     case "buffer":
@@ -437,7 +442,7 @@ function convertResult(t: NativeType, v: unknown): unknown {
     case "isize":
       return typeof v === "bigint" ? BigInt.asIntN(64, v) : BigInt(v as number);
     case "void":
-      return undefined;
+      return voidValue;
     default:
       return v;
   }
@@ -512,7 +517,11 @@ function callbackResult(t: NativeType, v: unknown): unknown {
 }
 
 /** The function `call(args)` for a definition, bound to a `bun:ffi` function. */
-function makeSyncCaller(def: { parameters: NativeType[]; result: NativeType }, fn: AnyFn): (args: unknown[]) => unknown {
+function makeSyncCaller(
+  def: { parameters: NativeType[]; result: NativeType },
+  fn: AnyFn,
+  voidValue: undefined | null = undefined,
+): (args: unknown[]) => unknown {
   const { parameters, result } = def;
   const n = parameters.length;
   return (args) => {
@@ -521,7 +530,7 @@ function makeSyncCaller(def: { parameters: NativeType[]; result: NativeType }, f
       const t = parameters[i]!;
       if (t !== "void") values.push(convertArg(t, args[i], false));
     }
-    return convertResult(result, fn(...values));
+    return convertResult(result, fn(...values), voidValue);
   };
 }
 
@@ -657,7 +666,7 @@ function callNonblocking(
   pool ??= new NonblockingPool();
   return pool
     .call(ptr, bunParams(def.parameters), bunType(def.result), values, keep)
-    .then((value) => convertResult(def.result, value));
+    .then((value) => convertResult(def.result, value, null));
 }
 
 // ---------------------------------------------------------------------------
@@ -832,7 +841,9 @@ export class DynamicLibrary {
   #closed = false;
   // Deno's class field starts as `{ __proto__: null }`, then op_ffi_load
   // replaces it with an ordinary object.
-  symbols: Record<string, unknown> = {};
+  // Typed loosely here; the precise per-definition types arrive with buno/types.
+  // deno-lint-ignore no-explicit-any
+  symbols: Record<string, any> = {};
 
   constructor(path: string, symbols: Record<string, unknown>) {
     if (typeof symbols !== "object" || symbols === null) {
@@ -1198,7 +1209,7 @@ export class UnsafeFnPointer {
     if (structs) throw structNotSupported();
     // Deno would call address 0 and crash.
     if (address === 0n) throw new TypeError("Invalid FFI pointer type, expected null, or External");
-    return makeSyncCaller(def, cFunction(address, def))(parameters);
+    return makeSyncCaller(def, cFunction(address, def), null)(parameters);
   }
 }
 

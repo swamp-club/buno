@@ -1759,6 +1759,17 @@
           "reason": "node:tls in Bun reports a TCP FIN without TLS close_notify as a clean end, so read() resolves null instead of rejecting UnexpectedEof"
         }
       }
+    },
+    "ffi_test.ts": {
+      "subsystem": "ffi",
+      "phase": 3,
+      "tests": {
+        "ffiNotCapable": {
+          "status": "skip",
+          "tag": "permission-model",
+          "reason": "runs with ffi withheld (permissions: { ffi: false }) and asserts Deno.errors.NotCapable; buno does not enforce permissions"
+        }
+      }
     }
   }
 }
