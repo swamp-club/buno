@@ -14,9 +14,11 @@
  *   `HANDLE` comes from `uv_get_osfhandle`, exported by the Bun executable
  *   itself (B11: the CRT `_get_osfhandle` crashes the process on a Bun
  *   descriptor). `LockFileEx`/`UnlockFileEx` lock the whole file
- *   (offset 0, length 2^64 - 1), as Rust's `File::lock` does. A new lock
- *   first drops the handle's current one, so re-locking converts as on
- *   POSIX, and unlocking an unlocked file is not an error.
+ *   (offset 0, length 2^64 - 1), as Rust's `File::lock` does. Locks taken
+ *   on one handle stack rather than convert (Deno 2.9.8 on Windows: a
+ *   shared lock taken while holding an exclusive one leaves it exclusive),
+ *   so unlocking releases every lock the handle holds; unlocking an
+ *   unlocked file is not an error.
  *
  * A blocking async `lock()` must not block the event loop: it retries the
  * non-blocking form with a capped backoff (1 ms doubling to 20 ms), so it
@@ -165,8 +167,6 @@ function windowsFfi(): Ffi {
   return {
     lock(fd, exclusive, nonBlocking) {
       const h = handle(fd);
-      // Convert rather than stack: drop this handle's current lock first.
-      unlockHandle(h);
       const flags = (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0) | (nonBlocking ? LOCKFILE_FAIL_IMMEDIATELY : 0);
       if (k32.LockFileEx(h, flags, 0, MAX_U32, MAX_U32, new Uint8Array(32))) return true;
       const code = k32.GetLastError();
@@ -174,8 +174,11 @@ function windowsFfi(): Ffi {
       throw winError(code);
     },
     unlock(fd) {
-      const code = unlockHandle(handle(fd));
+      const h = handle(fd);
+      const code = unlockHandle(h);
       if (code !== 0 && code !== ERROR_NOT_LOCKED) throw winError(code);
+      // A handle can hold a shared and an exclusive lock at once; release both.
+      if (code === 0) unlockHandle(h);
     },
   };
 }

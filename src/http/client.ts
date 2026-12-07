@@ -167,6 +167,8 @@ export function createHttpClient(options?: CreateHttpClientOptions): HttpClient 
       }
     } else if (transport !== "tcp" && transport !== "unix" && transport !== "vsock") {
       throw new TypeError(`Invalid value for 'proxy.transport' option: ${JSON.stringify(transport)}`);
+    } else if (transport === "unix" && process.platform === "win32") {
+      throw new TypeError("Unix proxy is not supported on Windows");
     }
   }
   return new HttpClient(options);

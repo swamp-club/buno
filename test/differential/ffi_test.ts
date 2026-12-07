@@ -140,7 +140,9 @@ Deno.test("dlopen: integer arguments are checked and truncated as Deno does", ()
     assertStrictEquals(s.abs_u8(353), 97);
     assertStrictEquals(s.abs_u16(65537), 1);
     assertStrictEquals(s.abs_i8(-200), 56);
-    assertStrictEquals(s.abs_i16(-70000), 4464);
+    // Positive after truncation: a negative i16 passed to abs(int) leaves
+    // the upper register bits undefined (Windows x64 does not sign-extend).
+    assertStrictEquals(s.abs_i16(70000), 4464);
     // 64-bit: bigints wrap, numbers truncate and saturate.
     assertStrictEquals(s.llabs(1.7), 1n);
     assertStrictEquals(s.llabs(NaN), 0n);
@@ -273,7 +275,12 @@ Deno.test("dlopen: symbol definitions are validated with serde's messages", () =
 Deno.test("dlopen: a missing library or symbol is an Error", () => {
   const [cls, message] = errorShape(() => Deno.dlopen("libbuno-not-here.so.9", {}));
   assertStrictEquals(cls, "Error");
-  assert(message.startsWith("Could not open library: Could not open library: "), message);
+  if (os === "windows") {
+    // FormatMessageW's text for ERROR_MOD_NOT_FOUND (126), after one prefix.
+    assertStrictEquals(message, "Could not open library: The specified module could not be found.\r\n");
+  } else {
+    assert(message.startsWith("Could not open library: Could not open library: "), message);
+  }
   if (os === "linux") {
     assertStrictEquals(
       message,
@@ -285,6 +292,12 @@ Deno.test("dlopen: a missing library or symbol is an Error", () => {
     assertStrictEquals(cls2, "Error");
     assert(message2.startsWith("Failed to register symbol nope_fn: Could not obtain symbol from the library: "), message2);
     if (os === "linux") assert(message2.endsWith("libc.so.6: undefined symbol: nope_fn"), message2);
+    if (os === "windows") {
+      assertStrictEquals(
+        message2,
+        "Failed to register symbol nope_fn: Could not obtain symbol from the library: The specified procedure could not be found. (os error 127)",
+      );
+    }
   }
   assertEquals(errorShape(() => dl(new URL("http://example.com/libc.so"), {})), ["TypeError", "Must be a file URL"]);
 });

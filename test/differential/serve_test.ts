@@ -209,9 +209,10 @@ Deno.test("default listen message on stderr", async () => {
   `);
   assertStrictEquals(out.code, 0, out.stderr);
   const [pa, pb] = JSON.parse(out.stdout) as number[];
-  assertEquals(out.stderr.trim().split("\n"), [
+  assertEquals(out.stderr.trim().split(/\r?\n/), [
     `Listening on http://127.0.0.1:${pa}/`,
-    `Listening on http://0.0.0.0:${pb}/ (http://localhost:${pb}/)`,
+    // Deno on Windows names a wildcard listener by localhost alone.
+    unix ? `Listening on http://0.0.0.0:${pb}/ (http://localhost:${pb}/)` : `Listening on http://localhost:${pb}/`,
   ]);
 });
 

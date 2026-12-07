@@ -705,6 +705,39 @@ interface BunLibrary {
   close(): void;
 }
 
+/**
+ * The system's text for a Win32 error code, as `FormatMessageW` gives it
+ * (trailing "\r\n" included), which is what Deno prints; `undefined` if
+ * the lookup fails.
+ */
+function windowsErrorText(code: number): string | undefined {
+  try {
+    const { dlopen } = ffi();
+    const k32 = dlopen("kernel32.dll", {
+      FormatMessageW: { args: ["u32", "ptr", "u32", "u32", "ptr", "u32", "ptr"], returns: "u32" },
+    });
+    try {
+      const FORMAT_MESSAGE_FROM_SYSTEM = 0x1000;
+      const FORMAT_MESSAGE_IGNORE_INSERTS = 0x200;
+      const buffer = new Uint16Array(1024);
+      const length = (k32.symbols.FormatMessageW as (...a: unknown[]) => number)(
+        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        null,
+        code,
+        0,
+        buffer,
+        buffer.length,
+        null,
+      );
+      return length > 0 ? String.fromCharCode(...buffer.subarray(0, length)) : undefined;
+    } finally {
+      k32.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 function libraryOpenError(path: string, err: unknown): Error {
   // bun:ffi reports signature problems as TypeErrors and a library that does
   // not open as an Error ("Failed to open library ...").
@@ -712,6 +745,13 @@ function libraryOpenError(path: string, err: unknown): Error {
   const message = (err as Error)?.message ?? String(err);
   const m = /^Failed to open library "[^"]*": ([\s\S]*)$/.exec(message);
   let detail = m ? m[1]! : message;
+  if (process.platform === "win32") {
+    // Bun says "error code 126"; Deno prints the system text once, after a
+    // single prefix (its Windows open error does not repeat it).
+    const code = /error code (\d+)/.exec(detail);
+    const text = code ? windowsErrorText(Number(code[1])) : undefined;
+    return new Error(`Could not open library: ${text ?? detail}`);
+  }
   // Bun reports the cwd-relative retry (`<cwd>/<name>: ...`) for a bare name.
   const absolute = resolve(path);
   if (absolute !== path && detail.startsWith(`${absolute}:`)) detail = path + detail.slice(absolute.length);
@@ -748,8 +788,11 @@ function loadedLibraryPath(name: string): string {
 
 function missingSymbolDetail(path: string, symbol: string): string {
   switch (process.platform) {
-    case "win32":
-      return "The specified procedure could not be found. (os error 127)";
+    case "win32": {
+      // Rust's io::Error display: the system text without its line break.
+      const text = windowsErrorText(127)?.trimEnd() ?? "The specified procedure could not be found.";
+      return `${text} (os error 127)`;
+    }
     case "darwin":
       return `dlsym(${path}, ${symbol}): symbol not found`;
     default:

@@ -390,10 +390,14 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
     const scheme = wantsHttps ? "https://" : "http://";
     const net = addr as NetAddr;
     const host = formatHost(net.hostname);
-    const local = net.hostname === "0.0.0.0" || net.hostname === "::"
-      ? ` (${scheme}localhost:${net.port}/)`
-      : "";
-    console.error(`Listening on ${scheme}${host}:${net.port}/${local}`);
+    const wildcard = net.hostname === "0.0.0.0" || net.hostname === "::";
+    if (wildcard && process.platform === "win32") {
+      // Deno on Windows names a wildcard listener by localhost alone.
+      console.error(`Listening on ${scheme}localhost:${net.port}/`);
+    } else {
+      const local = wildcard ? ` (${scheme}localhost:${net.port}/)` : "";
+      console.error(`Listening on ${scheme}${host}:${net.port}/${local}`);
+    }
   }
   return httpServer;
 }

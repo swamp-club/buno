@@ -69,9 +69,14 @@ Deno.test("relocking converts; unlocking twice is fine; lengths are 0", withFile
   try {
     a.lockSync(true);
     a.lockSync(false);
-    assertStrictEquals(b.tryLockSync(false), true, "downgraded to shared");
-    b.unlockSync();
+    // POSIX flock converts the lock; Windows LockFileEx stacks it, so the
+    // handle still holds its exclusive lock.
+    const windows = Deno.build.os === "windows";
+    assertStrictEquals(b.tryLockSync(false), !windows, "downgraded to shared");
+    if (!windows) b.unlockSync();
     a.unlockSync();
+    if (windows) assertStrictEquals(b.tryLockSync(true), true, "unlock releases both locks");
+    b.unlockSync();
     a.unlockSync();
     assertEquals(
       [a.lock.length, a.lockSync.length, a.tryLock.length, a.tryLockSync.length, a.unlock.length, a.unlockSync.length],

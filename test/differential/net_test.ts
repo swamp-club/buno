@@ -7,6 +7,12 @@ import { runScript } from "./_child.ts";
 import { caCert as CA, serverCert as CERT, serverKey as KEY } from "./_tls.ts";
 
 const unix = Deno.build.os !== "windows";
+
+/** Deno's getaddrinfo failure: Rust's gai_strerror text, or the OS error on Windows. */
+function assertLookupMessage(message: string) {
+  if (unix) assert(message.startsWith("failed to lookup address information: "), message);
+  else assertEquals(message, "No such host is known. (os error 11001)");
+}
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -144,7 +150,7 @@ Deno.test("listen defaults, validation and bind errors", () => {
   assertThrows(() => l.close(), Deno.errors.BadResource, "Bad resource ID");
   const lookup = errorShape(() => Deno.listen({ hostname: "nonexistent.invalid", port: 0 }));
   assertEquals(lookup[0], "Error");
-  assert(lookup[1].startsWith("failed to lookup address information: "), lookup[1]);
+  assertLookupMessage(lookup[1]);
 });
 
 Deno.test("connect errors: refused, bad port, empty host, lookup, transport", async () => {
@@ -166,7 +172,7 @@ Deno.test("connect errors: refused, bad port, empty host, lookup, transport", as
   ]);
   const lookup = await asyncErrorShape(Deno.connect({ hostname: "nonexistent.invalid", port: 80 }));
   assertEquals(lookup[0], "Error");
-  assert(lookup[1].startsWith("failed to lookup address information: "), lookup[1]);
+  assertLookupMessage(lookup[1]);
   assertEquals(await asyncErrorShape(Deno.connect({ transport: "udp", port: 1 } as unknown as Deno.ConnectOptions)), [
     "ReferenceError",
     "transport is not defined",
@@ -188,10 +194,12 @@ Deno.test("closeWrite half-closes; writes after it fail with BrokenPipe", async 
   // The other direction still works.
   await server.write(enc.encode("pong"));
   assertEquals(await readN(client, 4), "pong");
+  // Windows reports WSAESHUTDOWN: a plain Error with code EPIPE.
+  const pipe = unix ? "BrokenPipe" : "Error";
   const [cls0, , code0] = await asyncErrorShape(client.write(new Uint8Array(0)));
-  assertEquals([cls0, code0], ["BrokenPipe", "EPIPE"], "even an empty write fails");
+  assertEquals([cls0, code0], [pipe, "EPIPE"], "even an empty write fails");
   const [cls, msg, code] = await asyncErrorShape(client.write(enc.encode("x")));
-  assertEquals([cls, code], ["BrokenPipe", "EPIPE"]);
+  assertEquals([cls, code], [pipe, "EPIPE"]);
   if (Deno.build.os === "linux") assertEquals(msg, "Broken pipe (os error 32)");
   server.close();
   client.close();

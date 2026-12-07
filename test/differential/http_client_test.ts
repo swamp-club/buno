@@ -29,6 +29,12 @@ Deno.test("createHttpClient validation", () => {
     errorShape(() => Deno.createHttpClient({ proxy: { transport: "nope" } } as unknown as Deno.CreateHttpClientOptions)),
     ["TypeError", `Invalid value for 'proxy.transport' option: "nope"`],
   );
+  if (!unix) {
+    assertEquals(
+      errorShape(() => Deno.createHttpClient({ proxy: { transport: "unix", path: "/tmp/x.sock" } } as Deno.CreateHttpClientOptions)),
+      ["TypeError", "Unix proxy is not supported on Windows"],
+    );
+  }
   // Accepted at creation.
   for (
     const options of [
@@ -36,7 +42,7 @@ Deno.test("createHttpClient validation", () => {
       { caCerts: [caCert] },
       { http1: true, http2: false, poolIdleTimeout: 1000, poolMaxIdlePerHost: 2 },
       { proxy: { url: "http://127.0.0.1:1", basicAuth: { username: "u", password: "p" } } },
-      { proxy: { transport: "unix", path: "/tmp/x.sock" } },
+      ...(unix ? [{ proxy: { transport: "unix", path: "/tmp/x.sock" } }] : []),
       { proxy: { transport: "tcp", hostname: "127.0.0.1", port: 1 } },
     ] as Deno.CreateHttpClientOptions[]
   ) {

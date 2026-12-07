@@ -67,16 +67,26 @@ function interrupted(): Interrupted {
 }
 
 function brokenPipe(): unknown {
+  // Windows reports WSAESHUTDOWN, which Deno surfaces as a plain Error with
+  // code EPIPE (measured on Deno 2.9.8, CI run 47866886255).
+  if (process.platform === "win32") {
+    return withCode(
+      new Error(
+        "A request to send or receive data was disallowed because the socket had already been shut down in that direction with a previous shutdown call. (os error 10058)",
+      ),
+      "EPIPE",
+    );
+  }
   return mapError(Object.assign(new Error("EPIPE"), { code: "EPIPE" }));
 }
 
-/** `getaddrinfo` failure, as Rust prints it (`gai_strerror`). */
+/**
+ * `getaddrinfo` failure, as Deno prints it: Rust's `gai_strerror` text on
+ * POSIX; on Windows the OS error alone (WSAHOST_NOT_FOUND).
+ */
 export function lookupError(): Error {
-  const text = process.platform === "darwin"
-    ? "nodename nor servname provided, or not known"
-    : process.platform === "win32"
-    ? "No such host is known. (os error 11001)"
-    : "Name or service not known";
+  if (process.platform === "win32") return new Error("No such host is known. (os error 11001)");
+  const text = process.platform === "darwin" ? "nodename nor servname provided, or not known" : "Name or service not known";
   return new Error(`failed to lookup address information: ${text}`);
 }
 

@@ -163,7 +163,8 @@ export class FsWatcher implements AsyncIterableIterator<FsEvent>, Disposable {
     ) {
       this.#removed = undefined;
       this.#push(event("rename", [path]));
-      this.#push(event("rename", [removed.path, path]));
+      // Deno on Windows (ReadDirectoryChangesW) reports no (old, new) pair.
+      if (!isWindows) this.#push(event("rename", [removed.path, path]));
       return;
     }
     if (isDarwin && !prev && st.birthtimeMs > 0 && st.birthtimeMs < this.#started) {
