@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/lib",
+  "exports": "./mod.ts",
+  "imports": {
+    "greet": "./member_greet.ts"
+  }
+}

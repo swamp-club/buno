@@ -1,0 +1,26 @@
+// Workspace root fixture: comments and trailing commas on purpose.
+{
+  "name": "@fixture/root",
+  "exports": "./src/main.ts",
+  /* Members: one deno.json, one deno.jsonc. */
+  "workspace": ["./packages/lib", "./packages/scoring",],
+  "imports": {
+    "cel-js": "npm:@marcbachmann/cel-js@7.6.1", // an aliased npm package
+    "react": "npm:react@^19.2.5",
+    "react/jsx-runtime": "npm:react@^19.2.5/jsx-runtime",
+    "@std/path": "jsr:@std/path@^1.1.4",
+    "@std/path/": "jsr:/@std/path@^1.1.4/",
+    "greet": "./src/greet/root.ts",
+    "#util/": "./src/util/",
+    "#util/special.ts": "./src/util/override.ts",
+    "mixed/": "./src/mixed/",
+    "mixed/deep/": "./src/mixed_deep/",
+    "fs-alias": "node:fs",
+    "lib-alias": "@fixture/lib",
+    "url-in-string": "https://example.com/not-a-module.ts?x=//y",
+  },
+  "scopes": {
+    "./src/scoped/": { "greet": "./src/greet/scoped.ts", },
+    "./src/scoped/deeper/": { "greet": "./src/greet/deeper.ts" },
+  },
+}

@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "dependencies": {
+    "__buno_npm_isodep_1": "npm:isodep@1",
+    "__buno_npm_isodep_2": "npm:isodep@2",
+    "__buno_jsr_fix__dual_1_0_0": "npm:@jsr/fix__dual@1.0.0",
+    "__buno_jsr_fix__dual_2_0_0": "npm:@jsr/fix__dual@2.0.0"
+  }
+}

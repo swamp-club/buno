@@ -1,0 +1,25 @@
+/**
+ * `buno/imports`: side-effect entry that registers the Deno import plugin for
+ * this process. It exports nothing; the API (createDenoImportsPlugin,
+ * prepareExtensionDeps, syncProject, prefetchRemote, …) is `buno/imports/api`,
+ * which registers nothing.
+ *
+ * Use as `bun --preload buno/imports`. When the code also needs `Deno.*`,
+ * preload this first: `bun --preload buno/imports --preload buno/polyfill`.
+ * The polyfill's `load` event timer imports `Bun.main`, which can start
+ * loading the entry before a later preload has registered the plugin.
+ * Under `bun test` (no `load` timer) the order does not matter.
+ *
+ * Discovery walks up from the main module's directory (as `deno run` does;
+ * under `bun test`, from the working directory, as `deno test` does) to the
+ * nearest deno.json / deno.jsonc. Environment:
+ * - `BUNO_DENO_CONFIG`: a config path, or `none` to use no config
+ * - `BUNO_IMPORTS_CACHE_DIR`: the installer's cache directory (alias map)
+ * - `BUNO_REMOTE_CACHE_DIR`: the remote module cache directory
+ * - `BUNO_ALLOW_REMOTE`: `1` / `true` to fetch http(s) imports, `cache-only`,
+ *   or `0` / `false` to forbid them even with a cache directory
+ */
+
+import { optionsFromEnv, registerDenoImportsPlugin } from "./imports/mod.ts";
+
+registerDenoImportsPlugin(optionsFromEnv());

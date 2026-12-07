@@ -1,0 +1,10 @@
+import { version } from "isodep";
+import { sub } from "@fix/dual/sub";
+import { local } from "local/x.ts";
+import "remote";
+import "host-zod";
+import { readFileSync } from "fs";
+import { member } from "@fix/member";
+import { member as viaJsr } from "jsr:@fix/member@1";
+import "bare-unmapped";
+export const all = [version, sub, local, readFileSync, member, viaJsr];

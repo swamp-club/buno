@@ -1,0 +1,22 @@
+// buno sync fixture: a workspace root with comments and trailing commas.
+{
+  "name": "@fix/app",
+  "version": "1.4.0",
+  "exports": "./src/main.ts",
+  "workspace": ["./packages/core", "./packages/tool"],
+  "imports": {
+    "buno-test-isodep": "npm:buno-test-isodep@^1.0.0",
+    "buno-test-isodep/extra": "npm:buno-test-isodep@^1.0.0/extra", // collapses into the base package
+    "iso2": "npm:buno-test-isodep@2.0.0", // an aliased npm package
+    "@fix/dual": "jsr:@fix/dual@^2.0.0",
+    "@fix/dual/": "jsr:/@fix/dual@^2.0.0/",
+    "#lib/": "./src/lib/",
+    "greet": "./src/greet.ts",
+    "fs": "node:fs",
+    "remote": "https://example.com/x.ts",
+  },
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+  },
+}

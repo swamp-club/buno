@@ -1,0 +1,8 @@
+{
+  // A member with object exports and no imports of its own.
+  "name": "@fixture/scoring",
+  "exports": {
+    ".": "./mod.ts",
+    "./source": "./source/imports.ts",
+  },
+}

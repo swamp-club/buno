@@ -1,4 +1,6 @@
 node_modules/
+# Fake packages the buno/imports tests resolve.
+!test/bun-only/fixtures/imports/**/node_modules/
 dist/
 *.tsbuildinfo
 .DS_Store

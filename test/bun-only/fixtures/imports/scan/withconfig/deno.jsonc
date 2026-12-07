@@ -1,0 +1,16 @@
+// Import map: only the entries the graph uses are installed.
+{
+  "workspace": ["./member"],
+  "imports": {
+    "isodep": "npm:buno-test-isodep@^2",
+    "@fix/dual": "jsr:@fix/dual@1.0.0",
+    "unused": "npm:never-used@1",
+    "local/": "./local/",
+    "remote": "https://example.com/mapped.ts",
+    "host-zod": "npm:zod@4",
+    "fs": "node:fs",
+  },
+  "scopes": {
+    "./local/": { "isodep": "npm:buno-test-isodep@1" },
+  },
+}

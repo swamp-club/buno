@@ -1,0 +1,5 @@
+{
+  // No version, string exports.
+  "name": "@fix/tool",
+  "exports": "./mod.ts",
+}

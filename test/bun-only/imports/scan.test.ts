@@ -1,0 +1,194 @@
+// scanExtensionGraph: the local module graph, inline npm:/jsr: imports,
+// import-map targets the graph uses, remote URLs and externals.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { scanExtensionGraph } from "../../../src/imports/mod.ts";
+import { fixtures, project } from "./_fixtures.ts";
+
+const scan = join(fixtures, "scan");
+const rel = (files: string[]) => files.map((f) => f.slice(fixtures.length + 1));
+const temps: string[] = [];
+afterAll(() => {
+  for (const t of temps) rmSync(t, { recursive: true, force: true });
+});
+
+/** A temporary project: `files` maps relative paths to contents (objects are written as JSON). */
+function tempProject(files: Record<string, string | object>): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "buno-scan-")));
+  temps.push(dir);
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), typeof content === "string" ? content : JSON.stringify(content));
+  }
+  return dir;
+}
+
+describe("scanExtensionGraph", () => {
+  test("single-file extension without a deno.json", () => {
+    const g = scanExtensionGraph(join(scan, "single/ext.ts"), { external: ["npm:zod*"] });
+    expect(rel(g.files)).toEqual(["scan/single/ext.ts"]);
+    // Subpaths are dropped, leading-slash forms normalized, type-only,
+    // string-literal and external imports skipped.
+    expect(g.specifiers).toEqual([
+      "jsr:@fix/dual@2",
+      "jsr:@fix/reexported@^0.3",
+      "npm:buno-test-isodep@1",
+      "npm:lazy-pkg@3.1.0",
+    ]);
+    expect(g.inline).toEqual(g.specifiers);
+    expect(g.packages.map((p) => p.package)).toContainEqual({
+      kind: "jsr",
+      name: "@fix/dual",
+      version: "2",
+      subpath: "",
+    });
+    expect(g.remote).toEqual(["https://example.com/remote.ts"]);
+    expect(g.configs).toEqual([]);
+    expect(g.missing).toEqual([]);
+
+    const withZod = scanExtensionGraph(join(scan, "single/ext.ts"));
+    expect(withZod.specifiers).toContain("npm:zod@4");
+    // An exact external entry.
+    const exact = scanExtensionGraph(join(scan, "single/ext.ts"), { external: ["npm:zod@4"] });
+    expect(exact.specifiers).not.toContain("npm:zod@4");
+  });
+
+  test("follows relative static and dynamic imports through a cycle", () => {
+    const g = scanExtensionGraph(join(scan, "graph/main.ts"));
+    expect(rel(g.files)).toEqual([
+      "scan/graph/main.ts",
+      "scan/graph/lib/a.ts",
+      "scan/graph/lib/b.ts",
+      "scan/graph/shared/c.mts",
+    ]);
+    expect(g.specifiers).toEqual(["jsr:@fix/from-b@1.0.0", "npm:from-a@^1.2.0", "npm:from-c@2"]);
+    expect(g.missing).toEqual([{ specifier: "./missing.ts", importer: join(scan, "graph/main.ts") }]);
+    const fromB = g.packages.find((p) => p.key === "jsr:@fix/from-b@1.0.0")!;
+    expect(fromB.importer).toBe(join(scan, "graph/lib/b.ts"));
+  });
+
+  test("several entries share one graph", () => {
+    const g = scanExtensionGraph([join(scan, "graph/lib/b.ts"), join(scan, "single/ext.ts")], { config: false });
+    expect(g.specifiers).toContain("jsr:@fix/from-b@1.0.0");
+    expect(g.specifiers).toContain("npm:lazy-pkg@3.1.0");
+  });
+
+  test("import-map targets the graph uses, by scope and workspace member", () => {
+    const g = scanExtensionGraph(join(scan, "withconfig/main.ts"), { external: ["host-zod"] });
+    expect(rel(g.files)).toEqual([
+      "scan/withconfig/main.ts",
+      "scan/withconfig/local/x.ts",
+      "scan/withconfig/member/mod.ts",
+    ]);
+    expect(g.specifiers).toEqual([
+      "jsr:@fix/dual@1.0.0", // "@fix/dual/sub" through the implicit subpath of "@fix/dual"
+      "npm:buno-test-isodep@1", // the ./local/ scope
+      "npm:buno-test-isodep@2.0.0", // the member's own imports
+      "npm:buno-test-isodep@^2", // root imports
+      "npm:deep@1",
+    ]);
+    expect(g.inline).toEqual(["npm:deep@1"]);
+    expect(g.packages.find((p) => p.key === "npm:buno-test-isodep@^2")?.via).toBe("import-map");
+    expect(g.remote).toEqual(["https://example.com/mapped.ts"]);
+    expect(g.bare).toEqual(["bare-unmapped"]);
+    expect(g.configs.map((c) => c.slice(fixtures.length + 1))).toEqual([
+      "scan/withconfig/deno.jsonc",
+      "scan/withconfig/member/deno.json",
+    ]);
+    // "unused" is never imported; "host-zod" is external.
+    expect(g.specifiers.some((s) => s.includes("never-used") || s.includes("zod"))).toBe(false);
+  });
+
+  test("config: false ignores the import map", () => {
+    const g = scanExtensionGraph(join(scan, "withconfig/main.ts"), { config: false });
+    expect(g.specifiers).toEqual(["jsr:@fix/member@1"]);
+    expect(g.bare).toContain("isodep");
+  });
+
+  test("the deno.jsonc workspace fixture", () => {
+    const g = scanExtensionGraph(join(project, "src/main.ts"));
+    expect(g.specifiers).toEqual([
+      "jsr:@fix/tool@1",
+      "jsr:@std/path@^1.1.4",
+      "npm:@marcbachmann/cel-js@7.6.1",
+      "npm:fallback-npm@3",
+      "npm:react@^19.2.5",
+    ]);
+    expect(g.inline).toEqual(["jsr:@fix/tool@1", "npm:fallback-npm@3"]);
+    // The type-only import of npm:does-not-exist is not a dependency.
+    expect(g.specifiers.some((s) => s.includes("does-not-exist"))).toBe(false);
+    expect(g.files).toContain(join(project, "packages/scoring/source/imports.ts"));
+  });
+
+  test("Deno's prefix rules: the longest key wins, implicit npm:/jsr: subpaths included", () => {
+    const dir = tempProject({
+      "deno.json": {
+        imports: {
+          "@ui/kit": "npm:ui-kit@1",
+          "@ui/kit/icons": "npm:ui-icons@2",
+          "@std/": "./vendor/std/",
+          "@std/path": "jsr:@std/path@1",
+          foo: "npm:foo@1/sub",
+        },
+      },
+      "ext.ts": 'import "@ui/kit/icons/arrow";\nimport "@std/path/posix";\nimport "foo/x";\n',
+    });
+    // The resolver asks for npm:ui-icons@2/arrow, jsr:@std/path@1/posix and npm:foo@1/sub/x.
+    expect(scanExtensionGraph(join(dir, "ext.ts")).specifiers).toEqual([
+      "jsr:@std/path@1",
+      "npm:foo@1",
+      "npm:ui-icons@2",
+    ]);
+  });
+
+  test("an import-map entry beats a workspace member name", () => {
+    const dir = tempProject({
+      "deno.json": { workspace: ["./lib"], imports: { "@my/lib": "npm:my-lib@3" } },
+      "lib/deno.json": { name: "@my/lib", exports: "./mod.ts" },
+      "lib/mod.ts": 'import "npm:only-in-member@1";\n',
+      "ext.ts": 'import "@my/lib";\n',
+    });
+    const g = scanExtensionGraph(join(dir, "ext.ts"));
+    expect(g.specifiers).toEqual(["npm:my-lib@3"]);
+    expect(g.files).toEqual([join(dir, "ext.ts")]);
+  });
+
+  test("JSX: the runtime deno.json's compilerOptions name, not Bun's default", () => {
+    const tsx = "export const App = () => <div>hi</div>;\n";
+    const preact = tempProject({
+      "deno.json": { compilerOptions: { jsx: "react-jsx", jsxImportSource: "npm:preact@10" } },
+      "ext.tsx": tsx,
+    });
+    const g = scanExtensionGraph(join(preact, "ext.tsx"));
+    expect(g.specifiers).toEqual(["npm:preact@10"]);
+    expect(g.bare).toEqual([]);
+    // Through the import map, and react-jsxdev's dev runtime.
+    const mapped = tempProject({
+      "deno.json": {
+        compilerOptions: { jsx: "react-jsxdev", jsxImportSource: "preact" },
+        imports: { "preact/": "npm:/preact@10.1/" },
+      },
+      "ext.tsx": tsx,
+    });
+    expect(scanExtensionGraph(join(mapped, "ext.tsx")).specifiers).toEqual(["npm:preact@10.1"]);
+    // Deno's default (classic React.createElement) imports nothing; React is imported by the module itself.
+    const classic = tempProject({ "ext.tsx": 'import React from "npm:react@18";\n' + tsx });
+    const c = scanExtensionGraph(join(classic, "ext.tsx"));
+    expect(c.specifiers).toEqual(["npm:react@18"]);
+    expect(c.bare).toEqual([]);
+  });
+
+  test("externals follow Bun.build's rules: an entry covers its subpaths", () => {
+    const dir = tempProject({ "ext.ts": 'import "zod";\nimport "zod/v4";\nimport "npm:zod@4/mini";\n' });
+    const g = scanExtensionGraph(join(dir, "ext.ts"), { external: ["zod", "npm:zod@4"] });
+    expect(g.specifiers).toEqual([]);
+    expect(g.bare).toEqual([]);
+  });
+
+  test("a missing entry throws", () => {
+    expect(() => scanExtensionGraph(join(scan, "nope.ts"))).toThrow(/not a script file/);
+  });
+});

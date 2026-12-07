@@ -29,6 +29,281 @@ Or preload with Bun:
 bun --preload buno/polyfill ./your-script.ts
 ```
 
+### Deno imports (opt-in)
+
+`buno/imports` lets Bun load and bundle unmodified Deno code without a `deno`
+binary. It resolves what Deno resolves and Bun doesn't:
+
+- `deno.json` / `deno.jsonc` `imports` and `scopes`, including Deno's implicit
+  subpaths (`"@std/path": "jsr:@std/path@1"` also maps `@std/path/posix`)
+- `workspace` members by name, through their `exports`
+- inline `npm:` and `jsr:` specifiers (`jsr:` packages come from the `@jsr` npm
+  mirror, https://npm.jsr.io)
+- `http(s)://` modules, when enabled, through an on-disk cache
+
+`buno` and `buno/polyfill` never load it, so polyfill startup is unchanged. It
+has no dependencies beyond Bun.
+
+| Entry point        | What it is                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| `buno/imports`     | Side-effect preload: registers the runtime plugin (`bun --preload buno/imports`). No exports.  |
+| `buno/imports/api` | The API: `createDenoImportsPlugin`, `prepareExtensionDeps`, `syncProject`, `prefetchRemote`, … |
+| `buno` (bin)       | `buno sync` and `buno prepare` (`src/cli.ts`)                                                  |
+
+The API lives at its own export because importing `buno/imports` registers a
+process-wide runtime plugin, and a host that only wants to call `Bun.build`
+should not get one by accident. Importing `buno/imports/api` registers nothing.
+
+#### Bundling extensions in a Bun host
+
+`prepareExtensionDeps()` scans an extension's module graph (its own files, the
+nearest `deno.json` import map, and inline `npm:` / `jsr:` imports) and installs
+every package version under its own alias in one cache directory. Two extensions
+that need `zod@3` and `zod@4` (or `jsr:@std/path@1.0` and `@1.1`) share the
+cache without conflict. `createDenoImportsPlugin()` then resolves each import to
+the right alias inside `Bun.build`:
+
+```ts
+import {
+  createDenoImportsPlugin,
+  prepareExtensionDeps,
+} from "buno/imports/api";
+
+const entry = "/path/to/extensions/models/my_model.ts";
+const deps = await prepareExtensionDeps(entry, {
+  cacheDir: "/var/cache/my-host/deno-deps",
+});
+
+// Share the host's zod: keep it external, spelled the ways extensions import it.
+const shared = await Bun.build({
+  entrypoints: [entry],
+  target: "bun",
+  format: "esm",
+  external: ["npm:zod@4", "npm:zod", "zod"],
+  plugins: [
+    createDenoImportsPlugin({ cacheDir: deps.cacheDir, aliases: deps.aliases }),
+  ],
+});
+
+// Or self-contained: every package is bundled in.
+const standalone = await Bun.build({
+  entrypoints: [entry],
+  target: "bun",
+  format: "esm",
+  plugins: [createDenoImportsPlugin({ cacheDir: deps.cacheDir })],
+});
+```
+
+- An external specifier is kept exactly as written (`import { z } from "zod"` or
+  `from "npm:zod@4"`), so the host has to supply it when it loads the bundle,
+  for example by rewriting those imports as Swamp's loader does.
+  `Bun.build({ external })` entries and the plugin's own `external` option work
+  the same way, with `Bun.build`'s own rules: an entry matches the specifier as
+  written, before the import map, exactly or as the root of a subpath (`zod`
+  also keeps `zod/v4` external), and `*` is a wildcard (`npm:zod*`).
+- Under `Bun.build`, when neither `root` nor `config` is given, `deno.json`
+  discovery starts at the first entry point's directory. That is the same config
+  `prepareExtensionDeps()` used.
+- `aliases` is optional. Given only `cacheDir`, the plugin reads
+  `<cacheDir>/buno-aliases.json`, and re-reads it if an installer updates it.
+- `prepareExtensionDeps()` runs `bun install` only when the cache's set of
+  dependencies changes or a package is missing, so later calls are fast. Calls
+  are serialized per cache directory, across processes too (a lock whose owner
+  died, or stopped refreshing it for 30 seconds, is taken over).
+- Each package is also installed under its own name, at one of the versions the
+  cache holds (the first one, kept when later extensions add others). That copy
+  is what other packages' imports of it resolve to, such as `react-dom`'s peer
+  dependency on `react`, and the plugin uses it instead of the alias when the
+  versions match. So, as in Deno, the extension and those packages share one
+  instance.
+- `buno prepare <entry...> --cache-dir <dir>` does the same from the command
+  line.
+
+`prepareExtensionDeps(entries, options)` options: `cacheDir` (required; relative
+to the working directory), `root` / `config` / `external` (as for the plugin; by
+default each entry finds its own nearest `deno.json`), `install` (default
+`true`; `false` only writes the manifests), `jsrRegistry` (default
+https://npm.jsr.io), `env` (extra environment for `bun install`, e.g.
+`NPM_CONFIG_REGISTRY`), `bunPath`, `lockTimeoutMs`, and `specifiers` (more
+`npm:` / `jsr:` specifiers to install, such as `prefetchRemote()`'s `packages`).
+It resolves to `{ cacheDir, aliases, installed, specifiers, remote }`, where
+`remote` lists the `http(s)` modules the graph imports. Those are not fetched;
+see [Remote modules](#remote-modules).
+
+#### Running extension source and tests
+
+```bash
+# Tests: --preload order does not matter under bun test.
+bun test --isolate --preload buno/polyfill --preload buno/imports extensions/
+
+# Scripts: preload buno/imports first.
+bun --preload buno/imports --preload buno/polyfill ./main.ts
+```
+
+At runtime the plugin rewrites each module's import specifiers as it loads,
+because Bun runs runtime `onResolve` hooks only for the entry point. Modules
+under `node_modules` are left alone, as Deno applies import maps only to local
+code. As with `deno run`, `deno.json` discovery starts at the main module's
+directory, not the working directory; under `bun test` it starts at the working
+directory, as with `deno test`.
+
+Outside `bun test`, put `buno/imports` before `buno/polyfill`. The polyfill's
+`load` event timer imports the entry module, and it can start loading the entry
+before a later preload has registered the plugin.
+
+Packages come from the project's own `node_modules` (see `buno sync`), or from a
+`prepareExtensionDeps()` cache through `BUNO_IMPORTS_CACHE_DIR`. Environment
+variables for the preload:
+
+| Variable                 | Meaning                                                                                                               |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `BUNO_DENO_CONFIG`       | A `deno.json` path, or `none` for no config. Default: discovery from the main module (`bun test`: cwd).               |
+| `BUNO_IMPORTS_CACHE_DIR` | A `prepareExtensionDeps()` cache directory (its `buno-aliases.json`).                                                 |
+| `BUNO_REMOTE_CACHE_DIR`  | The remote module cache directory. Setting it enables remote modules.                                                 |
+| `BUNO_ALLOW_REMOTE`      | `1` / `true` to fetch `http(s)` imports, `cache-only`, or `0` / `false` to forbid them (any other value is an error). |
+
+#### Dual-runtime projects: `buno sync`
+
+`buno sync` translates the root and workspace `deno.json` / `deno.jsonc` into
+what Bun reads. It does not change `deno.json`, so the project keeps working
+under Deno:
+
+- `package.json`: `dependencies` from `npm:` / `jsr:` imports and scopes
+  (`"zod": "^4"`, `"@std/path": "npm:@jsr/std__path@^1.1.4"`, aliased keys as
+  `"cel-js": "npm:@marcbachmann/cel-js@7.6.1"`; a scoped version that conflicts
+  with another is a warning, since one `package.json` holds one version),
+  `workspaces`, and `"<member>": "workspace:*"` under the name the member's own
+  `package.json` gives it
+- `bunfig.toml`: `[install.scopes] "@jsr" = "https://npm.jsr.io"`, only when a
+  `jsr:` package is needed (an existing `@jsr` entry is kept)
+- `tsconfig.json` with `--tsconfig`: `paths` for local import-map targets and
+  member exports (relative to `baseUrl` when one is set), plus JSX settings from
+  `compilerOptions`
+
+```bash
+buno sync --install       # write the files, then bun install
+buno sync --check         # CI: exit 1 and list the drifted files; writes nothing
+buno sync --dry-run       # print a diff
+```
+
+Other options: `--root <dir>`, `--config <path>`, `--members` (also write each
+member's `package.json`), `--tsconfig`, and `--scan <entry>` (repeatable; adds
+the inline `npm:` / `jsr:` imports of that module graph). Files already in sync
+are left byte for byte. Changed JSON keeps its key order. Dependencies are added
+or updated, never removed. The same is available as `syncProject(options)` from
+`buno/imports/api`.
+
+#### Remote modules
+
+`http(s)://` imports, direct or reached through an import map, are off by
+default and are an error until enabled. Set `allowRemote: true` (or a
+`remoteCacheDir`) in the plugin options, or `BUNO_ALLOW_REMOTE=1` /
+`BUNO_REMOTE_CACHE_DIR` for the preload.
+
+- A module is fetched once and stored in the cache directory. It is never
+  re-fetched; delete the directory to refresh it.
+- Redirects are followed, and relative imports resolve against the final URL, as
+  in Deno. Import-map entries for URLs apply to them too.
+- As in Deno, a remote module may not import a `file:` module, and an `https:`
+  module may not import an `http:` one.
+- The media type follows Deno's rules (`Content-Type`, then the extension).
+- In `Bun.build`, remote modules are bundled in. At runtime they load from the
+  cache, and their own imports are rewritten in turn. A dynamic `import()` with
+  a computed specifier in a remote module resolves against the module's URL when
+  it runs.
+- `allowRemote: "cache-only"` (`BUNO_ALLOW_REMOTE=cache-only`) never touches the
+  network. A module missing from the cache is an error, which makes offline and
+  CI runs reproducible.
+- `prefetchRemote(urls, options)` warms the cache for a set of URLs and
+  everything they import. It accepts `prepareExtensionDeps()`'s `remote` list,
+  and reports the `npm:` / `jsr:` packages the remote modules import (inline, or
+  through the import map) as `packages`, which `prepareExtensionDeps()` installs
+  when given them as `specifiers`.
+
+```ts
+import {
+  createDenoImportsPlugin,
+  prefetchRemote,
+  prepareExtensionDeps,
+} from "buno/imports/api";
+
+const cacheDir = "/var/cache/my-host/deno-deps";
+const remoteCacheDir = "/var/cache/my-host/deno-remote";
+const local = await prepareExtensionDeps(entry, { cacheDir, install: false });
+const remote = await prefetchRemote(local.remote, { remoteCacheDir });
+const deps = await prepareExtensionDeps(entry, {
+  cacheDir,
+  specifiers: remote.packages,
+});
+await Bun.build({
+  entrypoints: [entry],
+  target: "bun",
+  plugins: [
+    createDenoImportsPlugin({
+      cacheDir: deps.cacheDir,
+      remoteCacheDir,
+      allowRemote: "cache-only",
+    }),
+  ],
+});
+```
+
+#### Plugin options
+
+`createDenoImportsPlugin(options)` (for `Bun.build`, or for `Bun.plugin` at
+runtime: the same object works in both) and `registerDenoImportsPlugin(options)`
+(calls `Bun.plugin`) take:
+
+| Option           | Meaning                                                                                                                                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `root`           | Where `deno.json` / `deno.jsonc` discovery starts, walking up. Default (with no `config`): for `Bun.build`, the first entry point's directory; at runtime, the main module's directory (`bun test`: cwd). Relative `config`, `cacheDir` and `remoteCacheDir` resolve against a given `root`, else cwd. |
+| `config`         | An explicit config path (relative to `root`), or `false` for none.                                                                                                                                                                                                                                     |
+| `external`       | `Bun.build` only: specifiers kept as written and marked external (`Bun.build`'s rules: exact, the root of a subpath, or a `*` wildcard).                                                                                                                                                               |
+| `cacheDir`       | A `prepareExtensionDeps()` cache directory.                                                                                                                                                                                                                                                            |
+| `aliases`        | The alias map (`canonicalKey` to alias package). Default: `<cacheDir>/buno-aliases.json`.                                                                                                                                                                                                              |
+| `allowRemote`    | `true` fetches `http(s)` modules; `"cache-only"` serves only cached ones. Default `false`, or `true` when `remoteCacheDir` is set.                                                                                                                                                                     |
+| `remoteCacheDir` | The remote module cache. Default: `$XDG_CACHE_HOME/buno/remote` or `~/.cache/buno/remote` (`~/Library/Caches/buno/remote` on macOS, `%LOCALAPPDATA%\buno\remote` on Windows).                                                                                                                          |
+| `fetchTimeoutMs` | The timeout for each remote fetch. Default 30000.                                                                                                                                                                                                                                                      |
+
+Bare specifiers go through the import map first (scopes, then `imports`; the
+longest prefix wins, and as in Deno an `npm:` / `jsr:` entry `"k"` also maps
+`k/…`), then workspace member names. Package resolution, in order:
+
+1. a `jsr:` name that matches a workspace member resolves to that member
+2. the alias for the specifier in the cache directory, or the same version
+   installed there under the package's own name
+3. the bare package (and, for `jsr:`, `@jsr/<scope>__<name>`), searched from the
+   importer's directory, the config directory, `root`, then `cacheDir`. For an
+   import-map entry this includes its key, when the package installed under that
+   name is the mapped one. A `jsr:` package must be the `@jsr/` one, never an
+   npm package that happens to share its name. Only directories with a
+   `node_modules` above them are searched, so Bun's auto-install never fetches a
+   missing package (at whatever version the registry has) behind the cache's
+   back.
+
+`buno/imports/api` also exports the pieces underneath:
+
+- `createDenoResolver` (the pure resolver)
+- `scanExtensionGraph` (the scan behind `prepareExtensionDeps`, which downloads
+  nothing)
+- `parseJsonc`
+- the specifier helpers `parsePackageSpecifier`, `canonicalKey`, `aliasName`,
+  `jsrNpmName` and `npmInstallTarget`
+- the remote cache classes
+
+Known limits:
+
+- At runtime, `require("npm:…")`, `import.meta.resolve("npm:…")` and the JSX
+  automatic runtime import that Bun injects are not rewritten. They are handled
+  in `Bun.build`.
+- Versions are not checked against what is installed when a bare fallback is
+  used.
+- When one cache holds several versions of a package, only one of them is the
+  shared copy under its own name; peers of the packages that use another version
+  resolve to that shared copy.
+- In a remote module, `import.meta.url` is the cached file, not the URL.
+- Remote modules have no lockfile integrity checks.
+
 ## Development
 
 Requires Bun (>= 1.4.5) and Deno 2.9.8 (the reference runtime).
@@ -41,6 +316,7 @@ bun run test:differential     # test/differential/ under deno test AND bun test,
 bun run test:conformance      # upstream denoland/deno tests/unit (pinned tag) against the shim
 bun run audit:surface         # Deno namespace shape on Deno vs. the shim
 bun run test:swamp-compat     # Swamp runtime contracts (+ extensions, given a ../swamp checkout)
+bun run test:extension-bundling  # Bun.build + buno/imports bundling of Swamp extensions, no deno (needs the network)
 bun run spike                 # Bun assumption probes B1–B15 (scripts/bun-spike/)
 bun run bench [files|dirs]    # run Deno.bench files (the `deno bench` analog; --json, --filter)
 bun --preload ./src/polyfill.ts scripts/bench-ffi-nonblocking.ts  # nonblocking FFI cost (also: deno run -A …)
@@ -143,6 +419,23 @@ Swamp, depends on:
   hundred files) run on both `deno test` and `bun test`, compared test by test.
   Without a checkout these steps are skipped (as in CI), unless you pass
   `--require`.
+- **Deno-free bundling** (`bun run test:extension-bundling`,
+  `scripts/run-extension-bundling.ts`): the same extensions bundled with
+  `Bun.build()` and `buno/imports` instead of `deno bundle`. A `deno` trap
+  goes first on `PATH`, so any `deno` call fails the run. Each extension's
+  packages come from `prepareExtensionDeps()`, and it is bundled both with
+  zod external and self-contained, then run by the same `run_bundle.ts`.
+  The extensions' tests run from a copy outside the repo with
+  `bun test --preload buno/polyfill --preload buno/imports`, and their pass
+  count must match the polyfill-only run. Synthetic fixtures
+  (`test/bun-only/fixtures/imports/e2e/`) cover three cases: inline
+  `npm:`/`jsr:` imports with no config, two extensions needing conflicting
+  versions in one process, and a remote module served by a local server
+  (redirect, relative import, cache hit, cache-only). The run also checks
+  that `buno/polyfill` never reaches `src/imports`. Last, an external
+  project installs the `bun pm pack` tarball and uses `buno/imports`,
+  `buno/imports/api` and the `buno sync --check` bin. Without a Swamp
+  checkout, only the Swamp steps are skipped.
 
 ### 5. Bun-only unit tests (`bun test`)
 
@@ -202,8 +495,9 @@ things are out of scope by design, and the scorecard counts them by tag:
 ### CI
 
 `.github/workflows/ci.yml` runs typecheck, Bun-only tests, differential tests,
-the surface audit, the Swamp contracts, and upstream conformance on Linux x64,
-macOS arm64, and Windows x64, each with pinned Deno and Bun versions. The spike
+the surface audit, the Swamp contracts, Deno-free extension bundling, and
+upstream conformance on Linux x64, macOS arm64, and Windows x64, each with
+pinned Deno and Bun versions. The spike
 runs separately on Linux x64/arm64, Linux musl (Alpine), macOS, and Windows.
 
 ## License

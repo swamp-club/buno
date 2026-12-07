@@ -62,6 +62,13 @@ jobs:
       - name: Swamp compatibility
         run: bun run test:swamp-compat
 
+      # Bun.build + buno/imports instead of deno bundle, with a deno trap on
+      # PATH. Like the step above, the Swamp bundles and extension tests need a
+      # checkout (--swamp <dir>) and are skipped here; the synthetic fixtures,
+      # the startup check and the packed-tarball consumer always run.
+      - name: Deno-free extension bundling
+        run: bun run test:extension-bundling
+
       - name: Cache upstream Deno checkout
         uses: actions/cache@v4
         with:

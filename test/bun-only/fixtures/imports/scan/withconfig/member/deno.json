@@ -1,0 +1,6 @@
+{
+  "name": "@fix/member",
+  "version": "1.2.3",
+  "exports": { ".": "./mod.ts" },
+  "imports": { "isodep": "npm:buno-test-isodep@2.0.0" }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "@fix/core",
+  "version": "0.2.0",
+  "exports": { ".": "./mod.ts", "./util": "./util.ts" },
+  "imports": { "@fix/dual": "jsr:@fix/dual@1" }
+}

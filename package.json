@@ -8,7 +8,12 @@
   "module": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./polyfill": "./src/polyfill.ts"
+    "./polyfill": "./src/polyfill.ts",
+    "./imports": "./src/imports.ts",
+    "./imports/api": "./src/imports/mod.ts"
+  },
+  "bin": {
+    "buno": "./src/cli.ts"
   },
   "scripts": {
     "test": "bun test",
@@ -17,6 +22,7 @@
     "typecheck": "bunx tsc --noEmit",
     "spike": "bun scripts/bun-spike/run-all.ts",
     "test:swamp-compat": "bun scripts/run-swamp-compat.ts",
+    "test:extension-bundling": "bun scripts/run-extension-bundling.ts",
     "audit:surface": "bun scripts/audit-surface.ts",
     "bench": "bun scripts/bench.ts"
   },
