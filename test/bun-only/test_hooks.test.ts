@@ -114,6 +114,38 @@ describe.skipIf(!hasDeno)("Deno.test failure semantics match deno test", () => {
   }, 60_000);
 });
 
+describe("under bun test", () => {
+  const bunTest = (...args: string[]) => {
+    const p = Bun.spawnSync([process.execPath, "test", "--preload", "./src/polyfill.ts", ...args], {
+      cwd: repo,
+      env: { ...process.env, NO_COLOR: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const output = p.stdout.toString() + p.stderr.toString();
+    return { code: p.exitCode, output, lines: output.split(/\r?\n/).map((l) => l.trim()) };
+  };
+  const runner = `./${fixtures}/runner.fixture.ts`;
+
+  test("Deno.test and its statics are silent no-ops while a preload runs", () => {
+    const r = bunTest("--preload", `./${fixtures}/registers.preload.ts`, runner);
+    expect(r.output).not.toContain("during preload");
+    expect(r.lines).toContain("PRELOAD-DONE");
+    expect(r.lines).not.toContain("PRELOAD-HOOK");
+    expect(r.lines.filter((l) => l === "BEFOREALL").length).toBe(1);
+    expect(r.lines).toContain("2 pass");
+    expect(r.code).toBe(0);
+  }, 60_000);
+
+  test("a file loaded again by --rerun-each registers and runs again", () => {
+    const r = bunTest("--rerun-each", "2", runner);
+    expect(r.output).not.toContain("Nested Deno.test() calls are not supported");
+    expect(r.lines.filter((l) => l === "BEFOREALL").length).toBe(2);
+    expect(r.lines).toContain("4 pass");
+    expect(r.code).toBe(0);
+  }, 60_000);
+});
+
 describe("outside the test runner", () => {
   test("Deno.test and its statics are silent no-ops, like Deno's noopTest", () => {
     const script = `

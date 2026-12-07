@@ -573,6 +573,12 @@ Deno.test({ name: "realPath resolves a Unix socket path", ignore: !unix }, async
   try {
     assertStrictEquals(Deno.realPathSync(path), path);
     assertStrictEquals(await Deno.realPath(path), path);
+    // Through symlinks to the socket too (macOS's /var/run/docker.sock is one).
+    Deno.mkdirSync(`${dir}/sub`);
+    Deno.symlinkSync(path, `${dir}/absolute.sock`);
+    Deno.symlinkSync("../absolute.sock", `${dir}/sub/relative.sock`);
+    assertStrictEquals(Deno.realPathSync(`${dir}/absolute.sock`), path);
+    assertStrictEquals(await Deno.realPath(`${dir}/sub/relative.sock`), path);
   } finally {
     listener.close();
     await Deno.remove(dir, { recursive: true });

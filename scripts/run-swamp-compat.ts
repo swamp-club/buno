@@ -134,7 +134,16 @@ function srcTests(): void {
       `${bs.passed} passed, ${bs.failed} failed, ${bs.skipped} skipped`,
   );
   for (const t of selected) if (!bunFiles.has(t)) problems.push(`src tests: ${t} not reported by bun`);
-  if (!withDeno) return;
+  const key = (c: JUnitCase) => `${c.file} :: ${c.name}`;
+  if (!withDeno) {
+    // No reference run to compare with: a failure on Bun must be a known difference.
+    for (const c of bunCases) {
+      if (c.outcome === "failed" && !(key(c) in SRC_KNOWN_DIFFERENCES)) {
+        problems.push(`src tests (bun): ${key(c)}: ${c.message?.slice(0, 300) ?? ""}`);
+      }
+    }
+    return;
+  }
 
   const denoXml = join(work, "src-tests.deno.xml");
   rmSync(denoXml, { force: true });
@@ -160,7 +169,6 @@ function srcTests(): void {
   const ds = summarize(denoCases);
   console.log(`src tests (deno): ${ds.passed} passed, ${ds.failed} failed, ${ds.skipped} skipped`);
 
-  const key = (c: JUnitCase) => `${c.file} :: ${c.name}`;
   const denoMap = new Map(denoCases.map((c) => [key(c), c]));
   const bunMap = new Map(bunCases.map((c) => [key(c), c]));
   const differing = new Set<string>();

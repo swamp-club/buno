@@ -110,4 +110,27 @@ describe("Worker patch", () => {
     expect(r.stderr).toBe("");
     expect(r.stdout.trim()).toBe("3 0");
   });
+
+  test("a failure a Worker does not handle is the parent's error event", async () => {
+    // The polyfill's event bridge runs in the Worker too; it must not end
+    // the thread itself (the parent would only see it close).
+    const r = await runBun(`
+      const outcome = (source) => new Promise((resolve) => {
+        const url = URL.createObjectURL(new Blob([source], { type: "application/javascript" }));
+        const worker = new Worker(url);
+        const seen = [];
+        worker.onmessage = (event) => seen.push(event.data);
+        worker.onerror = (event) => { event.preventDefault(); resolve([...seen, "error"]); };
+        worker.addEventListener("close", () => setTimeout(() => resolve([...seen, "closed"]), 200));
+      });
+      console.log(JSON.stringify([
+        await outcome('Promise.reject(new Error("boom"))'),
+        await outcome('addEventListener("unhandledrejection", () => postMessage("seen")); Promise.reject(new Error("boom"))'),
+        await outcome('addEventListener("error", () => postMessage("seen")); setTimeout(() => { throw new Error("boom"); })'),
+        await outcome('addEventListener("error", (e) => { e.preventDefault(); postMessage("kept"); setTimeout(() => process.exit(0), 50); }); setTimeout(() => { throw new Error("boom"); })'),
+      ]));
+      process.exit(0);
+    `);
+    expect(JSON.parse(r.stdout)).toEqual([["error"], ["seen", "error"], ["seen", "error"], ["kept", "closed"]]);
+  });
 });

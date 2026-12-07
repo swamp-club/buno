@@ -32,7 +32,10 @@
  * and an `UnsafeCallback` with a struct throws it on construction.
  * Callbacks run on the JS thread; `UnsafeCallback.threadSafe` with a `void`
  * result uses Bun's thread-safe callbacks, which may be invoked from any
- * thread but run deferred even when called from the JS thread. Permission
+ * thread but run deferred even when called from the JS thread. A
+ * nonblocking call given any other callback (as the function called, or as
+ * a `function`/`pointer` argument) rejects with `Deno.errors.NotSupported`:
+ * it runs on a worker thread, which cannot enter such a callback. Permission
  * checks (`--allow-ffi`) are not modeled. Deno 2.9.8's
  * `UnsafePointerView#getBool` returns a corrupted value; buno returns the
  * boolean.
@@ -652,16 +655,37 @@ class NonblockingPool {
 
 let pool: NonblockingPool | undefined;
 
+/**
+ * Addresses of the live callbacks only the JS thread may call: every
+ * `UnsafeCallback` but a `threadSafe()` one with a `void` result. A pool
+ * worker that entered one would hang (it belongs to another thread's VM),
+ * where Deno hands the call to the JS thread.
+ */
+const JS_THREAD_CALLBACKS = new Set<bigint>();
+
+function callbackOffThread(): NotSupported {
+  return new NotSupported(
+    "A nonblocking FFI call cannot be given an UnsafeCallback in buno, unless it comes from UnsafeCallback.threadSafe() and returns void (bun:ffi runs other callbacks on the JS thread only)",
+  );
+}
+
+/** Starts a call on the pool. Argument errors are thrown here; the callers turn them into rejections. */
 function callNonblocking(
   address: bigint,
   def: { parameters: NativeType[]; result: NativeType },
   args: unknown[],
 ): Promise<unknown> {
+  if (JS_THREAD_CALLBACKS.has(address)) throw callbackOffThread();
   const keep: unknown[] = [];
   const values: unknown[] = [];
   for (let i = 0; i < def.parameters.length; i++) {
     const t = def.parameters[i]!;
-    if (t !== "void") values.push(convertArg(t, args[i], true, keep));
+    if (t === "void") continue;
+    const v = args[i];
+    if ((t === "function" || t === "pointer") && isPointer(v) && JS_THREAD_CALLBACKS.has(ADDRESS.get(v)!)) {
+      throw callbackOffThread();
+    }
+    values.push(convertArg(t, v, true, keep));
   }
   const ptr = toBunPointer(address);
   if (ptr === null) return Promise.reject(new TypeError("Invalid FFI pointer type, expected null, or External"));
@@ -1018,11 +1042,8 @@ export function dlopen(path: string | URL, symbols: Record<string, unknown>): Dy
 function bufferSourceByteLength(v: unknown): number {
   if (ArrayBuffer.isView(v)) return v.byteLength;
   if (isAnyArrayBuffer(v)) return v.byteLength;
-  const receiver = typeof v === "object" && v !== null
-    ? `#<${(v as object).constructor?.name ?? "Object"}>`
-    : typeof v === "string"
-    ? JSON.stringify(v)
-    : String(v);
+  // V8 prints a primitive receiver bare (a string without quotes).
+  const receiver = typeof v === "object" && v !== null ? `#<${(v as object).constructor?.name ?? "Object"}>` : String(v);
   throw new TypeError(`Method get ArrayBuffer.prototype.byteLength called on incompatible receiver ${receiver}`);
 }
 
@@ -1270,14 +1291,20 @@ let constructingThreadSafe = false;
 
 export class UnsafeCallback {
   #refcount = 0;
+  /** ref() has been called at least once (Deno's ref op exists). */
+  #refOp = false;
   #keepAlive: ReturnType<typeof setInterval> | undefined;
   #callback: BunJSCallback | undefined;
+  #address = 0n;
   #closed = false;
   definition: CallDefinition;
   callback: AnyFn;
   pointer: PointerObject;
 
   constructor(definition: CallDefinition, callback: AnyFn) {
+    if (definition === null || definition === undefined) {
+      throw new TypeError(`Cannot read properties of ${definition} (reading 'nonblocking')`);
+    }
     if (definition.nonblocking) {
       throw new TypeError("Cannot construct UnsafeCallback: cannot be nonblocking");
     }
@@ -1302,6 +1329,8 @@ export class UnsafeCallback {
     this.definition = definition;
     this.callback = callback;
     this.pointer = fromBunPointer(this.#callback.ptr)!;
+    this.#address = ADDRESS.get(this.pointer)!;
+    if (!threadsafe) JS_THREAD_CALLBACKS.add(this.#address);
   }
 
   static threadSafe(definition: CallDefinition, callback: AnyFn): UnsafeCallback {
@@ -1318,8 +1347,15 @@ export class UnsafeCallback {
 
   ref(): number {
     if (this.#refcount++ === 0) {
-      // Deno keeps the event loop alive with a pending op while referenced.
-      this.#keepAlive = setInterval(() => {}, 0x7fffffff);
+      if (!this.#closed) {
+        // Deno keeps the event loop alive with a pending op while referenced.
+        this.#keepAlive = setInterval(() => {}, 0x7fffffff);
+      } else if (!this.#refOp) {
+        // Deno starts that op on the first ref(): for a closed callback it
+        // rejects (unhandled), and a closed callback never holds the loop.
+        void Promise.reject(new BadResource("Bad resource ID"));
+      }
+      this.#refOp = true;
     }
     return this.#refcount;
   }
@@ -1334,6 +1370,7 @@ export class UnsafeCallback {
     this.#closed = true;
     this.#refcount = 0;
     this.#stopKeepAlive();
+    JS_THREAD_CALLBACKS.delete(this.#address);
     this.#callback?.close();
     this.#callback = undefined;
   }

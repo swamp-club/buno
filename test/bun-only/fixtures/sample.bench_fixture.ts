@@ -59,3 +59,8 @@ Deno.bench(function namedFunction() {});
 Deno.bench("n is a minimum", { n: 1 }, () => {
   if (slowCalls < 5) throw new Error(`slow bench measured ${slowCalls} times`);
 });
+// What a bench prints goes to the console report, never into `--json` output.
+Deno.bench("prints", { n: 1 }, () => {
+  spin(20);
+  console.log("bench output");
+});

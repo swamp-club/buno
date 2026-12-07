@@ -13,11 +13,12 @@
  * `installDenoGlobal()` on the main thread (a version or permissions
  * override, patch flags) do not carry over.
  *
- * Inside a `bun build --compile` executable the polyfill is bundled rather
- * than a file Bun can preload (Bun throws when constructing a Worker with a
- * missing preload), so there the patch is installed only when the caller
- * names an on-disk polyfill (`installDenoGlobal({ workerPreload })`);
- * otherwise a Worker that needs `Deno` imports `buno/polyfill` itself.
+ * Inside a `bun build` bundle or `--compile` executable the polyfill is
+ * bundled rather than a file Bun can preload (Bun throws when constructing a
+ * Worker with a missing preload), so there the patch is installed only when
+ * the caller names an on-disk polyfill
+ * (`installDenoGlobal({ workerPreload })`); otherwise a Worker that needs
+ * `Deno` imports `buno/polyfill` itself.
  */
 
 import { existsSync } from "node:fs";
@@ -32,6 +33,10 @@ let installed: { previous: PropertyDescriptor | undefined; patched: typeof Worke
 
 function polyfillPath(): string | undefined {
   try {
+    // Only when this module runs from its own file: in a `bun build` bundle
+    // `import.meta.url` is the bundle's, and `../polyfill.ts` would name
+    // whatever file happens to sit above the output directory.
+    if (!/\/globals\/worker\.ts$/.test(new URL(import.meta.url).pathname)) return undefined;
     const url = new URL("../polyfill.ts", import.meta.url);
     if (url.protocol !== "file:") return undefined;
     const path = fileURLToPath(url);

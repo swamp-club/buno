@@ -22,8 +22,9 @@
  *   relative to the `baseline` (or the fastest), and `--json` output with
  *   Deno's schema (version 1).
  * Differences: all files run in one process (Deno gives each its own
- * isolate); console output from a bench is prefixed with its name but not
- * captured per bench in `--json`; `permissions` is accepted and ignored.
+ * isolate); `permissions` is accepted and ignored. Console output from a
+ * bench is prefixed with its name, and dropped under `--json` (as Deno's
+ * JSON reporter drops it), so the JSON is all the sink receives.
  */
 
 import { Console } from "node:console";
@@ -424,7 +425,8 @@ export function planBenches(
  */
 export async function runBenchmarks(files: string[], options: RunOptions = {}): Promise<RunReport> {
   const write = options.write ?? ((s: string) => process.stdout.write(s));
-  const reporter = options.json ? new JsonReporter() : new ConsoleReporter(write);
+  const reporter = options.json ? new JsonReporter(write) : new ConsoleReporter(write);
+  const benchOutput = options.json ? () => {} : write;
   const report: RunReport = { files: [], failed: 0, usedOnly: false, exitCode: 0 };
   enableBenchRegistration();
 
@@ -452,7 +454,7 @@ export async function runBenchmarks(files: string[], options: RunOptions = {}): 
 
     for (const desc of plan.benches) {
       reporter.wait(desc);
-      const result = await runOne(desc, write);
+      const result = await runOne(desc, benchOutput);
       if ("failed" in result) report.failed++;
       fileResult.results.push({ desc, result });
       reporter.result(desc, result);
@@ -479,6 +481,9 @@ interface Reporter {
 
 class JsonReporter implements Reporter {
   benches: AnyRecord[] = [];
+
+  constructor(private write: (s: string) => void) {}
+
   plan(): void {}
   wait(): void {}
   uncaughtError(): void {}
@@ -493,7 +498,7 @@ class JsonReporter implements Reporter {
   }
   end(): void {
     const out = { version: 1, runtime: runtimeName(), cpu: cpuName(), benches: this.benches };
-    process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+    this.write(`${JSON.stringify(out, null, 2)}\n`);
   }
 }
 

@@ -226,6 +226,17 @@ function isUnderBunTest(): boolean {
   return underBunTest;
 }
 
+/**
+ * Whether the bridge itself reports an unhandled failure and exits. Not
+ * under `bun test` (exiting would end the whole run), and not in a Worker,
+ * which preloads the polyfill too (./worker.ts): `process.exit()` there ends
+ * only the thread, without the `error` event the parent's Worker gets when
+ * the failure reaches Bun (and gets on Deno), so it is re-raised instead.
+ */
+function endsProcessOnFailure(): boolean {
+  return Bun.isMainThread && !isUnderBunTest();
+}
+
 /** Prints Bun's own report of `error` (./fatal_report.ts) to stderr. */
 function reportUncaught(error: unknown): void {
   let text: string;
@@ -249,16 +260,38 @@ function reportUncaught(error: unknown): void {
  * the bridge detached and the runner fails the current test.
  */
 function reraiseUncaught(error: unknown): void {
-  if (!isUnderBunTest()) {
+  if (endsProcessOnFailure()) {
     reportUncaught(error);
     suppressUnload();
     process.exit(1);
   }
   detachError();
+  // Bun dispatches `error` on a Worker's own global scope (never on the main
+  // thread's): its listeners have just seen this error, so the repeat that
+  // the re-throw causes is kept from them.
+  const showAgain = Bun.isMainThread ? undefined : hideRepeat(error);
   nativeSetTimeout(() => {
     throw error;
   }, 0);
-  nativeSetTimeout(() => syncAttachments(), 0);
+  nativeSetTimeout(() => {
+    showAgain?.();
+    syncAttachments();
+  }, 0);
+}
+
+/**
+ * Stops the next `error` event carrying `error` before any other listener
+ * (a capturing listener runs first at the target); returns the undo.
+ */
+function hideRepeat(error: unknown): () => void {
+  const add = state.originalAdd;
+  const remove = state.originalRemove;
+  if (!add || !remove) return () => {};
+  const hide = (ev: Event) => {
+    if ((ev as ErrorEvent).error === error) ev.stopImmediatePropagation();
+  };
+  add.call(globalThis, "error", hide, { capture: true });
+  return () => remove.call(globalThis, "error", hide, { capture: true });
 }
 
 /**
@@ -276,7 +309,7 @@ function reraiseUncaught(error: unknown): void {
  */
 function reraiseRejection(reason: unknown): void {
   detachRejection();
-  if (!isUnderBunTest() && process.listenerCount("unhandledRejection") === 0 && rejectionsAreFatal()) {
+  if (endsProcessOnFailure() && process.listenerCount("unhandledRejection") === 0 && rejectionsAreFatal()) {
     reportUncaught(reason);
     suppressUnload();
     process.exit(1);
@@ -308,7 +341,7 @@ function rejectionsAreFatal(): boolean {
  * `globalThis` listener so a fatal rejection can suppress `unload`.
  */
 function watchFatalRejections(): boolean {
-  return state.installed && !isUnderBunTest() && rejectionsAreFatal();
+  return state.installed && endsProcessOnFailure() && rejectionsAreFatal();
 }
 
 /**

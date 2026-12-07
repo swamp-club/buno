@@ -51,7 +51,7 @@ describe.skipIf(!hasDeno)("bench runner matches deno bench", () => {
     const d = deno("sample.bench_fixture.ts");
     const b = buno("sample.bench_fixture.ts");
     expect(summarize(b.stdout)).toEqual(summarize(d.stdout));
-    expect(summarize(d.stdout).benches.length).toBe(17);
+    expect(summarize(d.stdout).benches.length).toBe(18);
     expect(d.code).toBe(1);
     expect(b.code).toBe(1);
     expect(d.stderr).toContain("error: Bench failed");
@@ -89,6 +89,7 @@ describe("bench runner console report", () => {
     expect(r.stdout).toContain("group g1\n");
     expect(r.stdout).toMatch(/summary\n {2}grouped baseline\n +[\d.]+x (?:faster|slower) than grouped other/);
     expect(r.stdout).toMatch(/^start twice +error: TypeError: BenchContext::start\(\) has already been invoked/m);
+    expect(r.stdout).toContain("prints: bench output\n");
     expect(r.stderr).toContain("error: Bench failed");
   }, 120_000);
 });

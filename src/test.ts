@@ -40,6 +40,7 @@
 
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { inspect } from "./inspect.ts";
 
 export type TestStepFn = (t: TestContext) => void | Promise<void>;
 
@@ -256,6 +257,7 @@ interface BunTestFn {
   skip: BunTestFn;
   only: BunTestFn;
   failing: BunTestFn;
+  each(table: readonly unknown[]): (name: string, fn: () => unknown) => void;
 }
 
 type BunHook = (fn: () => unknown, timeout?: number) => void;
@@ -318,8 +320,14 @@ async function callHooks(hooks: readonly HookFn[], reverse = false): Promise<{ e
  * The calling test file's state, or `null` outside the test runner (and
  * during preloads), where `Deno.test` and its statics are no-ops. The first
  * call for a file registers one `bun:test` `beforeAll`/`afterAll` pair that
- * runs the file's Deno hooks; registering it is also how the runner is
- * detected, since requiring `bun:test` succeeds everywhere under Bun.
+ * runs the file's Deno hooks. The runner is detected by registering: requiring
+ * `bun:test` succeeds everywhere under Bun, and `beforeAll` alone would not
+ * tell a preload from a test file (a preload may call it, to add hooks for
+ * every file), so an empty `test.each` table, which registers nothing but
+ * throws during preloads too, goes first.
+ *
+ * The state lasts until the file's `afterAll` has run, so a later load of
+ * the same file in this process (`bun test --rerun-each`) starts over.
  */
 function currentFile(): FileState | null {
   const mod = loadBunTest();
@@ -336,21 +344,27 @@ function currentFile(): FileState | null {
     onlyReported: false,
   };
   try {
+    mod.test.each([])("buno runner probe", () => {});
     mod.beforeAll(async () => {
       state.started = true;
       const failure = await callHooks(state.beforeAll);
       if (failure) throw failure.error;
     }, 0);
   } catch (err) {
-    // "Cannot use beforeAll outside of the test runner" / "during preload".
-    // Not cached: a preload that calls Deno.test early must not disable the
-    // bridge for the test file that loads after it.
+    // "Cannot use test.each() during preload" / "Cannot use beforeAll()
+    // outside of the test runner". Not cached: a preload that calls
+    // Deno.test early must not disable the bridge for the test file that
+    // loads after it.
     if (isOutsideRunnerError(err)) return null;
     throw err;
   }
   mod.afterAll(async () => {
-    const failure = await callHooks(state.afterAll, true);
-    if (failure) throw failure.error;
+    try {
+      const failure = await callHooks(state.afterAll, true);
+      if (failure) throw failure.error;
+    } finally {
+      if (fileStates.get(origin) === state) fileStates.delete(origin);
+    }
   }, 0);
   fileStates.set(origin, state);
   return state;
@@ -439,7 +453,9 @@ function createContext(
       }
       const childCtx = createContext(escapeName(def.name), origin, ctx, child);
       try {
-        await def.fn(childCtx);
+        // No receiver: Deno calls the step function with `this` undefined.
+        const fn = def.fn;
+        await fn(childCtx);
         assertStepsSettled(child);
       } catch (err) {
         child.failed = true;
@@ -545,7 +561,9 @@ function register(
     state.children = [];
     state.completed = false;
     try {
-      await normalized.fn(ctx);
+      // No receiver: Deno calls the test function with `this` undefined.
+      const fn = normalized.fn;
+      await fn(ctx);
       assertStepsSettled(state);
     } finally {
       state.completed = true;
@@ -568,7 +586,7 @@ function register(
         }
         let failure: { error: unknown } | undefined;
         try {
-          await withTimeout(attempt(), normalized.timeout);
+          await withTimeout(attempt, normalized.timeout);
         } catch (error) {
           failure = { error };
         }
@@ -597,31 +615,62 @@ function register(
 }
 
 /**
- * Deno's per-attempt timeout: fails the attempt, does not stop the function.
- * No `Promise.race` or `.then()`: the test body may have replaced
- * `Promise.prototype.then` or the array iterator while it awaits, and
- * `await` on a native promise uses neither.
+ * The runtime's own timers, captured at load: Deno's timeout does not go
+ * through the global `setTimeout`, which a test may replace
+ * (`@std/testing` FakeTime) and then advance past the timeout.
  */
-function withTimeout(promise: Promise<void>, ms: number | undefined): Promise<void> {
-  if (ms === undefined) return promise;
+const nativeSetTimeout: typeof setTimeout = globalThis.setTimeout;
+const nativeClearTimeout: typeof clearTimeout = globalThis.clearTimeout;
+
+/** The timeout errors `withTimeout` made, with their limit (for the retry line). */
+const timeouts = new WeakMap<object, number>();
+
+/**
+ * Deno's per-attempt timeout: fails the attempt, does not stop the function.
+ * The timer is armed before the attempt starts. No `Promise.race` or
+ * `.then()`: the test body may have replaced `Promise.prototype.then` or the
+ * array iterator while it awaits, and `await` on a native promise uses
+ * neither.
+ */
+function withTimeout(start: () => Promise<void>, ms: number | undefined): Promise<void> {
+  if (ms === undefined) return start();
   return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Test timed out after ${ms}ms.`)), ms);
+    const timer = nativeSetTimeout(() => {
+      const error = new Error(`Test timed out after ${ms}ms.`);
+      timeouts.set(error, ms);
+      reject(error);
+    }, ms);
     (async () => {
       try {
-        await promise;
+        await start();
         resolve();
       } catch (error) {
         reject(error);
       } finally {
-        clearTimeout(timer);
+        nativeClearTimeout(timer);
       }
     })();
   });
 }
 
-/** Deno's reporter line for a failed attempt that will be retried. */
+/**
+ * Deno's reporter line for a failed attempt that will be retried:
+ * `(Uncaught Error: x)`, `(Uncaught "thrown value")`, `(Timed out after Nms)`.
+ */
 function reportRetry(name: string, attempt: number, error: unknown): void {
-  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  let message: string;
+  const timedOut = typeof error === "object" && error !== null ? timeouts.get(error) : undefined;
+  if (timedOut !== undefined) {
+    message = `Timed out after ${timedOut}ms`;
+  } else if (error instanceof Error) {
+    message = `Uncaught ${error.name}: ${error.message}`;
+  } else {
+    try {
+      message = `Uncaught ${inspect(error)}`;
+    } catch {
+      message = "Uncaught";
+    }
+  }
   process.stderr.write(`${name} ... retrying (attempt ${attempt} failed) (${message})\n`);
 }
 
@@ -642,9 +691,10 @@ function failRunForOnly(file: FileState): void {
 function isOutsideRunnerError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   // Bun 1.4.5: "Cannot use test outside of the test runner. Run \"bun test\"
-  // to run tests.", "Cannot use beforeAll() outside of the test runner. …"
-  // and "Cannot use test during preload."
-  return /^Cannot use \w+(?:\(\))? (?:outside of the test runner|during preload)/.test(msg);
+  // to run tests.", "Cannot use beforeAll() outside of the test runner. …",
+  // "Cannot use test during preload." and "Cannot use test.each() during
+  // preload."
+  return /^Cannot use [\w.]+(?:\(\))? (?:outside of the test runner|during preload)/.test(msg);
 }
 
 function registerHook(kind: "beforeAll" | "beforeEach" | "afterEach" | "afterAll", fn: unknown): void {

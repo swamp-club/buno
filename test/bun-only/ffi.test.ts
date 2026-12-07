@@ -60,6 +60,66 @@ describe("nonblocking FFI and process lifetime", () => {
     expect(r.stdout.trim()).toBe("unref");
     expect(r.code).toBe(0);
   });
+
+  test("ref() on a closed UnsafeCallback holds nothing", async () => {
+    // Deno 2.9.8: the ref op of a closed callback rejects (unhandled) when
+    // it is the first ref(), and a closed callback never holds the loop.
+    const refed = await runScript(`
+      const cb = new Deno.UnsafeCallback({ parameters: [], result: "void" }, () => {});
+      cb.ref(); cb.unref(); cb.close();
+      console.log(cb.ref());
+    `);
+    expect(refed.stdout.trim()).toBe("1");
+    expect(refed.code).toBe(0);
+    const never = await runScript(`
+      const cb = new Deno.UnsafeCallback({ parameters: [], result: "void" }, () => {});
+      cb.close();
+      console.log(cb.ref());
+    `);
+    expect(never.stdout.trim()).toBe("1");
+    expect(never.stderr).toContain("Bad resource ID");
+    expect(never.code).toBe(1);
+  });
+});
+
+describe("nonblocking FFI and callbacks", () => {
+  test("a callback only the JS thread can run is refused, not entered from a worker", async () => {
+    const lib = Deno.dlopen(LIBC, {
+      qsort: { parameters: ["buffer", "usize", "usize", "function"], result: "void", nonblocking: true },
+    });
+    const compare = new Deno.UnsafeCallback({ parameters: ["pointer", "pointer"], result: "i32" }, () => 0);
+    try {
+      const sorted = lib.symbols.qsort(new Int32Array([2, 1]), 2n, 4n, compare.pointer) as Promise<unknown>;
+      await expect(sorted).rejects.toBeInstanceOf(Deno.errors.NotSupported);
+      const direct = new Deno.UnsafeFnPointer(compare.pointer, {
+        parameters: ["pointer", "pointer"],
+        result: "i32",
+        nonblocking: true,
+      });
+      await expect(direct.call(null, null) as Promise<unknown>).rejects.toBeInstanceOf(Deno.errors.NotSupported);
+    } finally {
+      compare.close();
+      lib.close();
+    }
+  });
+
+  test.skipIf(os !== "linux")("a threadSafe void callback runs, deferred, on the JS thread", async () => {
+    const lib = Deno.dlopen(LIBC, {
+      pthread_once: { parameters: ["buffer", "function"], result: "i32", nonblocking: true },
+    });
+    let calls = 0;
+    const init = Deno.UnsafeCallback.threadSafe({ parameters: [], result: "void" }, () => {
+      calls++;
+    });
+    try {
+      expect(await lib.symbols.pthread_once(new Int32Array(1), init.pointer)).toBe(0);
+      for (let waited = 0; calls === 0 && waited < 5_000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(calls).toBe(1);
+    } finally {
+      init.close();
+      lib.close();
+    }
+  });
 });
 
 describe("pointers into small typed arrays", () => {

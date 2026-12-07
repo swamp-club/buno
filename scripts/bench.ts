@@ -51,8 +51,26 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const report = await runBenchmarks(files, { json, filter });
+// Bun drops what a pipe has not yet taken when the process exits (a long
+// `--json` report read slowly is cut at the pipe's 64 KiB), so the exit
+// waits for stdout to drain.
+let draining = false;
+process.stdout.on("drain", () => {
+  draining = false;
+});
+const write = (s: string) => {
+  if (!process.stdout.write(s)) draining = true;
+};
+
+const report = await runBenchmarks(files, { json, filter, write });
 if (report.error) {
   console.error(`error: ${report.error}`);
 }
-process.exit(report.exitCode);
+if (draining) {
+  // A reader that goes away ends the wait too (stdout errors, or nothing is left to run).
+  process.exitCode = report.exitCode;
+  process.stdout.once("drain", () => process.exit(report.exitCode));
+  process.stdout.once("error", () => process.exit(report.exitCode));
+} else {
+  process.exit(report.exitCode);
+}

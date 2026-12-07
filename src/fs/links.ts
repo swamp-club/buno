@@ -55,13 +55,23 @@ function stripVerbatim(p: string): string {
  * Bun's realpath on macOS opens the file to read its path back, which a
  * Unix socket refuses (EOPNOTSUPP, "os error 102"); realpath(3), which Deno
  * uses, resolves it. A path that is not itself a symlink resolves to its
- * resolved parent plus its name.
+ * resolved parent plus its name; a symlink to the socket (macOS's
+ * /var/run/docker.sock) is followed by hand, up to the system's limit of 32.
  */
-function realPathOfUnopenable(p: string, err: unknown): string {
+function realPathOfUnopenable(p: string, err: unknown, links = 0): string {
   const code = (err as { code?: unknown } | null)?.code;
   if (code !== "EOPNOTSUPP" && code !== "ENOTSUP" && code !== "ENXIO") throw err;
-  if (fs.lstatSync(p).isSymbolicLink()) throw err;
-  return nodePath.join(fs.realpathSync.native(nodePath.dirname(p)), nodePath.basename(p));
+  const dir = fs.realpathSync.native(nodePath.dirname(p));
+  const entry = nodePath.join(dir, nodePath.basename(p));
+  if (!fs.lstatSync(entry).isSymbolicLink()) return entry;
+  if (links >= 32) throw err;
+  // A link's target is relative to the (real) directory that holds the link.
+  const target = nodePath.resolve(dir, fs.readlinkSync(entry));
+  try {
+    return fs.realpathSync.native(target);
+  } catch (targetErr) {
+    return realPathOfUnopenable(target, targetErr, links + 1);
+  }
 }
 
 export function realPathSync(path: string | URL): string {

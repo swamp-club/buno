@@ -187,15 +187,17 @@ things are out of scope by design, and the scorecard counts them by tag:
   options are accepted and ignored.
 - Tests that need Deno's Rust test server or other `deno` subcommands.
 - Deno-internal APIs.
-- Workers get `Deno` by preloading the polyfill, which a `bun build --compile`
-  executable does not have as a file: there, pass
+- Workers get `Deno` by preloading the polyfill, which a `bun build` bundle or
+  `--compile` executable does not have as a file: there, pass
   `installDenoGlobal({ force: true, workerPreload: "<path to an on-disk polyfill>" })`
   or have the Worker `import "buno/polyfill"` itself. Workers get the default
   install, not the main thread's options.
 - FFI struct-by-value parameters and results: `bun:ffi` has no struct ABI, so
   such symbols throw `Deno.errors.NotSupported` when called. Callbacks run on
   the JS thread; `Deno.UnsafeCallback.threadSafe` with a `void` result uses
-  Bun's thread-safe callbacks, which run deferred even on the JS thread.
+  Bun's thread-safe callbacks, which run deferred even on the JS thread. A
+  `nonblocking` call given any other callback rejects with
+  `Deno.errors.NotSupported` (its worker thread cannot run it).
 
 ### CI
 
