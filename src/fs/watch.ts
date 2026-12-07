@@ -27,7 +27,10 @@
  *   inode/mtime match with a path removed within the last 50 ms is a
  *   move, reported as Deno reports it: `rename` (new), `rename` (old, new).
  *   On macOS an existing path born before the watcher started is a
- *   `modify` too.
+ *   `modify` too, and a new non-empty file is `create` then `modify`
+ *   (FSEvents folds the write into the creation record; notify splits it).
+ *   On macOS a short-lived file's create, write and rename can arrive as
+ *   one record for a path already gone, which reads as remove + create.
  * Not reproduced: `access` (close-after-write) and `other` events, and
  * moves of files the watcher has not seen since it started (reported as
  * `remove` + `create`). Node's recursive watch also reports entries in
@@ -186,6 +189,9 @@ export class FsWatcher implements AsyncIterableIterator<FsEvent>, Disposable {
       return;
     }
     this.#push(event("create", [path]));
+    // FSEvents folds a new file's write into its creation record and Bun
+    // reports it once; Deno (notify) splits the flags into create + modify.
+    if (isDarwin && st.isFile() && st.size > 0) this.#push(event("modify", [path]));
   }
 
   #push(e: FsEvent): void {

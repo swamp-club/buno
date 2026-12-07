@@ -910,6 +910,14 @@
           "platforms": [
             "win32"
           ]
+        },
+        "watchFsRename": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "macOS: FSEvents coalesces the create, write and rename of a short-lived file into one record for a path that no longer exists; Bun's fs.watch reports only 'rename' without the FSEvents flags, so buno, having never seen the file's inode, reports remove + create instead of Deno's rename events",
+          "platforms": [
+            "darwin"
+          ]
         }
       }
     },
