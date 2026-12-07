@@ -7,6 +7,11 @@ import { assert, assertEquals, assertStrictEquals, assertThrows } from "./_asser
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const windows = Deno.build.os === "windows";
+// macOS FSEvents coalesces and reorders events, and Deno 2.9.8 itself does
+// not produce these exact sequences there (CI run 47865171267): a modify
+// can arrive as `create`, a rename repeats `remove`, a new file in a new
+// directory is reported on the directory. Those cases run elsewhere only.
+const fsevents = Deno.build.os === "darwin";
 
 function withDir(fn: (dir: string) => Promise<void>) {
   return async () => {
@@ -92,7 +97,7 @@ Deno.test("recursive: false ignores nested entries", withDir(async (dir) => {
   assertEquals(events, [["create", [`${dir}/top.txt`]]]);
 }));
 
-Deno.test("renaming reports remove, then rename (new) and rename (old, new)", withDir(async (dir) => {
+Deno.test({ name: "renaming reports remove, then rename (new) and rename (old, new)", ignore: fsevents }, withDir(async (dir) => {
   using watcher = Deno.watchFs(dir);
   const a = `${dir}/a.txt`;
   const b = `${dir}/b.txt`;
@@ -104,7 +109,7 @@ Deno.test("renaming reports remove, then rename (new) and rename (old, new)", wi
   assertEquals(events.slice(-3), [["remove", [a]], ["rename", [b]], ["rename", [a, b]]]);
 }));
 
-Deno.test("a relative path reports absolute paths", withDir(async (dir) => {
+Deno.test({ name: "a relative path reports absolute paths", ignore: fsevents }, withDir(async (dir) => {
   Deno.mkdirSync(`${dir}/sub`);
   const cwd = Deno.cwd();
   Deno.chdir(dir);
@@ -119,7 +124,7 @@ Deno.test("a relative path reports absolute paths", withDir(async (dir) => {
   }
 }));
 
-Deno.test("watching a single file reports its modification and removal", withDir(async (dir) => {
+Deno.test({ name: "watching a single file reports its modification and removal", ignore: fsevents }, withDir(async (dir) => {
   const file = `${dir}/single.txt`;
   Deno.writeTextFileSync(file, "1");
   await delay(100);

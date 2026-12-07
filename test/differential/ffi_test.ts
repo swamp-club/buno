@@ -37,6 +37,7 @@ function openLibc() {
     bufid: { name: "llabs", parameters: ["buffer"], result: "pointer" },
     bufret: { name: "llabs", parameters: ["buffer"], result: "buffer" },
     qsort: { parameters: ["buffer", "usize", "usize", "function"], result: "void" },
+    free: { parameters: ["pointer"], result: "void" },
     nope_optional: { parameters: [], result: "void", optional: true },
   } as const);
 }
@@ -78,7 +79,7 @@ Deno.test("dlopen: library object, symbols object and descriptors", () => {
     assertStrictEquals(lib.symbols.abs.length, 0);
     assertStrictEquals(lib.symbols.nope_optional, null);
     assertEquals(Object.keys(lib.symbols).sort(), [
-      "abs", "abs_bool", "abs_i16", "abs_i8", "abs_u16", "abs_u32", "abs_u8", "bufid", "bufret", "fnid", "getenv",
+      "abs", "abs_bool", "abs_i16", "abs_i8", "abs_u16", "abs_u32", "abs_u8", "bufid", "bufret", "fnid", "free", "getenv",
       "llabs", "llabs_isize", "llabs_u64", "llabs_usize", "nope_optional", "ptrid", "qsort", "strlen",
     ]);
   } finally {
@@ -110,7 +111,9 @@ Deno.test("dlopen: results have Deno's types", () => {
     assertStrictEquals(lib.symbols.abs_bool(false), 0);
     assertStrictEquals(m.symbols.sqrt(2), Math.SQRT2);
     assertStrictEquals(m.symbols.sqrtf(2), Math.fround(Math.SQRT2));
-    assertStrictEquals(lib.symbols.qsort(new Int32Array(0), 0n, 4n, null), undefined);
+    // free(NULL) is a no-op everywhere (a NULL qsort comparator ends the
+    // process on Windows: the UCRT's invalid-parameter handler).
+    assertStrictEquals(lib.symbols.free(null), undefined);
   } finally {
     lib.close();
     m.close();
