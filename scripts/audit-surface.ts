@@ -158,9 +158,6 @@ const EXPECTED: Record<string, string> = {
   "missing:upgradeWebTransport": OUT_OF_SCOPE,
   "missing:webgpu": OUT_OF_SCOPE,
   "missing:Quic*": OUT_OF_SCOPE,
-  // Not implemented yet: the full Deno.test surface (hooks, each, sanitizer options).
-  "test.length": NOT_YET,
-  "test.statics:*": NOT_YET,
   // Deno internals.
   "[Deno.internal].keys:*": INTERNAL,
   "stdin.instanceOf:[REF]": INTERNAL,

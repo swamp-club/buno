@@ -6,16 +6,36 @@
  *   2.9.8's validation messages (cli/js/40_test.js). Names are escaped like
  *   Deno's, and `only` fails the run after the `only` tests pass.
  * - `bun:test` is loaded lazily on the first call. Outside `bun test`, and
- *   while preloads run, it is unavailable; `Deno.test` is then a silent
- *   no-op, as it is on Deno outside `deno test`.
- * - Deno has no default per-test timeout, `bun test` has 5 s, so every test
- *   is registered with timeout `0` (disabled, measured in B7) unless the
- *   definition sets `timeout`.
+ *   while preloads run, it is unavailable; `Deno.test` and every static
+ *   (`beforeAll`…`afterAll`, `sanitizer`, `each`) are then silent no-ops
+ *   without validation, like Deno's `noopTest` outside `deno test`. Their
+ *   shape (`length` 0, statics in Deno's order) is `noopTest`'s, which is
+ *   what `deno run`/`deno eval` expose (`deno test` reports length 3).
+ * - Hooks are per test file, as in Deno (cli/tools/test/mod.rs):
+ *   `beforeAll` FIFO before the first test, `afterAll` LIFO after the last,
+ *   `beforeEach` FIFO / `afterEach` LIFO around every attempt of every
+ *   non-ignored test. The first error in a hook list stops that list. A
+ *   `beforeEach` error fails the test without running it (after running
+ *   `afterEach`) and is not retried; an `afterEach` error fails a test that
+ *   passed and is not retried; a `beforeAll` error runs no test. Hooks
+ *   registered once tests have started are accepted and never run. Hooks
+ *   are called with no arguments and have no timeout.
+ * - `timeout`, `retry`, `repeats` follow Deno: the timeout applies to each
+ *   attempt of the test function (not to hooks) and fails it with "Test
+ *   timed out after Nms."; each of the `1 + repeats` repetitions must pass
+ *   and gets up to `1 + retry` attempts. `bun:test`'s own timeout, retry
+ *   and repeats are not used (every test is registered with timeout `0`,
+ *   disabled, measured in B7).
+ * - `Deno.test()` once the file's tests are running throws Deno's "Nested
+ *   Deno.test() calls are not supported" `TypeError`.
  * - `bun:test` cannot register a test from inside a running test, so
  *   `t.step()` runs the step inline and resolves to `boolean`. A failed or
  *   incomplete step fails the parent with Deno's messages.
- * - `sanitizeOps`, `sanitizeResources`, `sanitizeExit`, and `permissions`
- *   are accepted and ignored.
+ * - `sanitizeOps`, `sanitizeResources`, `sanitizeExit`, `permissions`, and
+ *   `Deno.test.sanitizer()` are validated as Deno does and otherwise ignored.
+ * - `Deno.bench` is a no-op unless the opt-in bench runner
+ *   (`scripts/bench.ts`, src/bench.ts) has enabled registration, as it is
+ *   outside `deno bench`.
  */
 
 import { createRequire } from "node:module";
@@ -57,6 +77,15 @@ export interface TestContext {
 
 type TestFn = TestDefinition["fn"];
 
+export type TestHookFn = () => void | Promise<void>;
+
+/** `Deno.test.each(cases)`: registers one test per case. */
+export type TestEach = <T>(cases: readonly T[]) => (
+  name: string,
+  optionsOrFn: Omit<TestDefinition, "fn" | "name"> | ((...args: unknown[]) => void | Promise<void>),
+  maybeFn?: (...args: unknown[]) => void | Promise<void>,
+) => void;
+
 export interface DenoTest {
   (t: TestDefinition): void;
   (fn: TestFn): void;
@@ -66,6 +95,12 @@ export interface DenoTest {
   (name: string, options: Omit<TestDefinition, "fn" | "name">, fn: TestFn): void;
   ignore: DenoTestVariant;
   only: DenoTestVariant;
+  beforeAll(fn: TestHookFn): void;
+  beforeEach(fn: TestHookFn): void;
+  afterEach(fn: TestHookFn): void;
+  afterAll(fn: TestHookFn): void;
+  sanitizer(options: { ops?: boolean; resources?: boolean }): void;
+  each: TestEach;
 }
 
 export interface DenoTestVariant {
@@ -74,6 +109,7 @@ export interface DenoTestVariant {
   (name: string, fn: TestFn): void;
   (options: Omit<TestDefinition, "fn" | "ignore" | "only">, fn: TestFn): void;
   (name: string, options: Omit<TestDefinition, "fn" | "name" | "ignore" | "only">, fn: TestFn): void;
+  each: TestEach;
 }
 
 /** A fully normalized test registration, as passed to the registration hook. */
@@ -222,26 +258,102 @@ interface BunTestFn {
   failing: BunTestFn;
 }
 
-let bunTest: BunTestFn | null | undefined;
-let bunAfterAll: ((fn: () => unknown) => void) | undefined;
+type BunHook = (fn: () => unknown, timeout?: number) => void;
 
-function loadBunTest(): BunTestFn | null {
-  if (bunTest !== undefined) return bunTest;
+interface BunTestModule {
+  test: BunTestFn;
+  beforeAll: BunHook;
+  afterAll: BunHook;
+}
+
+let bunModule: BunTestModule | undefined;
+
+function loadBunTest(): BunTestModule | null {
+  if (bunModule) return bunModule;
   try {
     const require = createRequire(import.meta.url);
-    const mod = require("bun:test") as {
-      test: BunTestFn;
-      afterAll: (fn: () => unknown) => void;
-    };
-    bunTest = mod.test;
-    bunAfterAll = mod.afterAll;
+    bunModule = require("bun:test") as BunTestModule;
   } catch {
-    // Not running under `bun test`, or still inside a preload. Do not cache
-    // the failure: a preload that calls Deno.test early must not disable the
-    // bridge for the test file that loads after it.
+    // Not running under Bun. Do not cache the failure.
     return null;
   }
-  return bunTest;
+  return bunModule;
+}
+
+type HookFn = () => unknown;
+
+/** Per test file state (Deno keeps hooks per test module). */
+interface FileState {
+  beforeAll: HookFn[];
+  beforeEach: HookFn[];
+  afterEach: HookFn[];
+  afterAll: HookFn[];
+  /** The file's tests have started: Deno's registration phase has ended. */
+  started: boolean;
+  onlyReported: boolean;
+}
+
+const fileStates = new Map<string, FileState>();
+
+/**
+ * Calls hooks in order (or in reverse) until the first error, which is
+ * returned: Deno's `call_hooks`. Index loops, not iterators: a test may have
+ * replaced `Array.prototype[Symbol.iterator]` (upstream's prototype
+ * pollution tests), and Deno's runner uses primordials.
+ */
+async function callHooks(hooks: readonly HookFn[], reverse = false): Promise<{ error: unknown } | undefined> {
+  const n = hooks.length;
+  for (let i = 0; i < n; i++) {
+    const hook = hooks[reverse ? n - 1 - i : i]!;
+    try {
+      await hook(); // no receiver: Deno calls hooks with `this` undefined
+    } catch (error) {
+      return { error };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The calling test file's state, or `null` outside the test runner (and
+ * during preloads), where `Deno.test` and its statics are no-ops. The first
+ * call for a file registers one `bun:test` `beforeAll`/`afterAll` pair that
+ * runs the file's Deno hooks; registering it is also how the runner is
+ * detected, since requiring `bun:test` succeeds everywhere under Bun.
+ */
+function currentFile(): FileState | null {
+  const mod = loadBunTest();
+  if (!mod) return null;
+  const origin = callerOrigin();
+  const existing = fileStates.get(origin);
+  if (existing) return existing;
+  const state: FileState = {
+    beforeAll: [],
+    beforeEach: [],
+    afterEach: [],
+    afterAll: [],
+    started: false,
+    onlyReported: false,
+  };
+  try {
+    mod.beforeAll(async () => {
+      state.started = true;
+      const failure = await callHooks(state.beforeAll);
+      if (failure) throw failure.error;
+    }, 0);
+  } catch (err) {
+    // "Cannot use beforeAll outside of the test runner" / "during preload".
+    // Not cached: a preload that calls Deno.test early must not disable the
+    // bridge for the test file that loads after it.
+    if (isOutsideRunnerError(err)) return null;
+    throw err;
+  }
+  mod.afterAll(async () => {
+    const failure = await callHooks(state.afterAll, true);
+    if (failure) throw failure.error;
+  }, 0);
+  fileStates.set(origin, state);
+  return state;
 }
 
 const thisFile = import.meta.path;
@@ -402,10 +514,11 @@ function register(
   args: [unknown, unknown, unknown],
   overrides: { ignore?: boolean; only?: boolean },
 ): void {
-  const test = loadBunTest();
-  if (!test) return;
+  const file = currentFile();
+  if (!file) return;
+  const test = bunModule!.test;
 
-  const { name, fn, opts } = normalize(...args);
+  const { name, fn, opts } = normalize(args[0], args[1], args[2]);
   const normalized: NormalizedTest = {
     name: escapeName(name),
     fn,
@@ -416,17 +529,22 @@ function register(
     repeats: encodeCount(opts.repeats, "repeats"),
     origin: callerOrigin(),
   };
+  if (file.started) {
+    throw new TypeError(
+      "Nested Deno.test() calls are not supported. Use t.step() for nested tests.",
+    );
+  }
 
   const mode = registrationHook ? registrationHook(normalized) : "run";
   if (mode === "drop") return;
 
-  const run = async () => {
-    const state: StepState = { completed: false, failed: false, children: [] };
-    const ctx = createContext(normalized.name, normalized.origin, undefined, state);
+  // One context per test, as in Deno; its step state is reset per attempt.
+  const state: StepState = { completed: false, failed: false, children: [] };
+  const ctx = createContext(normalized.name, normalized.origin, undefined, state);
+  const attempt = async () => {
+    state.children = [];
+    state.completed = false;
     try {
-      // `bun:test` treats a function that declares a parameter as
-      // callback-style (`done`), so the user function is always called
-      // from this zero-arity wrapper.
       await normalized.fn(ctx);
       assertStepsSettled(state);
     } finally {
@@ -434,9 +552,39 @@ function register(
     }
   };
 
-  const bunOptions: AnyRecord = { timeout: normalized.timeout ?? 0 };
-  if (normalized.retry !== undefined) bunOptions.retry = normalized.retry;
-  if (normalized.repeats !== undefined) bunOptions.repeats = normalized.repeats;
+  // `bun:test` treats a function that declares a parameter as callback-style
+  // (`done`), so the user function is always called from this zero-arity
+  // wrapper. The loop is Deno's `run_tests_for_worker_inner`.
+  const run = async () => {
+    const retry = normalized.retry ?? 0;
+    const repeats = normalized.repeats ?? 0;
+    for (let repetition = 0; repetition <= repeats; repetition++) {
+      for (let tries = 0;; tries++) {
+        const beforeEachFailure = await callHooks(file.beforeEach);
+        if (beforeEachFailure) {
+          // afterEach still runs for cleanup; its errors are ignored.
+          await callHooks(file.afterEach, true);
+          throw beforeEachFailure.error;
+        }
+        let failure: { error: unknown } | undefined;
+        try {
+          await withTimeout(attempt(), normalized.timeout);
+        } catch (error) {
+          failure = { error };
+        }
+        const afterEachFailure = await callHooks(file.afterEach, true);
+        if (!failure) {
+          if (afterEachFailure) throw afterEachFailure.error;
+          break;
+        }
+        if (tries < retry) {
+          reportRetry(normalized.name, tries + 1, failure.error);
+          continue;
+        }
+        throw failure.error;
+      }
+    }
+  };
 
   let registerFn: BunTestFn;
   if (mode === "skip" || normalized.ignore) registerFn = test.skip;
@@ -444,18 +592,38 @@ function register(
   else if (normalized.only) registerFn = test.only;
   else registerFn = test;
 
-  try {
-    registerFn(normalized.name, run, bunOptions);
-  } catch (err) {
-    // `bun:test` throws when `test()` is called during preload or outside
-    // the runner; Deno.test is a silent no-op there.
-    if (isOutsideRunnerError(err)) return;
-    throw err;
-  }
-  if (normalized.only) failRunForOnly(normalized.origin);
+  registerFn(normalized.name, run, { timeout: 0 });
+  if (normalized.only) failRunForOnly(file);
 }
 
-const onlyReported = new Set<string>();
+/**
+ * Deno's per-attempt timeout: fails the attempt, does not stop the function.
+ * No `Promise.race` or `.then()`: the test body may have replaced
+ * `Promise.prototype.then` or the array iterator while it awaits, and
+ * `await` on a native promise uses neither.
+ */
+function withTimeout(promise: Promise<void>, ms: number | undefined): Promise<void> {
+  if (ms === undefined) return promise;
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Test timed out after ${ms}ms.`)), ms);
+    (async () => {
+      try {
+        await promise;
+        resolve();
+      } catch (error) {
+        reject(error);
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+  });
+}
+
+/** Deno's reporter line for a failed attempt that will be retried. */
+function reportRetry(name: string, attempt: number, error: unknown): void {
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  process.stderr.write(`${name} ... retrying (attempt ${attempt} failed) (${message})\n`);
+}
 
 /**
  * Deno runs only the `only` tests and then fails the run with
@@ -463,10 +631,10 @@ const onlyReported = new Set<string>();
  * cannot leave CI green. `bun:test` filters the same way but passes; a
  * file-level `afterAll` that throws restores the failure.
  */
-function failRunForOnly(origin: string): void {
-  if (!bunAfterAll || onlyReported.has(origin)) return;
-  onlyReported.add(origin);
-  bunAfterAll(() => {
+function failRunForOnly(file: FileState): void {
+  if (file.onlyReported) return;
+  file.onlyReported = true;
+  bunModule!.afterAll(() => {
     throw new Error('Test failed because the "only" option was used');
   });
 }
@@ -474,34 +642,163 @@ function failRunForOnly(origin: string): void {
 function isOutsideRunnerError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   // Bun 1.4.5: "Cannot use test outside of the test runner. Run \"bun test\"
-  // to run tests." and "Cannot use test during preload."
-  return /^Cannot use \w+ (?:outside of the test runner|during preload)/.test(msg);
+  // to run tests.", "Cannot use beforeAll() outside of the test runner. …"
+  // and "Cannot use test during preload."
+  return /^Cannot use \w+(?:\(\))? (?:outside of the test runner|during preload)/.test(msg);
+}
+
+function registerHook(kind: "beforeAll" | "beforeEach" | "afterEach" | "afterAll", fn: unknown): void {
+  const file = currentFile();
+  if (!file) return;
+  if (typeof fn !== "function") {
+    throw new TypeError(`Expected a function for ${kind} hook`);
+  }
+  // Deno takes the hook lists when the file's tests start; later
+  // registrations are accepted and never run.
+  if (file.started) return;
+  file[kind].push(fn as HookFn);
+}
+
+/**
+ * Module-level sanitizer settings from `Deno.test.sanitizer()`. Validated
+ * and kept like Deno's; buno has no sanitizers, so they have no effect.
+ */
+let moduleSanitizeOps: unknown;
+let moduleSanitizeResources: unknown;
+
+function sanitizer(options: unknown): void {
+  if (!currentFile()) return;
+  if (typeof options !== "object" || options === null) {
+    throw new TypeError("Deno.test.sanitizer: options must be an object");
+  }
+  const o = options as { ops?: unknown; resources?: unknown };
+  if (o.ops !== undefined) moduleSanitizeOps = o.ops;
+  if (o.resources !== undefined) moduleSanitizeResources = o.resources;
+}
+
+/** The module-level sanitizer settings (for tests; they change nothing). */
+export function getModuleSanitizers(): { ops: unknown; resources: unknown } {
+  return { ops: moduleSanitizeOps, resources: moduleSanitizeResources };
+}
+
+// Deno.test.each name templates (cli/js/40_test.js): printf-style tokens and
+// `$`-prefixed object paths.
+const EACH_NAME_TOKEN = /%[sdifjoO#%]|\$[\w$]+(?:\.[\w$]+)*/g;
+
+function eachStringify(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    const json = JSON.stringify(value);
+    return json === undefined ? String(value) : json;
+  } catch {
+    return String(value);
+  }
+}
+
+function eachResolvePath(row: unknown, path: string): unknown {
+  let current = row as AnyRecord | null | undefined;
+  for (const part of path.split(".")) {
+    if (current === null || current === undefined) return undefined;
+    current = current[part];
+  }
+  return current;
+}
+
+function formatEachName(template: unknown, row: unknown, index: number): string {
+  if (typeof template !== "string") {
+    throw new TypeError("Deno.test.each: test name must be a string");
+  }
+  const positional = Array.isArray(row) ? row : [row];
+  let argIndex = 0;
+  return template.replace(EACH_NAME_TOKEN, (token) => {
+    if (token === "%%") return "%";
+    if (token === "%#") return String(index);
+    if (token[0] === "$") return eachStringify(eachResolvePath(row, token.slice(1)));
+    const value = positional[argIndex++];
+    switch (token) {
+      case "%s":
+        return String(value);
+      case "%d":
+      case "%i": {
+        const n = Number(value);
+        return Number.isNaN(n) ? "NaN" : String(Math.trunc(n));
+      }
+      case "%f":
+        return String(Number(value));
+      default: // %j %o %O
+        return eachStringify(value);
+    }
+  });
+}
+
+/** `Deno.test.each` (and `.only.each` / `.ignore.each`) bound to `overrides`. */
+function createEach(overrides: { ignore?: boolean; only?: boolean }): TestEach {
+  return function each(...args: unknown[]) {
+    // Outside the runner Deno's `noopTestEach` validates nothing.
+    if (!currentFile()) return () => {};
+    const cases = args[0];
+    if (!Array.isArray(cases)) {
+      throw new TypeError("Deno.test.each: expected an array of test cases");
+    }
+    return function (name: unknown, optionsOrFn?: unknown, maybeFn?: unknown): void {
+      let options: unknown;
+      let fn: unknown;
+      if (typeof optionsOrFn === "function") {
+        fn = optionsOrFn;
+      } else {
+        options = optionsOrFn;
+        fn = maybeFn;
+      }
+      if (typeof fn !== "function") {
+        throw new TypeError("Deno.test.each: missing test function");
+      }
+      for (let index = 0; index < cases.length; index++) {
+        const row: unknown = cases[index];
+        const caseName = formatEachName(name, row, index);
+        const rowArgs: unknown[] = Array.isArray(row) ? row : [row];
+        const caseFn = (t: TestContext) =>
+          Reflect.apply(fn as (...a: unknown[]) => unknown, undefined, rowArgs.concat([t])) as void;
+        if (options === undefined) register([caseName, caseFn, undefined], overrides);
+        else register([caseName, options, caseFn], overrides);
+      }
+    };
+  } as TestEach;
 }
 
 function makeTest(): DenoTest {
-  const test = function test(
-    nameOrFnOrOptions: unknown,
-    optionsOrFn?: unknown,
-    maybeFn?: unknown,
-  ): void {
-    register([nameOrFnOrOptions, optionsOrFn, maybeFn], {});
+  // Rest parameters keep every `length` at 0, as on Deno's `noopTest`.
+  const test = function test(...args: unknown[]): void {
+    register([args[0], args[1], args[2]], {});
   } as DenoTest;
-  test.ignore = function (
-    nameOrFnOrOptions: unknown,
-    optionsOrFn?: unknown,
-    maybeFn?: unknown,
-  ): void {
-    register([nameOrFnOrOptions, optionsOrFn, maybeFn], { ignore: true });
+  test.ignore = function (...args: unknown[]): void {
+    register([args[0], args[1], args[2]], { ignore: true });
   } as DenoTestVariant;
-  test.only = function (
-    nameOrFnOrOptions: unknown,
-    optionsOrFn?: unknown,
-    maybeFn?: unknown,
-  ): void {
-    register([nameOrFnOrOptions, optionsOrFn, maybeFn], { only: true });
+  test.only = function (...args: unknown[]): void {
+    register([args[0], args[1], args[2]], { only: true });
   } as DenoTestVariant;
+  test.beforeAll = (...args: unknown[]) => registerHook("beforeAll", args[0]);
+  test.beforeEach = (...args: unknown[]) => registerHook("beforeEach", args[0]);
+  test.afterEach = (...args: unknown[]) => registerHook("afterEach", args[0]);
+  test.afterAll = (...args: unknown[]) => registerHook("afterAll", args[0]);
+  test.sanitizer = (...args: unknown[]) => sanitizer(args[0]);
+  test.each = createEach({});
+  test.only.each = createEach({ only: true });
+  test.ignore.each = createEach({ ignore: true });
   return test;
 }
 
 /** `Deno.test`. */
 export const test: DenoTest = makeTest();
+
+/**
+ * Global slot through which the opt-in bench runner (src/bench.ts) receives
+ * `Deno.bench` registrations. Unset, `Deno.bench` is a no-op, as it is
+ * outside `deno bench`: it validates nothing and never runs the function.
+ */
+export const BENCH_REGISTRY: unique symbol = Symbol.for("buno.bench.registry") as never;
+
+/** `Deno.bench`. */
+export function bench(...args: unknown[]): void {
+  const registry = (globalThis as Record<symbol, unknown>)[BENCH_REGISTRY];
+  if (typeof registry === "function") registry(args);
+}
