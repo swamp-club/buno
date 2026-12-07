@@ -276,10 +276,23 @@ Deno.test("close lets an unawaited write finish", async () => {
 Deno.test("close cancels an unawaited read", async () => {
   const p = await tempFile("0123456789");
   try {
-    const f = await Deno.open(p);
-    const r = f.read(new Uint8Array(4));
-    f.close();
-    await assertRejects(() => r, Deno.errors.Interrupted, "operation canceled");
+    // Deno runs the read on its thread pool, so now and then (about 1 in
+    // 2,000 locally, more on CI) it finishes before close() cancels it.
+    // A read that won the race must have read; one of five attempts cancels.
+    let cancelled = false;
+    for (let attempt = 0; attempt < 5 && !cancelled; attempt++) {
+      const f = await Deno.open(p);
+      const r = f.read(new Uint8Array(4));
+      f.close();
+      try {
+        assertStrictEquals(await r, 4, "a read that won the race");
+      } catch (err) {
+        if (!(err instanceof Deno.errors.Interrupted)) throw err;
+        assertStrictEquals(err.message, "operation canceled");
+        cancelled = true;
+      }
+    }
+    assert(cancelled, "close cancels an unawaited read");
   } finally {
     Deno.removeSync(p);
   }
