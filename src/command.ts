@@ -20,7 +20,7 @@
 
 import { type Stats, statSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath } from "node:path";
-import { errorClassForCode, formatOsErrorMessage, NotFound, pathFromURL } from "./errors.ts";
+import { errorClassForCode, formatOsErrorMessage, mapError, NotFound, pathFromURL } from "./errors.ts";
 import { checkWindowsKill, kill as processKill, signalNumber, windowsKillSignal } from "./process.ts";
 
 type Stdio = "inherit" | "piped" | "null";
@@ -364,8 +364,17 @@ function wrapReadable(source: () => ReadableStream<Uint8Array>): ReadableStreamW
 function wrapWritable(sink: Bun.FileSink): WritableStream<Uint8Array> {
   return new WritableStream<Uint8Array>({
     async write(chunk) {
-      sink.write(chunk);
-      await sink.flush();
+      try {
+        // A number once written, a promise under backpressure (rejected with
+        // EPIPE when the child closed its end), `true` when Bun already closed
+        // the sink because the child exited.
+        const written = sink.write(chunk) as unknown;
+        if (written === true) throw Object.assign(new Error("EPIPE: broken pipe, write"), { code: "EPIPE" });
+        await written;
+        await sink.flush();
+      } catch (err) {
+        throw mapError(err);
+      }
     },
     async close() {
       await sink.end();

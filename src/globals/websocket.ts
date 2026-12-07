@@ -8,8 +8,11 @@
  * - `caCerts`/`cert`/`key` → `tls` (roots kept, as for `fetch`);
  * - an HTTP(S) proxy → `proxy` (Bun tunnels with `CONNECT` for both schemes);
  * - direct TCP → the endpoint in the URL and the original authority as
- *   `Host` (B3: a caller-supplied `Host` reaches the server);
+ *   `Host` (B3: a caller-supplied `Host` reaches the server), with the
+ *   socket's `url` still the requested one;
  * - Unix, SOCKS5 and vsock proxies → `NotSupported`.
+ * Every socket starts with `binaryType` "blob", Deno's default (Bun's is
+ * "nodebuffer").
  * Bun's `WebSocket` ignores `HTTP_PROXY`/`HTTPS_PROXY`, which Deno honors
  * (measured), so for a socket without a client proxy the wrapper resolves
  * them (and `NO_PROXY`) itself.
@@ -133,7 +136,11 @@ function isOptionsObject(v: unknown): v is DenoWebSocketOptions {
   return v !== null && typeof v === "object" && !Array.isArray(v) && !(Symbol.iterator in (v as object));
 }
 
-function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
+/**
+ * The constructor arguments for Bun, and the `url` the socket reports when
+ * it differs from the one Bun connects to (a direct-TCP client).
+ */
+function translate(urlArg: unknown, second: unknown): [string | URL, unknown, string?] {
   let url: URL;
   try {
     url = new URL(String(urlArg instanceof URL ? urlArg.href : urlArg), (globalThis as { location?: { href: string } }).location?.href);
@@ -177,7 +184,7 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown] {
     opts.headers = headers;
     const host = settings.direct.hostname.includes(":") ? `[${settings.direct.hostname}]` : settings.direct.hostname;
     if (url.protocol === "wss:") opts.tls = { ...(opts.tls as object), serverName: url.hostname };
-    return [`${url.protocol}//${host}:${settings.direct.port}${url.pathname}${url.search}`, opts];
+    return [`${url.protocol}//${host}:${settings.direct.port}${url.pathname}${url.search}`, opts, url.href];
   }
   if (opts.proxy === undefined) {
     const proxy = environmentProxy(url);
@@ -198,9 +205,17 @@ export function installWebSocketPatch(): void {
   const native = g.WebSocket;
   const patched: typeof WebSocket = new Proxy(native, {
     construct(target, args: unknown[], newTarget): object {
-      const [url, second] = translate(args[0], args[1]);
+      const [url, second, reportedUrl] = translate(args[0], args[1]);
       const ctorArgs = second === undefined ? [url] : [url, second];
-      return Reflect.construct(target, ctorArgs, newTarget === patched ? target : newTarget);
+      const socket = Reflect.construct(target, ctorArgs, newTarget === patched ? target : newTarget) as WebSocket;
+      // Bun's default is "nodebuffer" (binary messages arrive as `Buffer`);
+      // Deno's, and the standard's, is "blob".
+      socket.binaryType = "blob";
+      // A direct-TCP socket connects to the endpoint; `url` is the one asked for, as in Deno.
+      if (reportedUrl !== undefined) {
+        Object.defineProperty(socket, "url", { value: reportedUrl, enumerable: false, configurable: true });
+      }
+      return socket;
     },
   });
   Object.defineProperty(g, "WebSocket", {

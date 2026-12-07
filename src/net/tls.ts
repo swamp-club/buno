@@ -30,7 +30,7 @@ import { isIP, type Socket } from "node:net";
 import * as tls from "node:tls";
 import { Busy, InvalidData } from "../errors.ts";
 import { type Addr, badResource, stateOf, type TcpConn, type TlsConn, newTlsConn, tcpAddr } from "./conn.ts";
-import { connectTcpSocket, Listener, ListenerState, listenTcpServer, validatePort, validatePortRange } from "./tcp.ts";
+import { checkHostSyntax, connectTcpSocket, Listener, ListenerState, listenTcpServer, validatePort, validatePortRange } from "./tcp.ts";
 
 export interface ConnectTlsOptions {
   port: number;
@@ -147,6 +147,8 @@ export async function connectTls(options: ConnectTlsOptions): Promise<TlsConn> {
   // Deno names an empty hostname "localhost" for TLS; the TCP connect then
   // rejects it (URIError "invalid empty host").
   const serverName = hostname === "" ? "localhost" : hostname;
+  // The FQDN check comes first: a hostname with a character no FQDN has is a `URIError`.
+  checkHostSyntax(serverName);
   checkHostname(serverName);
   if (options.cert !== undefined && options.key === undefined) {
     throw new TypeError("If `cert` is specified, `key` must be specified as well for `Deno.connectTls`");

@@ -162,6 +162,14 @@ function junitDifferential(work: string): string[] {
     }
   }
   const count = (cs: Case[], o: Outcome) => cs.filter((c) => c.outcome === o).length;
+  // A non-zero exit with no failing test is an error outside a test (a file
+  // that throws at load, an unhandled rejection between tests): its tests are
+  // missing from the report, on both runtimes when both fail the same way.
+  for (const [name, r, cases] of [["deno", d, denoCases], ["bun", b, bunCases]] as const) {
+    if (r.code !== 0 && count(cases, "failed") === 0) {
+      problems.push(`${name} exited ${r.code} with no failing test (error outside a test?):\n${r.stdout}\n${r.stderr}`);
+    }
+  }
   console.log(
     `differential: deno ${count(denoCases, "passed")} passed / ${count(denoCases, "skipped")} skipped / ${count(denoCases, "failed")} failed; ` +
       `bun ${count(bunCases, "passed")} passed / ${count(bunCases, "skipped")} skipped / ${count(bunCases, "failed")} failed; ` +

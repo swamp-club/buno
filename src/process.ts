@@ -245,9 +245,8 @@ export function addSignalListener(signo: string, listener: () => void): void {
 export function removeSignalListener(signo: string, listener: () => void): void {
   checkListener(listener);
   const name = checkSignal(signo);
-  if (FORBIDDEN_SIGNALS.has(name)) {
-    throw new TypeError(`Binding to signal '${name}' is not allowed`);
-  }
+  // A signal that cannot be bound has no listeners: Deno returns here too
+  // (measured), and throws only from addSignalListener.
   const data = signalData.get(name);
   if (!data) return;
   data.listeners.delete(listener);
@@ -471,7 +470,8 @@ export function createBuild(): DenoBuild {
       env = undefined;
   }
   const target = [arch, vendor, osName, env].filter((p) => p !== undefined).join("-");
-  return { target, arch, os: osName, vendor, env, standalone: isStandalone() };
+  // Frozen, as `Deno.build` is.
+  return Object.freeze({ target, arch, os: osName, vendor, env, standalone: isStandalone() });
 }
 
 export interface DenoVersion {
@@ -488,7 +488,8 @@ export const REFERENCE_VERSION: Readonly<DenoVersion> = {
 };
 
 export function createVersion(overrides?: Partial<DenoVersion>): DenoVersion {
-  return { ...REFERENCE_VERSION, ...overrides };
+  // Frozen, as `Deno.version` is.
+  return Object.freeze({ ...REFERENCE_VERSION, ...overrides });
 }
 
 /** `NO_COLOR` set and non-empty, read once (Deno reads it at bootstrap). */

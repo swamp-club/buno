@@ -151,6 +151,8 @@ export class FsFile implements Disposable {
   #append: boolean;
   /** `false` once a positioned call reported ESPIPE: use the kernel offset. */
   #seekable = true;
+  /** Whether `lseek(2)` would work on the descriptor; found on the first seek. */
+  #lseekable: boolean | undefined;
   /** Async operations not started yet, in call order. */
   #pending: PendingOp[] = [];
   /** The async operation running now (at most one). */
@@ -437,7 +439,7 @@ export class FsFile implements Disposable {
 
   #seekSyncOp(offset: number | bigint, whence: SeekModeValue): number {
     const fd = this.#check();
-    return this.#seekTo(offset, whence, () => {
+    return this.#seekTo(fd, offset, whence, () => {
       try {
         return fs.fstatSync(fd).size;
       } catch (err) {
@@ -446,10 +448,10 @@ export class FsFile implements Disposable {
     });
   }
 
-  #statSyncOp(): FileInfo {
+  #statSyncOp(fromAsync = false): FileInfo {
     const fd = this.#check();
     try {
-      return toFileInfo(fs.fstatSync(fd));
+      return toFileInfo(fs.fstatSync(fd), fromAsync);
     } catch (err) {
       throw mapError(err);
     }
@@ -518,7 +520,31 @@ export class FsFile implements Disposable {
     return this.#readSyncOp(p);
   }
 
-  #seekTo(offset: number | bigint, whence: number, size: () => number): number {
+  /**
+   * The cursor is emulated, so a seek never reaches `lseek(2)`, which fails
+   * with ESPIPE ("Illegal seek") on a pipe, a socket or a terminal.
+   */
+  #checkSeekable(fd: number): void {
+    if (this.#lseekable === undefined) {
+      let seekable = this.#seekable;
+      try {
+        const st = fs.fstatSync(fd);
+        if (st.isFIFO() || st.isSocket()) seekable = false;
+      } catch {
+        // An fstat failure is not a seek failure.
+      }
+      this.#lseekable = seekable && !tty.isatty(fd);
+    }
+    if (!this.#lseekable || !this.#seekable) {
+      throw mapError(Object.assign(new Error("ESPIPE: illegal seek, lseek"), { code: "ESPIPE", syscall: "lseek" }));
+    }
+  }
+
+  #seekTo(fd: number, offset: number | bigint, whence: number, size: () => number): number {
+    if (whence !== SeekMode.Start && whence !== SeekMode.Current && whence !== SeekMode.End) {
+      throw new TypeError(`Invalid seek mode: ${whence}`);
+    }
+    this.#checkSeekable(fd);
     const off = Number(offset);
     let base: number;
     switch (whence) {
@@ -551,7 +577,7 @@ export class FsFile implements Disposable {
           throw mapError(err);
         }
       }
-      return this.#seekTo(offset, whence, () => size);
+      return this.#seekTo(fd, offset, whence, () => size);
     }, () => this.#seekSyncOp(offset, whence));
   }
 
@@ -564,11 +590,11 @@ export class FsFile implements Disposable {
     return this.#enqueue(async () => {
       const fd = this.#check();
       try {
-        return toFileInfo(await fstatAsync(fd));
+        return toFileInfo(await fstatAsync(fd), true);
       } catch (err) {
         throw mapError(err);
       }
-    }, () => this.#statSyncOp());
+    }, () => this.#statSyncOp(true));
   }
 
   statSync(): FileInfo {

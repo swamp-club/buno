@@ -5,7 +5,7 @@
 import * as fs from "node:fs";
 import { async, isWindows, sync, toPath, toSeconds } from "./_util.ts";
 
-/** `Deno.FileInfo`, in Deno 2.9.8's key order. */
+/** `Deno.FileInfo`, in the key order of Deno 2.9.8's sync ops (see `toFileInfo`). */
 export interface FileInfo {
   isFile: boolean;
   isDirectory: boolean;
@@ -35,9 +35,15 @@ function date(ms: number | undefined): Date | null {
   return new Date(Math.trunc(ms));
 }
 
-/** Maps node:fs `Stats` to `Deno.FileInfo` (unix-only fields are `null` on Windows, as in Deno). */
-export function toFileInfo(s: fs.Stats): FileInfo {
+/**
+ * Maps node:fs `Stats` to `Deno.FileInfo` (unix-only fields are `null` on Windows, as in Deno).
+ * Measured on Deno 2.9.8: the sync ops (`statSync`, `lstatSync`,
+ * `FsFile.statSync`) list `ino` before `mode`, the async ones `mode` before
+ * `ino`; `fromAsync` selects the latter.
+ */
+export function toFileInfo(s: fs.Stats, fromAsync = false): FileInfo {
   const unix = !isWindows;
+  const inode = fromAsync ? { mode: s.mode, ino: s.ino } : { ino: s.ino, mode: s.mode };
   // A zero birthtime means the filesystem does not report one.
   const birth = s.birthtimeMs > 0 ? date(s.birthtimeMs) : null;
   return {
@@ -50,8 +56,7 @@ export function toFileInfo(s: fs.Stats): FileInfo {
     birthtime: birth,
     ctime: date(s.ctimeMs),
     dev: s.dev,
-    ino: s.ino,
-    mode: s.mode,
+    ...inode,
     nlink: s.nlink,
     uid: unix ? s.uid : null,
     gid: unix ? s.gid : null,
@@ -72,7 +77,7 @@ export function statSync(path: string | URL): FileInfo {
 
 export async function stat(path: string | URL): Promise<FileInfo> {
   const p = toPath(path, "stat");
-  return toFileInfo(await async(() => fs.promises.stat(p), "stat", p));
+  return toFileInfo(await async(() => fs.promises.stat(p), "stat", p), true);
 }
 
 export function lstatSync(path: string | URL): FileInfo {
@@ -82,7 +87,7 @@ export function lstatSync(path: string | URL): FileInfo {
 
 export async function lstat(path: string | URL): Promise<FileInfo> {
   const p = toPath(path, "lstat");
-  return toFileInfo(await async(() => fs.promises.lstat(p), "lstat", p));
+  return toFileInfo(await async(() => fs.promises.lstat(p), "lstat", p), true);
 }
 
 // Windows chmod does not follow symlinks, so Deno resolves the path first.

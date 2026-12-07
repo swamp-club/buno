@@ -138,6 +138,20 @@ export function waitConnected(socket: net.Socket, signal?: AbortSignal): Promise
   });
 }
 
+/**
+ * Deno parses a hostname to connect to as an FQDN before resolving it
+ * (measured on 2.9.8): labels of letters, digits, `-`, `_` and `#`, with an
+ * optional trailing dot. Anything else is a `URIError`, not a failed lookup.
+ */
+export function checkHostSyntax(hostname: string): void {
+  const bare = unbracket(hostname);
+  if (bare !== hostname || net.isIP(bare) || net.isIP(bare.split("%")[0]!)) return;
+  if (/[^A-Za-z0-9._#-]/.test(hostname)) {
+    throw new URIError(`invalid host '${hostname}': invalid char found in FQDN`);
+  }
+  if (/^\.|\.\./.test(hostname)) throw new URIError(`invalid host '${hostname}': empty label found in FQDN`);
+}
+
 /** Opens a connected TCP socket (shared by `connect` and `connectTls`). */
 export async function connectTcpSocket(
   hostname: string,
@@ -146,6 +160,7 @@ export async function connectTcpSocket(
 ): Promise<net.Socket> {
   throwIfAborted(signal);
   if (hostname === "") throw new URIError("invalid empty host: ''");
+  checkHostSyntax(hostname);
   const socket = net.connect({ host: unbracket(hostname), port, allowHalfOpen: true });
   socket.on("error", () => {});
   await waitConnected(socket, signal);

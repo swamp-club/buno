@@ -525,6 +525,12 @@ function makeDispatcher(
  */
 function trackCompletion(ctx: ServeContext, response: Response): Response {
   const completed = ctx.completed!;
+  // Copied before `body` is read: Bun puts the content-type a Blob, FormData
+  // or URLSearchParams body implies on `headers` only when they are read
+  // first, and the stream that replaces the body below implies none. (Known
+  // difference: a string body's `text/plain;charset=utf-8` is never on
+  // `headers`, so a handler that reads `info.completed` sends it untyped.)
+  const headers = new Headers(response.headers);
   const body = response.body;
   const done = () => {
     ctx.request.signal?.removeEventListener("abort", done);
@@ -557,5 +563,5 @@ function trackCompletion(ctx: ServeContext, response: Response): Response {
       return reader.cancel("resource closed");
     },
   });
-  return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+  return new Response(stream, { status: response.status, statusText: response.statusText, headers });
 }
