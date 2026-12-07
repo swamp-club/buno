@@ -124,6 +124,62 @@ const LOCK_HEARTBEAT_MS = 5_000;
 /** A lock whose pid file has not been refreshed for this long is stale, whatever its pid. */
 const LOCK_STALE_MS = 30_000;
 
+/**
+ * Errors Windows reports for a lock directory another process is removing
+ * or has just created, which on POSIX would be EEXIST or nothing: a
+ * directory opened for deletion (RemoveDirectory has not finished) makes
+ * mkdir, and opening or deleting files in it, fail with access denied.
+ */
+const WINDOWS_TRANSIENT = new Set(["EPERM", "EACCES", "EBUSY", "ENOTEMPTY"]);
+
+function windowsTransient(e: unknown): boolean {
+  return process.platform === "win32" && WINDOWS_TRANSIENT.has((e as NodeJS.ErrnoException).code ?? "");
+}
+
+/** mkdir as a try-lock: false when the directory exists or (Windows) is being removed or created. */
+function tryMkdir(path: string): boolean {
+  try {
+    mkdirSync(path);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST" || windowsTransient(e)) return false;
+    throw e;
+  }
+}
+
+/** rmSync, retried while Windows reports the directory busy (another process has a file in it open). */
+function removeDir(path: string): void {
+  for (let attempt = 0;; attempt++) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (e) {
+      if (!windowsTransient(e) || attempt >= 50) throw e;
+      Bun.sleepSync(10);
+    }
+  }
+}
+
+function removeDirQuietly(path: string): void {
+  try {
+    removeDir(path);
+  } catch {
+    // Left for stale-lock detection.
+  }
+}
+
+/** A lock's pid file, or undefined when it is missing or (after retrying while Windows reports it busy) unreadable. */
+function readTextIfExistsQuietly(path: string): string | undefined {
+  for (let attempt = 0;; attempt++) {
+    try {
+      return readTextIfExists(path);
+    } catch (e) {
+      if (!windowsTransient(e) || attempt >= 50) return undefined;
+      Bun.sleepSync(10);
+    }
+  }
+}
+
 function ageMs(path: string): number | undefined {
   try {
     return Date.now() - statSync(path).mtimeMs;
@@ -169,22 +225,19 @@ function lockState(lock: string): { stale: boolean; content: string | undefined 
  */
 function takeOverStaleLock(lock: string, content: string | undefined): boolean {
   const guard = `${lock}.takeover`;
-  try {
-    mkdirSync(guard);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  if (!tryMkdir(guard)) {
     // A waiter that died inside the few milliseconds below leaves the guard behind.
     const age = ageMs(guard);
-    if (age !== undefined && age > LOCK_STALE_MS) rmSync(guard, { recursive: true, force: true });
+    if (age !== undefined && age > LOCK_STALE_MS) removeDir(guard);
     return false;
   }
   try {
     const now = lockState(lock);
     if (!now.stale || now.content !== content) return false;
-    rmSync(lock, { recursive: true, force: true });
+    removeDir(lock);
     return true;
   } finally {
-    rmSync(guard, { recursive: true, force: true });
+    removeDir(guard);
   }
 }
 
@@ -201,12 +254,16 @@ export async function withInstallLock<T>(cacheDir: string, timeoutMs: number, ta
   const token = `${process.pid} ${randomUUID()} ${hostname()}`;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    try {
-      mkdirSync(lock);
-      writeFileSync(pidFile, token);
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    if (tryMkdir(lock)) {
+      try {
+        writeFileSync(pidFile, token);
+        break;
+      } catch (e) {
+        // Windows: a stale-lock takeover that judged the directory before our
+        // mkdir is removing it. Give it up and wait like any other contention.
+        if (!windowsTransient(e)) throw e;
+        if (readTextIfExistsQuietly(pidFile) === undefined) removeDirQuietly(lock);
+      }
     }
     const state = lockState(lock);
     // Losing the takeover to another waiter is contention like any other: wait, do not spin.
@@ -227,7 +284,7 @@ export async function withInstallLock<T>(cacheDir: string, timeoutMs: number, ta
     return await task();
   } finally {
     clearInterval(heartbeat);
-    if (readTextIfExists(pidFile) === token) rmSync(lock, { recursive: true, force: true });
+    if (readTextIfExistsQuietly(pidFile) === token) removeDir(lock);
   }
 }
 
