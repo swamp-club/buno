@@ -101,6 +101,20 @@ export class FsWatcher implements AsyncIterableIterator<FsEvent>, Disposable {
 
   constructor(key: symbol, roots: string[], recursive: boolean, ignore: string[]) {
     if (key !== watcherKey) throw new TypeError("Illegal constructor");
+    // macOS: FSEvents reports real paths, and Bun's watcher delivers no
+    // events for a root reached through a symlink (/var → /private/var);
+    // Deno (notify) canonicalizes its roots too.
+    if (isDarwin) {
+      const real = (p: string) => {
+        try {
+          return fs.realpathSync(p);
+        } catch {
+          return p;
+        }
+      };
+      roots = roots.map(real);
+      ignore = ignore.map(real);
+    }
     this.#roots = roots;
     this.#ignore = ignore;
     try {

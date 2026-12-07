@@ -1,6 +1,7 @@
 /** `link*`, `symlink*`, `readLink*`, `realPath*`. */
 
 import * as fs from "node:fs";
+import * as nodePath from "node:path";
 import { async, isWindows, sync, toPath, toPathPair } from "./_util.ts";
 
 export interface SymlinkOptions {
@@ -50,12 +51,37 @@ function stripVerbatim(p: string): string {
   return p;
 }
 
+/**
+ * Bun's realpath on macOS opens the file to read its path back, which a
+ * Unix socket refuses (EOPNOTSUPP, "os error 102"); realpath(3), which Deno
+ * uses, resolves it. A path that is not itself a symlink resolves to its
+ * resolved parent plus its name.
+ */
+function realPathOfUnopenable(p: string, err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code !== "EOPNOTSUPP" && code !== "ENOTSUP" && code !== "ENXIO") throw err;
+  if (fs.lstatSync(p).isSymbolicLink()) throw err;
+  return nodePath.join(fs.realpathSync.native(nodePath.dirname(p)), nodePath.basename(p));
+}
+
 export function realPathSync(path: string | URL): string {
   const p = toPath(path, "realpath");
-  return stripVerbatim(sync(() => fs.realpathSync.native(p), "realpath", p));
+  return stripVerbatim(sync(() => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch (err) {
+      return realPathOfUnopenable(p, err);
+    }
+  }, "realpath", p));
 }
 
 export async function realPath(path: string | URL): Promise<string> {
   const p = toPath(path, "realpath");
-  return stripVerbatim(await async(() => fs.promises.realpath(p), "realpath", p));
+  return stripVerbatim(await async(async () => {
+    try {
+      return await fs.promises.realpath(p);
+    } catch (err) {
+      return realPathOfUnopenable(p, err);
+    }
+  }, "realpath", p));
 }

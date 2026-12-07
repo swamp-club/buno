@@ -564,3 +564,17 @@ Deno.test("TLS option validation", async () => {
   const refused = await asyncErrorShape(Deno.connectTls({ hostname: "127.0.0.1", port, caCerts: [CA] }));
   assertEquals([refused[0], refused[2]], ["ConnectionRefused", "ECONNREFUSED"]);
 });
+
+Deno.test({ name: "realPath resolves a Unix socket path", ignore: !unix }, async () => {
+  // Bun's realpath on macOS opens the file, which a socket refuses.
+  const dir = Deno.realPathSync(await Deno.makeTempDir({ prefix: "buno_sock_" }));
+  const path = `${dir}/s.sock`;
+  const listener = Deno.listen({ transport: "unix", path });
+  try {
+    assertStrictEquals(Deno.realPathSync(path), path);
+    assertStrictEquals(await Deno.realPath(path), path);
+  } finally {
+    listener.close();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
