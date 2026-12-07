@@ -276,9 +276,11 @@ Deno.test("close lets an unawaited write finish", async () => {
 Deno.test("close cancels an unawaited read", async () => {
   const p = await tempFile("0123456789");
   try {
-    // Deno runs the read on its thread pool, so now and then (about 1 in
-    // 2,000 locally, more on CI) it finishes before close() cancels it.
-    // A read that won the race must have read; one of five attempts cancels.
+    // Deno runs the read on its thread pool, so it races close(): on Linux
+    // and macOS close() nearly always wins (the read loses about 1 in 2,000
+    // locally), on Windows the read nearly always does (5 of 5 on CI, run
+    // 47869614623). buno always cancels. A read that won must have read;
+    // off Windows, one of five attempts must cancel.
     let cancelled = false;
     for (let attempt = 0; attempt < 5 && !cancelled; attempt++) {
       const f = await Deno.open(p);
@@ -292,7 +294,7 @@ Deno.test("close cancels an unawaited read", async () => {
         cancelled = true;
       }
     }
-    assert(cancelled, "close cancels an unawaited read");
+    if (Deno.build.os !== "windows") assert(cancelled, "close cancels an unawaited read");
   } finally {
     Deno.removeSync(p);
   }
