@@ -241,6 +241,10 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
     }
   }
 
+  // Deno has no Unix-socket listener on Windows.
+  if (wantsUnix && process.platform === "win32") {
+    throw new Error('Operation `"op_net_listen_unix"` not supported on non-unix platforms.');
+  }
   const unixPath = wantsUnix ? String(opts.path) : undefined;
   // Open upgraded sockets, closed with 1001 by a graceful shutdown.
   const sockets = new Set<ServerWebSocket<BunSocketData>>();

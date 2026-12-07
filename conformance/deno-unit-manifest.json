@@ -902,6 +902,14 @@
           "status": "skip",
           "tag": "permission-model",
           "reason": "denies a capability (never run without a sandbox)"
+        },
+        "watchFsQueueOverflowEmitsRescan": {
+          "status": "expected-fail",
+          "tag": "bun-runtime",
+          "reason": "Windows: Bun's fs.watch delivers fewer events than ReadDirectoryChangesW reports and gives no overflow signal, so buno's queue never reaches 1024 and no rescan event is produced (Deno reports the buffer overflow as a rescan)",
+          "platforms": [
+            "win32"
+          ]
         }
       }
     },

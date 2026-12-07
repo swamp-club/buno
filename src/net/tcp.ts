@@ -29,7 +29,7 @@
 
 import * as net from "node:net";
 import { unlinkSync } from "node:fs";
-import { abortReason, BadResource, Busy, throwIfAborted } from "../errors.ts";
+import { abortReason, AddrInUse, BadResource, Busy, throwIfAborted } from "../errors.ts";
 import {
   type Addr,
   badResource,
@@ -369,12 +369,29 @@ export function listenTcpServer(
   // node:net would bind every interface for an empty host; Deno refuses it.
   if (hostname === "") throw new URIError("invalid empty host: ''");
   hostname = unbracket(hostname);
-  const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true });
-  server.on("error", () => {});
-  server.listen({ host: hostname, port, reusePort: reusePort && process.platform === "linux" } as net.ListenOptions);
-  if (!server.listening) {
-    server.close();
-    throw bindError({ hostname, port });
+  const bind = (host: string) => {
+    const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true });
+    server.on("error", () => {});
+    server.listen({ host, port, reusePort: reusePort && process.platform === "linux" } as net.ListenOptions);
+    if (!server.listening) {
+      server.close();
+      throw bindError({ hostname: host, port });
+    }
+    return server;
+  };
+  let server: net.Server;
+  if (hostname === "localhost") {
+    // Deno binds the first address `localhost` resolves to (::1 where IPv6
+    // is up). Bun moves on to 127.0.0.1 even when ::1's port is taken, which
+    // would hide AddrInUse; fall back only when ::1 cannot be bound at all.
+    try {
+      server = bind("::1");
+    } catch (err) {
+      if (err instanceof AddrInUse) throw err;
+      server = bind("127.0.0.1");
+    }
+  } else {
+    server = bind(hostname);
   }
   const a = server.address() as net.AddressInfo;
   return { server, addr: tcpAddr(a.address, a.port) };
