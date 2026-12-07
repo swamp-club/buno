@@ -704,10 +704,12 @@ interface BunLibrary {
 }
 
 function libraryOpenError(path: string, err: unknown): Error {
+  // bun:ffi reports signature problems as TypeErrors and a library that does
+  // not open as an Error ("Failed to open library ...").
+  if (err instanceof TypeError) return err;
   const message = (err as Error)?.message ?? String(err);
   const m = /^Failed to open library "[^"]*": ([\s\S]*)$/.exec(message);
-  if (!m) return err instanceof Error ? err : new Error(message);
-  let detail = m[1]!;
+  let detail = m ? m[1]! : message;
   // Bun reports the cwd-relative retry (`<cwd>/<name>: ...`) for a bare name.
   const absolute = resolve(path);
   if (absolute !== path && detail.startsWith(`${absolute}:`)) detail = path + detail.slice(absolute.length);

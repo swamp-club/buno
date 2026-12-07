@@ -42,6 +42,7 @@ bun run test:conformance      # upstream denoland/deno tests/unit (pinned tag) a
 bun run audit:surface         # Deno namespace shape on Deno vs. the shim
 bun run test:swamp-compat     # Swamp runtime contracts (+ extensions, given a ../swamp checkout)
 bun run spike                 # Bun assumption probes B1–B15 (scripts/bun-spike/)
+bun --preload ./src/polyfill.ts scripts/bench-ffi-nonblocking.ts  # nonblocking FFI cost (also: deno run -A …)
 ```
 
 ## Testing strategy: how we know the shim is correct
@@ -172,6 +173,10 @@ things are out of scope by design, and the scorecard counts them by tag:
   options are accepted and ignored.
 - Tests that need Deno's Rust test server or other `deno` subcommands.
 - Deno-internal APIs.
+- FFI struct-by-value parameters and results: `bun:ffi` has no struct ABI, so
+  such symbols throw `Deno.errors.NotSupported` when called. Callbacks run on
+  the JS thread; `Deno.UnsafeCallback.threadSafe` with a `void` result uses
+  Bun's thread-safe callbacks, which run deferred even on the JS thread.
 
 ### CI
 
