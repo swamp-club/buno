@@ -25,7 +25,9 @@ function runBoth(fixture: string): { deno: Run; bun: Run } {
     const file = `${fixtures}/${fixture}`;
     const denoXml = join(dir, "deno.xml");
     const bunXml = join(dir, "bun.xml");
-    const env = { ...process.env, NO_COLOR: "1" };
+    // CI=false: Bun refuses `.only` when CI is set (".only is disabled in CI
+    // environments"); Deno has no such guard, and both still fail the run.
+    const env = { ...process.env, NO_COLOR: "1", CI: "false" };
     const d = Bun.spawnSync(["deno", "test", "-A", "--no-check", `--junit-path=${denoXml}`, file], {
       cwd: repo,
       env,

@@ -1,7 +1,7 @@
 // The Worker patch: install/uninstall, the patchWorker option, merging a
 // caller's own preload, and buno's FFI pool keeping Bun's own Worker.
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,10 +11,13 @@ import { BunWorker, workerPatchInstalled } from "../../src/globals/worker.ts";
 const g = globalThis as Record<string, unknown>;
 const repo = resolve(import.meta.dir, "../..");
 
-afterEach(() => {
+// Other files in the same `bun test` process may leave Deno installed.
+const reset = () => {
   uninstallDenoGlobal();
   delete g.Deno;
-});
+};
+beforeEach(reset);
+afterEach(reset);
 
 function messageFrom(worker: Worker): Promise<unknown> {
   return new Promise((resolve, reject) => {
