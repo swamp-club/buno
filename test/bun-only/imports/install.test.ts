@@ -314,7 +314,7 @@ describe("cross-process install lock", () => {
 
   test("a fresh lock held by a live process is waited for", async () => {
     const dir = realpathSync(mkdtempSync(join(tmp, "lock-")));
-    staleLock(dir, "1", 0);
+    staleLock(dir, String(process.pid), 0);
     await expect(withInstallLock(dir, 300, async () => "ran")).rejects.toThrow(
       /Timed out waiting for the install lock/,
     );

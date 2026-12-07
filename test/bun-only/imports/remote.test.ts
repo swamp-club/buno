@@ -3,7 +3,7 @@
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   createDenoResolver,
   createRemoteCache,
@@ -88,14 +88,16 @@ describe("options", () => {
   });
 
   test("the runtime filter covers the cache directory even under node_modules", () => {
+    // Absolute paths as Bun reports them on this platform (`D:\p\…` on Windows).
+    const p = (path: string) => resolve(path);
     const dir = "/p/node_modules/.cache/buno-remote";
-    const f = runtimeLoadFilter(["/buno/src"], [dir]);
-    expect(f.test(`${dir}/${"a".repeat(64)}.ts`)).toBe(true);
-    expect(f.test(`${dir}/${"a".repeat(64)}.mjs`)).toBe(true);
-    expect(f.test(`${dir}/sub/x.ts`)).toBe(false);
-    expect(f.test("/p/node_modules/pkg/index.js")).toBe(false);
-    expect(f.test("/p/src/main.ts")).toBe(true);
-    expect(f.test("/buno/src/x.ts")).toBe(false);
+    const f = runtimeLoadFilter([p("/buno/src")], [p(dir)]);
+    expect(f.test(p(`${dir}/${"a".repeat(64)}.ts`))).toBe(true);
+    expect(f.test(p(`${dir}/${"a".repeat(64)}.mjs`))).toBe(true);
+    expect(f.test(p(`${dir}/sub/x.ts`))).toBe(false);
+    expect(f.test(p("/p/node_modules/pkg/index.js"))).toBe(false);
+    expect(f.test(p("/p/src/main.ts"))).toBe(true);
+    expect(f.test(p("/buno/src/x.ts"))).toBe(false);
   });
 });
 

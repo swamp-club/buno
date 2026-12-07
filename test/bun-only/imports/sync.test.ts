@@ -16,7 +16,7 @@ let tmp: string;
 let count = 0;
 
 beforeAll(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "buno-sync-")));
+  tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "buno-sync-")));
 });
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -121,7 +121,7 @@ describe("syncProject", () => {
     const dir = project();
     const r = await syncProject({ root: dir, members: true, tsconfig: true });
     expect(r.warnings).toEqual([]);
-    expect(r.changed.map((p) => p.slice(dir.length + 1))).toEqual([
+    expect(r.changed.map((p) => p.slice(dir.length + 1).replaceAll("\\", "/"))).toEqual([
       "packages/core/package.json",
       "packages/tool/package.json",
       "package.json",
@@ -434,7 +434,7 @@ describe("buno CLI", () => {
     const check = await run([cli, "sync", "--check", "--members"], dir);
     expect(check.code).toBe(1);
     expect(check.stderr).toContain("out of date");
-    expect(check.stderr).toContain("packages/core/package.json");
+    expect(check.stderr).toContain(join("packages", "core", "package.json"));
     expect(check.stderr).toContain("bunfig.toml");
     expect(existsSync(join(dir, "package.json"))).toBe(false);
 

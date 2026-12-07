@@ -98,7 +98,11 @@ export function runtimeLoadFilter(
   const dirPattern = (d: string) => resolve(d).split(/[\\/]/).map(escapeRegExp).join(sep) + sep;
   const local = `(?!.*[\\\\/]node_modules[\\\\/])${excludeDirs.map((d) => `(?!${dirPattern(d)})`).join("")}.*`;
   const included = includeDirs.map((d) => `${dirPattern(d)}[^\\\\/]*`);
-  return new RegExp(`^(?:${[...included, local].join("|")})\\.(?:ts|tsx|mts|js|jsx|mjs)$`);
+  // Windows paths are case-insensitive: `c:\x` and `C:\X` name the same directory.
+  return new RegExp(
+    `^(?:${[...included, local].join("|")})\\.(?:ts|tsx|mts|js|jsx|mjs)$`,
+    process.platform === "win32" ? "i" : "",
+  );
 }
 
 /**

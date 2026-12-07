@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { optionsFromEnv, remoteModeFor, runtimeLoadFilter } from "../../../src/imports/mod.ts";
 import { cache, project, projectOutput, repo, run, versions, versionsOutput } from "./_fixtures.ts";
 
@@ -141,19 +141,27 @@ describe("optionsFromEnv", () => {
 
 describe("runtimeLoadFilter", () => {
   test("matches scripts outside node_modules and the excluded directories", () => {
-    const f = runtimeLoadFilter(["/opt/buno (x)/src"]);
-    expect(f.test("/w/a.ts")).toBe(true);
-    expect(f.test("/w/a.tsx")).toBe(true);
-    expect(f.test("/w/a.mts")).toBe(true);
-    expect(f.test("/w/a.mjs")).toBe(true);
-    expect(f.test("/w/a.jsx")).toBe(true);
-    expect(f.test("/w/a.cjs")).toBe(false);
-    expect(f.test("/w/a.cts")).toBe(false);
-    expect(f.test("/w/a.json")).toBe(false);
-    expect(f.test("/w/node_modules/p/a.js")).toBe(false);
+    // Absolute paths as Bun reports them on this platform (`D:\w\a.ts` on Windows).
+    const p = (path: string) => resolve(path);
+    const f = runtimeLoadFilter([p("/opt/buno (x)/src")]);
+    expect(f.test(p("/w/a.ts"))).toBe(true);
+    expect(f.test(p("/w/a.tsx"))).toBe(true);
+    expect(f.test(p("/w/a.mts"))).toBe(true);
+    expect(f.test(p("/w/a.mjs"))).toBe(true);
+    expect(f.test(p("/w/a.jsx"))).toBe(true);
+    expect(f.test(p("/w/a.cjs"))).toBe(false);
+    expect(f.test(p("/w/a.cts"))).toBe(false);
+    expect(f.test(p("/w/a.json"))).toBe(false);
+    expect(f.test(p("/w/node_modules/p/a.js"))).toBe(false);
     expect(f.test("C:\\w\\node_modules\\p\\a.js")).toBe(false);
-    expect(f.test("/opt/buno (x)/src/deno.ts")).toBe(false);
-    expect(f.test("/opt/buno (x)/srcx/deno.ts")).toBe(true);
+    expect(f.test(p("/opt/buno (x)/src/deno.ts"))).toBe(false);
+    expect(f.test(p("/opt/buno (x)/srcx/deno.ts"))).toBe(true);
+  });
+
+  test.if(process.platform === "win32")("on Windows, an excluded directory matches in any case", () => {
+    const f = runtimeLoadFilter(["C:\\Buno\\src"]);
+    expect(f.test("c:\\buno\\SRC\\deno.ts")).toBe(false);
+    expect(f.test("c:\\buno\\srcx\\deno.ts")).toBe(true);
   });
 });
 

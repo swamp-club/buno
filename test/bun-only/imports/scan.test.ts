@@ -9,7 +9,7 @@ import { scanExtensionGraph } from "../../../src/imports/mod.ts";
 import { fixtures, project } from "./_fixtures.ts";
 
 const scan = join(fixtures, "scan");
-const rel = (files: string[]) => files.map((f) => f.slice(fixtures.length + 1));
+const rel = (files: string[]) => files.map((f) => f.slice(fixtures.length + 1).replaceAll("\\", "/"));
 const temps: string[] = [];
 afterAll(() => {
   for (const t of temps) rmSync(t, { recursive: true, force: true });
@@ -94,7 +94,7 @@ describe("scanExtensionGraph", () => {
     expect(g.packages.find((p) => p.key === "npm:buno-test-isodep@^2")?.via).toBe("import-map");
     expect(g.remote).toEqual(["https://example.com/mapped.ts"]);
     expect(g.bare).toEqual(["bare-unmapped"]);
-    expect(g.configs.map((c) => c.slice(fixtures.length + 1))).toEqual([
+    expect(rel(g.configs)).toEqual([
       "scan/withconfig/deno.jsonc",
       "scan/withconfig/member/deno.json",
     ]);
