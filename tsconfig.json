@@ -27,6 +27,7 @@
   "exclude": [
     "test/differential/**",
     "test/parity/**",
-    "test/swamp-compat/**"
+    "test/swamp-compat/**",
+    "test/bun-only/fixtures/**"
   ]
 }

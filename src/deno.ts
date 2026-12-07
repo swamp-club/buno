@@ -28,7 +28,7 @@ import { inspect } from "./inspect.ts";
 import { createPermissions, type PermissionPolicy, Permissions, PermissionStatus } from "./permissions.ts";
 import * as proc from "./process.ts";
 import { consoleSize, createStdio, isatty } from "./stdio.ts";
-import { test } from "./test.ts";
+import { bench, test } from "./test.ts";
 import { installFetchPatch, uninstallFetchPatch } from "./globals/fetch.ts";
 import { installWebSocketPatch, uninstallWebSocketPatch } from "./globals/websocket.ts";
 import { installWorkerPatch, uninstallWorkerPatch } from "./globals/worker.ts";
@@ -133,9 +133,6 @@ function getterOnly(ns: object, name: string, get: () => unknown): void {
     configurable: true,
   });
 }
-
-/** Deno.bench outside `deno bench` is a no-op; `deno bench` itself is not implemented. */
-function bench(): void {}
 
 /** Builds a fresh `Deno` namespace object. */
 export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace {

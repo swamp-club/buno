@@ -19,6 +19,11 @@
       "phase": 0,
       "tests": {}
     },
+    "testing_test.ts": {
+      "subsystem": "test-bench",
+      "phase": 3,
+      "tests": {}
+    },
     "read_file_test.ts": {
       "subsystem": "fs",
       "phase": 1,

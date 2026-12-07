@@ -17,7 +17,8 @@
     "typecheck": "bunx tsc --noEmit",
     "spike": "bun scripts/bun-spike/run-all.ts",
     "test:swamp-compat": "bun scripts/run-swamp-compat.ts",
-    "audit:surface": "bun scripts/audit-surface.ts"
+    "audit:surface": "bun scripts/audit-surface.ts",
+    "bench": "bun scripts/bench.ts"
   },
   "devDependencies": {
     "@std/assert": "npm:@jsr/std__assert@1.0.19",
