@@ -17,6 +17,7 @@
  *   BUNO_CONFORMANCE_MANIFEST  absolute path of the manifest
  *   BUNO_CONFORMANCE_FILE      allowlisted file name, e.g. "error_test.ts"
  *   BUNO_CONFORMANCE_DENO_BIN  absolute path of the compiled launcher
+ *   BUNO_CONFORMANCE_POLYFILL  src/polyfill.ts, which the launcher has Workers preload
  *   BUNO_CONFORMANCE_TIMEOUT   per-test timeout in ms (default 60000)
  *   BUNO_CONFORMANCE_RUN_SKIPPED  "1" to run `skip` entries except permission-model
  */

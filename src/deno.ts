@@ -31,6 +31,7 @@ import { consoleSize, createStdio, isatty } from "./stdio.ts";
 import { test } from "./test.ts";
 import { installFetchPatch, uninstallFetchPatch } from "./globals/fetch.ts";
 import { installWebSocketPatch, uninstallWebSocketPatch } from "./globals/websocket.ts";
+import { installWorkerPatch, uninstallWorkerPatch } from "./globals/worker.ts";
 import { createHttpClient, HttpClient } from "./http/client.ts";
 import * as ffi from "./ffi/mod.ts";
 import { installTimerRegistry, refTimer, uninstallTimerRegistry, unrefTimer } from "./timers.ts";
@@ -46,6 +47,18 @@ export interface InstallOptions {
   patchFetch?: boolean;
   /** Wrap `globalThis.WebSocket` for Deno's options object (default: true). */
   patchWebSocket?: boolean;
+  /**
+   * Wrap `globalThis.Worker` so new Workers preload the polyfill and have
+   * `Deno`, as Deno's do (default: true). Workers get the default install;
+   * not available inside `bun build --compile` executables.
+   */
+  patchWorker?: boolean;
+  /**
+   * Module path Workers preload instead of buno's own `polyfill.ts`, e.g. an
+   * on-disk copy of `buno/polyfill` next to a `bun build --compile`
+   * executable, where the bundled polyfill is not a file Bun can preload.
+   */
+  workerPreload?: string;
   /** Bridge error / unhandledrejection / beforeunload / unload onto globalThis (default: true). */
   patchGlobalEvents?: boolean;
   /** Track timers so `Deno.refTimer`/`unrefTimer` accept bare numeric ids (default: false). */
@@ -397,6 +410,7 @@ interface Installed {
   globalEvents: boolean;
   fetch: boolean;
   webSocket: boolean;
+  worker: boolean;
   timers: boolean;
   /** Namespace members replaced by install options, with their prior descriptors. */
   overridden: [PropertyKey, PropertyDescriptor | undefined][];
@@ -445,7 +459,8 @@ export function installDenoGlobal(options: InstallOptions = {}): DenoNamespace {
   const webSocket = options.patchWebSocket ?? true;
   if (fetch) installFetchPatch();
   if (webSocket) installWebSocketPatch();
-  installed = { previous, installed: Deno, globalEvents, fetch, webSocket, timers, overridden };
+  const worker = (options.patchWorker ?? true) && installWorkerPatch(options.workerPreload);
+  installed = { previous, installed: Deno, globalEvents, fetch, webSocket, worker, timers, overridden };
   return Deno;
 }
 
@@ -463,6 +478,7 @@ function teardown(removeSignalListeners: boolean): void {
   if (state.timers) uninstallTimerRegistry();
   if (state.fetch) uninstallFetchPatch();
   if (state.webSocket) uninstallWebSocketPatch();
+  if (state.worker) uninstallWorkerPatch();
   if (removeSignalListeners) proc.removeAllSignalListeners();
   for (const [name, desc] of state.overridden.reverse()) {
     if (desc) Object.defineProperty(state.installed, name, desc);

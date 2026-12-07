@@ -1,0 +1,110 @@
+// The Worker patch: install/uninstall, the patchWorker option, merging a
+// caller's own preload, and buno's FFI pool keeping Bun's own Worker.
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { installDenoGlobal, uninstallDenoGlobal } from "../../src/index.ts";
+import { BunWorker, workerPatchInstalled } from "../../src/globals/worker.ts";
+
+const g = globalThis as Record<string, unknown>;
+const repo = resolve(import.meta.dir, "../..");
+
+afterEach(() => {
+  uninstallDenoGlobal();
+  delete g.Deno;
+});
+
+function messageFrom(worker: Worker): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    worker.onmessage = (event) => resolve(event.data);
+    worker.onerror = (event) => reject(new Error(event.message));
+  });
+}
+
+function blob(source: string): string {
+  return URL.createObjectURL(new Blob([source], { type: "application/javascript" }));
+}
+
+async function runBun(source: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const p = Bun.spawn([process.execPath, "--preload", "./src/polyfill.ts", "-e", source], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { code, stdout, stderr };
+}
+
+describe("Worker patch", () => {
+  test("install wraps Worker and uninstall restores Bun's", () => {
+    delete g.Deno;
+    expect(globalThis.Worker).toBe(BunWorker);
+    const before = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+    installDenoGlobal();
+    expect(workerPatchInstalled()).toBe(true);
+    expect(globalThis.Worker).not.toBe(BunWorker);
+    expect(Object.getPrototypeOf(globalThis.Worker)).toBe(BunWorker);
+    const during = Object.getOwnPropertyDescriptor(globalThis, "Worker")!;
+    expect([during.writable, during.enumerable, during.configurable]).toEqual([
+      before?.writable ?? true,
+      before?.enumerable ?? false,
+      true,
+    ]);
+    uninstallDenoGlobal();
+    expect(workerPatchInstalled()).toBe(false);
+    expect(globalThis.Worker).toBe(BunWorker);
+  });
+
+  test("patchWorker: false leaves Worker alone", () => {
+    delete g.Deno;
+    installDenoGlobal({ patchWorker: false });
+    expect(workerPatchInstalled()).toBe(false);
+    expect(globalThis.Worker).toBe(BunWorker);
+  });
+
+  test("a patched Worker has Deno; Bun's own Worker does not", async () => {
+    delete g.Deno;
+    installDenoGlobal();
+    const url = blob(`postMessage(typeof Deno)`);
+    const patched = new Worker(url);
+    const plain = new BunWorker(url);
+    try {
+      expect(await Promise.all([messageFrom(patched), messageFrom(plain)])).toEqual(["object", "undefined"]);
+    } finally {
+      patched.terminate();
+      plain.terminate();
+      URL.revokeObjectURL(url);
+    }
+  });
+
+  test("a caller's preload runs after the polyfill", async () => {
+    delete g.Deno;
+    installDenoGlobal();
+    const dir = mkdtempSync(join(tmpdir(), "buno-worker-preload-"));
+    const own = join(dir, "own.js");
+    writeFileSync(own, `globalThis.seenDeno = typeof Deno;`);
+    const url = blob(`postMessage(globalThis.seenDeno)`);
+    const worker = new Worker(url, { preload: own } as WorkerOptions);
+    try {
+      expect(await messageFrom(worker)).toBe("object");
+    } finally {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("buno's nonblocking FFI workers do not load the polyfill", async () => {
+    // A preload would show as extra startup time and memory per pool worker;
+    // the observable check is that the pool spawns through Bun's Worker.
+    const r = await runBun(`
+      const spawned = [];
+      const Patched = globalThis.Worker;
+      globalThis.Worker = class extends Patched { constructor(...a) { super(...a); spawned.push("patched"); } };
+      const lib = Deno.dlopen(${JSON.stringify(process.platform === "darwin" ? "libSystem.B.dylib" : process.platform === "win32" ? "ucrtbase.dll" : "libc.so.6")}, {
+        abs: { parameters: ["i32"], result: "i32", nonblocking: true },
+      });
+      console.log(await lib.symbols.abs(-3), spawned.length);
+    `);
+    expect(r.stderr).toBe("");
+    expect(r.stdout.trim()).toBe("3 0");
+  });
+});

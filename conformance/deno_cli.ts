@@ -19,6 +19,7 @@
  */
 
 import "../src/polyfill.ts";
+import { installDenoGlobal } from "../src/deno.ts";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -120,6 +121,12 @@ async function main(argv: string[]): Promise<void> {
   } finally {
     rmSync(file, { force: true });
   }
+}
+
+// A compiled launcher cannot preload its bundled polyfill into Workers; the
+// runner names the repo's on-disk copy instead.
+if (process.env.BUNO_CONFORMANCE_POLYFILL) {
+  installDenoGlobal({ force: true, workerPreload: process.env.BUNO_CONFORMANCE_POLYFILL });
 }
 
 await main(process.argv.slice(2));

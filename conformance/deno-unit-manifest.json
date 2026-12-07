@@ -529,13 +529,7 @@
     "signal_test.ts": {
       "subsystem": "process-os",
       "phase": 1,
-      "tests": {
-        "workerSignalListenerIsRemovedOnTerminate": {
-          "status": "skip",
-          "tag": "hang",
-          "reason": "Bun Workers do not get the Deno namespace (no preload in workers), so the worker never registers and the child waits forever"
-        }
-      }
+      "tests": {}
     },
     "tty_test.ts": {
       "subsystem": "stdio-inspect-timers-permissions",

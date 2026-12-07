@@ -41,6 +41,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { BadResource, NotSupported, pathFromURL } from "../errors.ts";
+import { BunWorker } from "../globals/worker.ts";
 
 type BunFFI = typeof import("bun:ffi");
 type BunType = "void" | "bool" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "f32" | "f64" | "ptr";
@@ -599,7 +600,8 @@ class NonblockingPool {
 
   #spawn(): PoolWorker {
     this.#url ??= URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "application/javascript" }));
-    const worker = new Worker(this.#url);
+    // Bun's own Worker: the pool's workers need bun:ffi only, not buno's polyfill.
+    const worker = new BunWorker(this.#url);
     worker.unref();
     const entry: PoolWorker = { worker, busy: false, current: undefined };
     worker.onmessage = (event: MessageEvent) => {
