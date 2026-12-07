@@ -2,7 +2,15 @@
 // module really imports change, and line structure is preserved.
 
 import { describe, expect, test } from "bun:test";
-import { findDynamicImportCalls, findImportLiterals, loaderFor, rewriteImports } from "../../../src/imports/rewrite.ts";
+import {
+  findDynamicImportCalls,
+  findImportLiterals,
+  hasModuleSyntax,
+  importTypeAttributes,
+  loaderFor,
+  rewriteImports,
+  scanImportedSpecifiers,
+} from "../../../src/imports/rewrite.ts";
 
 const values = (src: string) => findImportLiterals(src).map((l) => [l.value, l.dynamic]);
 
@@ -93,6 +101,59 @@ declare module "c12" {}
   });
 });
 
+describe("the type import attribute", () => {
+  const types = (src: string) => findImportLiterals(src).map((l) => [l.value, l.type]);
+
+  test("is read from a with (or assert) clause and from a call's options", () => {
+    const src = [
+      'import a from "a" with { type: "text" };',
+      "import b from 'b' assert { type: 'json' };",
+      'export * as c from "c" with { "type": "file" };',
+      'import d from "d" with { other: "x", type: "toml", };',
+      'const e = await import("e", { with: { type: "text" } });',
+      'const f = await import(`f`, { "with": { "type": "yaml" } });',
+      'import "g" with { type: "css" };',
+    ].join("\n");
+    expect(types(src)).toEqual([
+      ["a", "text"],
+      ["b", "json"],
+      ["c", "file"],
+      ["d", "toml"],
+      ["e", "text"],
+      ["f", "yaml"],
+      ["g", "css"],
+    ]);
+  });
+
+  test("is not taken from anything else", () => {
+    const src = [
+      'import a from "a";',
+      'const o = { type: "text" };',
+      'import b from "b"',
+      'with_({ type: "text" });',
+      'const c = await import("c", { with: { type: kind } });',
+      'const d = await import("d", options);',
+      // Bun ignores assert in a call.
+      'const e = await import("e", { assert: { type: "text" } });',
+      'const f = await import("f");',
+      'const g = { with: { type: "text" } };',
+      'import h from "h" with { other: "text" };',
+    ].join("\n");
+    expect(types(src)).toEqual(["a", "b", "c", "d", "e", "f", "h"].map((v) => [v, undefined]));
+  });
+
+  test("importTypeAttributes: the type every import of a specifier shares", () => {
+    const src = [
+      'import a from "a" with { type: "text" };',
+      'const a2 = await import("a", { with: { type: "text" } });',
+      'import b from "b" with { type: "text" };',
+      'import { run } from "b";',
+      'import c from "c";',
+    ].join("\n");
+    expect([...importTypeAttributes(src)]).toEqual([["a", "text"], ["b", undefined], ["c", undefined]]);
+  });
+});
+
 describe("findDynamicImportCalls", () => {
   test("every import( call, and whether its argument is a literal", () => {
     const src =
@@ -103,6 +164,46 @@ describe("findDynamicImportCalls", () => {
       ["import(", false],
       ["import(", false],
     ]);
+  });
+
+  test("a literal that is only part of the specifier makes a computed import", () => {
+    const src = 'import("./l/" + lang + ".ts");\nimport("a".concat(b));\nimport("c" as string);\nimport("d"!, {});\n';
+    expect(findDynamicImportCalls(src).map((c) => c.literal)).toEqual([false, false, true, true]);
+    expect(findImportLiterals(src).map((l) => l.value)).toEqual(["c", "d"]);
+  });
+
+  test("a method named import is not a call", () => {
+    const src = [
+      "class A { async import(spec: string) { return import(spec); } }",
+      "const o = { a: 1, import(x) { return x; } };",
+      "interface L { import(spec: string): Promise<unknown>; }",
+      "abstract class B { abstract import(spec: string): void; }",
+      'const m = cond ? import(a) : import("b");',
+    ].join("\n");
+    expect(findDynamicImportCalls(src).map((c) => [src.slice(c.end, c.end + 4), c.literal])).toEqual([
+      ["spec", false],
+      ["a) :", false],
+      ['"b")', true],
+    ]);
+  });
+
+  test("a typed method named import is not a call wherever it stands among the members", () => {
+    const src = [
+      'const o = { name: "x", import(spec: string): Promise<unknown> { return load(spec); } };',
+      "class A {\n  cache = new Map()\n  import(spec: string): void {}\n}",
+      "class B {\n  name: string\n  import(spec: string): void {}\n}",
+      "class C { @dec import(spec: string): void {} }",
+      // The middle and the end of a conditional stay calls.
+      "const m = a ? b ? import(x) : import(y) : await import(z);",
+      "const n = a ? await import(x) : 0;",
+    ].join("\n");
+    expect(findDynamicImportCalls(src).map((c) => src.slice(c.end, c.end + 1))).toEqual(["x", "y", "z", "x"]);
+  });
+
+  test("a private method named #import is neither a call nor an import position", () => {
+    const src = 'class L { #import(x) { return x; } run() { return this.#import("./a.ts"); } }\nimport "./a.ts";\n';
+    expect(findDynamicImportCalls(src)).toEqual([]);
+    expect(findImportLiterals(src).map((l) => [l.value, l.dynamic])).toEqual([["./a.ts", false]]);
   });
 });
 
@@ -155,6 +256,48 @@ const d = await import("/abs/x.js");
       'const a = await import("/abs/x.js");\nconst b = await h("/m.ts", n, { with: { type: "json" } });\n',
     );
     expect(rewriteImports("const b = await import(n);\n", "ts", resolve)).toBeUndefined();
+  });
+
+  test("a specifier built from an imported literal is computed, and a method named import is left alone", () => {
+    const src = 'import "greet";\nexport const f = (q: string) => import("greet" + q);\n' +
+      "export class L { async import(s: string) { return s; } }\n";
+    expect(rewriteImports(src, "ts", resolve, { dynamicImport: "h(" })).toBe(
+      'import "/abs/greet\'s.ts";\nexport const f = (q: string) => h("greet" + q);\n' +
+        "export class L { async import(s: string) { return s; } }\n",
+    );
+  });
+
+  test("a literal with escapes is resolved when it runs, like a computed specifier", () => {
+    const src = 'const a = await import("./a\\u002ets");\nconst b = await import("npm:x@1");\n';
+    expect(rewriteImports(src, "ts", resolve, { dynamicImport: "h(" })).toBe(
+      'const a = await h("./a\\u002ets");\nconst b = await import("/abs/x.js");\n',
+    );
+  });
+
+  test("a #! line hides nothing: the imports after it are rewritten", () => {
+    const src = '#!/usr/bin/env -S deno run --allow-read="./data"\nimport { x } from "npm:x@1";\n';
+    expect(scanImportedSpecifiers(src, "ts")).toEqual(new Set(["npm:x@1"]));
+    expect(rewriteImports(src, "ts", resolve)).toBe(
+      '#!/usr/bin/env -S deno run --allow-read="./data"\nimport { x } from "/abs/x.js";\n',
+    );
+    expect(hasModuleSyntax(src, "ts")).toBe(true);
+    expect(hasModuleSyntax('#!/usr/bin/env node\nconst fs = require("node:fs");\n', "js")).toBe(false);
+  });
+
+  test("gives the resolver each import's type attribute, once per specifier and type", () => {
+    const src = 'import t from "greet" with { type: "text" };\nimport { greet } from "greet";\n' +
+      'const d = await import("greet", { with: { type: "text" } });\nimport u from "./u.ts" with { type: "file" };\n';
+    const seen: [string, string | undefined][] = [];
+    const out = rewriteImports(src, "ts", (s, type) => {
+      seen.push([s, type]);
+      return type === undefined ? map[s] : `${s}?${type}`;
+    });
+    expect(seen).toEqual([["greet", "text"], ["greet", undefined], ["./u.ts", "file"]]);
+    expect(out).toBe(
+      'import t from "greet?text" with { type: "text" };\nimport { greet } from "/abs/greet\'s.ts";\n' +
+        'const d = await import("greet?text", { with: { type: "text" } });\n' +
+        'import u from "./u.ts?file" with { type: "file" };\n',
+    );
   });
 
   test("tsx and jsx sources", () => {

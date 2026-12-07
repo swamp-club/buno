@@ -14,7 +14,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createDenoImportsPlugin,
@@ -318,6 +318,20 @@ describe("cross-process install lock", () => {
     await expect(withInstallLock(dir, 300, async () => "ran")).rejects.toThrow(
       /Timed out waiting for the install lock/,
     );
+  });
+
+  test("a dead pid written by another host is not proof: its fresh lock is waited for", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmp, "lock-")));
+    const dead = Bun.spawn([process.execPath, "-e", "0"]);
+    await dead.exited;
+    // Dead here, but the pid belongs to another host's (or container's) process table.
+    staleLock(dir, `${dead.pid} some-id not-${hostname()}`, 0);
+    await expect(withInstallLock(dir, 300, async () => "ran")).rejects.toThrow(
+      /Timed out waiting for the install lock/,
+    );
+    // Once that owner stops refreshing it, the lock is stale like any other.
+    staleLock(dir, `${dead.pid} some-id not-${hostname()}`, 120_000);
+    expect(await withInstallLock(dir, 2_000, async () => "ran")).toBe("ran");
   });
 
   test("processes taking over one stale lock never overlap", async () => {

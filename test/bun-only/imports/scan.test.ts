@@ -188,6 +188,33 @@ describe("scanExtensionGraph", () => {
     expect(g.bare).toEqual([]);
   });
 
+  test("a script imported as text or a file is data: neither parsed nor followed", () => {
+    const dir = tempProject({
+      "ext.ts": [
+        'import template from "./template.ts" with { type: "text" };',
+        'import worker from "./worker.ts" with { type: "file" };',
+        'import both from "./both.ts" with { type: "text" };',
+        'import { run } from "./both.ts";',
+        'import pkg from "npm:data-pkg@1/data.json" with { type: "json" };',
+        'import gone from "./gone.ts" with { type: "text" };',
+      ].join("\n"),
+      // Not TypeScript at all.
+      "template.ts": "export const {{name}} = {{value}};\n",
+      "worker.ts": 'import "npm:worker-only@1";\n',
+      "both.ts": 'import "npm:both-dep@2";\nexport const run = 1;\n',
+    });
+    const g = scanExtensionGraph(join(dir, "ext.ts"));
+    expect(g.files).toEqual([join(dir, "ext.ts"), join(dir, "both.ts")]);
+    // A package imported as data is still a package to install.
+    expect(g.specifiers).toEqual(["npm:both-dep@2", "npm:data-pkg@1"]);
+    expect(g.missing).toEqual([{ specifier: "./gone.ts", importer: join(dir, "ext.ts") }]);
+  });
+
+  test("a #! line is not a parse error", () => {
+    const dir = tempProject({ "ext.ts": '#!/usr/bin/env -S deno run --allow-net\nimport "npm:zod@4";\n' });
+    expect(scanExtensionGraph(join(dir, "ext.ts")).specifiers).toEqual(["npm:zod@4"]);
+  });
+
   test("a missing entry throws", () => {
     expect(() => scanExtensionGraph(join(scan, "nope.ts"))).toThrow(/not a script file/);
   });

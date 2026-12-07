@@ -431,7 +431,9 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     const requests: [string, boolean][] = p.kind === "npm"
       ? [[p.name + p.subpath, false]]
       : [[p.name + p.subpath, true], [jsrNpmName(p.name) + p.subpath, false]];
-    if (key !== undefined && !requests.some(([r]) => r === key)) requests.push([key, true]);
+    // The key stands for the same file only when it carries the target's subpath
+    // (`"foo": "npm:foo@1/sub"` is foo/sub, never the root of a package installed as "foo").
+    if (key !== undefined && key.endsWith(p.subpath) && !requests.some(([r]) => r === key)) requests.push([key, true]);
     for (const dir of searchDirs(importerDir)) {
       let best: string | undefined;
       for (const [request, check] of requests) {

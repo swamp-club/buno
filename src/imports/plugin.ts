@@ -26,6 +26,19 @@
  * rewritten in turn (relative ones against its URL). A dynamic import with a
  * computed specifier in a cached module calls a helper that resolves it
  * against the module's URL when it runs.
+ *
+ * A runtime onLoad is told only the path, never the `type` an import asked
+ * for, so a script imported as something else (`with { type: "text" }`) is
+ * rewritten to its path plus a query (see `nativeTypeSpecifier`): the filter
+ * then skips it and Bun loads the file itself, as that type. Bun.build tells
+ * its hooks no more, and loads a path onResolve answered by its extension:
+ * there the import's `type` is read from the importing module, and the file
+ * goes to a namespace whose onLoad names that loader (see `BUILD_TYPES`).
+ *
+ * Source a runtime plugin supplies only runs as an ES module. A CommonJS
+ * `.js` module is therefore evaluated here (see `loadCommonJs`), and any
+ * other module Bun would compile as CommonJS is kept an ES module (see
+ * `asEsModule`).
  */
 
 import type { BunPlugin, OnLoadResult, PluginBuilder } from "bun";
@@ -41,11 +54,27 @@ import {
   type MaybePromise,
 } from "./resolver.ts";
 import { createRemoteCache, REMOTE_URL, RemoteModuleCache } from "./remote.ts";
-import { loaderFor, rewriteImports, type ScriptLoader } from "./rewrite.ts";
+import {
+  findDynamicImportCalls,
+  hasModuleSyntax,
+  importTypeAttributes,
+  loaderFor,
+  NON_SCRIPT_TYPES,
+  rewriteImports,
+  type ScriptLoader,
+} from "./rewrite.ts";
 
 export const PLUGIN_NAME = "buno-deno-imports";
 /** Bun.build namespace of remote modules (the path is the module's final URL). */
 export const REMOTE_NAMESPACE = "buno-http";
+/**
+ * Import types the plugin loads itself under Bun.build, each in the
+ * namespace `buno-typed-<type>` (the path is the file's). Bun (1.4) loads a
+ * path an onResolve hook answered by its extension, whatever `type` the
+ * import asks for, so a script the resolver found would be bundled as code.
+ */
+const BUILD_TYPES = ["text", "file", "json", "jsonc", "toml", "yaml"] as const;
+const typedNamespace = (type: string) => `buno-typed-${type}`;
 
 /** buno's `src/` directory: its modules never need rewriting. */
 const BUNO_SRC = resolve(import.meta.dir, "..");
@@ -70,6 +99,51 @@ export function runtimeLoadFilter(
   const local = `(?!.*[\\\\/]node_modules[\\\\/])${excludeDirs.map((d) => `(?!${dirPattern(d)})`).join("")}.*`;
   const included = includeDirs.map((d) => `${dirPattern(d)}[^\\\\/]*`);
   return new RegExp(`^(?:${[...included, local].join("|")})\\.(?:ts|tsx|mts|js|jsx|mjs)$`);
+}
+
+/**
+ * The query that marks a script imported as one of `NON_SCRIPT_TYPES` (with
+ * any other `type` a script stays a module, which the runtime onLoad must
+ * keep rewriting). It is
+ * the same for every type, so such imports of one file share a specifier, as
+ * they share the path without the plugin.
+ */
+const TYPED_IMPORT_QUERY = "?buno-typed-import";
+
+/** A function giving the specifier that makes Bun itself load an import of the given `type`. */
+type NativeTypeSpecifier = (
+  path: string | undefined,
+  specifier: string,
+  importer: string,
+  type: string | undefined,
+) => string | undefined;
+
+/**
+ * For an import whose `type` attribute is one of `NON_SCRIPT_TYPES` and whose
+ * file the runtime onLoad (`filter`) would load as a module: the file's path
+ * plus `TYPED_IMPORT_QUERY`, which keeps it out of the filter (Bun reads the
+ * file without the query). `path` is the resolver's answer, or undefined
+ * when Bun resolves `specifier` itself. Otherwise `path`, unchanged.
+ */
+function nativeTypeSpecifier(filter: RegExp): NativeTypeSpecifier {
+  return (path, specifier, importer, type) => {
+    if (type === undefined || !NON_SCRIPT_TYPES.has(type)) return path;
+    let target = path;
+    if (target === undefined) {
+      try {
+        target = Bun.resolveSync(specifier, dirname(importer));
+      } catch {
+        return undefined; // Bun reports it when the import runs.
+      }
+    }
+    return filter.test(target) ? `${target}${TYPED_IMPORT_QUERY}` : path;
+  };
+}
+
+/** The `type` attribute an `import()` call's options ask for. */
+function typeAttribute(options: ImportCallOptions | undefined): string | undefined {
+  const type = (options?.with as Record<string, unknown> | undefined)?.type;
+  return typeof type === "string" ? type : undefined;
 }
 
 function then<T, U>(v: MaybePromise<T>, f: (t: T) => U): MaybePromise<U> {
@@ -159,6 +233,16 @@ function runtimeEntry(): string | undefined {
   return main;
 }
 
+/** The import kinds of script modules: the only ones the resolver applies to under Bun.build. */
+const SCRIPT_IMPORT_KINDS: ReadonlySet<string> = new Set([
+  "import-statement",
+  "require-call",
+  "require-resolve",
+  "dynamic-import",
+]);
+/** An HTML entry point: Bun reports its `<script src>` as an import statement. */
+const HTML_FILE = /\.html?$/i;
+
 function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: DenoResolverOptions): void {
   const options = buildOptions(build, given);
   const external = [...(options.external ?? []), ...(build.config.external ?? [])];
@@ -167,10 +251,33 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
   // Modules of the built-in cache get the buno-http namespace; a custom
   // handler's files are loaded from disk like any other file.
   const cache = remote instanceof RemoteModuleCache ? remote : undefined;
+  // The `type` attribute of each import of a module, by specifier: Bun.build tells onResolve none of them.
+  const attributes = new Map<string, Map<string, string | undefined>>();
+  const typeOf = (specifier: string, importer: string | undefined): string | undefined => {
+    if (!importer) return undefined;
+    let types = attributes.get(importer);
+    if (!types) {
+      const loader = loaderFor(importer);
+      try {
+        types = loader === undefined
+          ? new Map()
+          : importTypeAttributes(readFileSync(importer, "utf8"), { jsx: loader === "tsx" || loader === "jsx" });
+      } catch {
+        types = new Map(); // Not a file on disk (another plugin's module).
+      }
+      attributes.set(importer, types);
+    }
+    return types.get(specifier);
+  };
+  /** The loader a script or JSON file gets by itself: an import's `type` is only seen to when it asks for another. */
+  const ownLoader = (path: string): string | undefined =>
+    cache?.entryForPath(path)?.loader ?? loaderFor(path) ?? (/\.json$/i.test(path) ? "json" : undefined);
   // Without remote modules, relative imports never need the resolver.
   const filter = remote ? /.*/ : /^(?!\.\.?\/)/;
   build.onResolve({ filter }, (args) => {
-    if (args.kind === "entry-point-build" || args.kind === "entry-point-run") return undefined;
+    // Entry points, what a stylesheet refers to (`@import`, `url()`) and an HTML
+    // page's `<script src>` are not Deno imports: Bun keeps or bundles them itself.
+    if (!SCRIPT_IMPORT_KINDS.has(args.kind) || HTML_FILE.test(args.importer)) return undefined;
     // Bun reports namespace "file" even when the importer is in the
     // buno-http namespace; its importer is then the module's URL.
     if (args.namespace !== "file" && args.namespace !== "") return undefined;
@@ -181,10 +288,23 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
       importer = entry.path;
     }
     return then(resolver.resolveMaybeAsync(args.path, importer), (r) => {
+      if (r && !r.external && args.kind !== "require-call" && args.kind !== "require-resolve") {
+        // A script (or JSON) the resolver found, imported as another of BUILD_TYPES: see there.
+        const type = typeOf(args.path, importer);
+        const own = ownLoader(r.path);
+        const typed = type !== undefined && (BUILD_TYPES as readonly string[]).includes(type);
+        if (typed && own !== undefined && own !== type) return { path: r.path, namespace: typedNamespace(type) };
+      }
       const url = r && cache && !r.external ? cache.urlForPath(r.path) : undefined;
       return url ? { path: url, namespace: REMOTE_NAMESPACE } : toResult(r);
     });
   });
+  for (const type of BUILD_TYPES) {
+    build.onLoad(
+      { filter: /.*/, namespace: typedNamespace(type) },
+      (args) => ({ contents: readFileSync(args.path), loader: type }),
+    );
+  }
   if (cache) {
     build.onLoad(
       { filter: /.*/, namespace: REMOTE_NAMESPACE },
@@ -199,8 +319,10 @@ function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
   // `external` is a bundling notion: at runtime every import must load.
   const resolver = createDenoResolver({ ...options, external: [], remote });
   const cache = remote instanceof RemoteModuleCache ? remote : undefined;
-  const helper = remote ? installDynamicImportHelper(resolver) : undefined;
-  build.onLoad({ filter: runtimeLoadFilter(undefined, cache?.dirs) }, (args): MaybePromise<OnLoadResult> => {
+  const filter = runtimeLoadFilter(undefined, cache?.dirs);
+  const asType = nativeTypeSpecifier(filter);
+  const helper = remote ? installDynamicImportHelper(resolver, asType) : undefined;
+  build.onLoad({ filter }, (args): MaybePromise<OnLoadResult> => {
     const loader = loaderFor(args.path) ?? "js";
     const source = readFileSync(args.path, "utf8");
     // Remote modules are ESM, as in Deno: no CommonJS detection for them.
@@ -208,24 +330,53 @@ function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
     const rewritten = rewriteImports(
       source,
       loader,
-      (spec) => then(resolver.resolveMaybeAsync(spec, args.path), (r) => r?.path),
+      (spec, type) =>
+        then(resolver.resolveMaybeAsync(spec, args.path), (r) => asType(r?.path, spec, args.path, type)),
       // A computed dynamic import in a remote module resolves against its URL, not the cache file.
       isRemote && helper ? { dynamicImport: `${helper}(${JSON.stringify(args.path)}, ` } : {},
     );
     return then(rewritten, (code): OnLoadResult => {
-      if (code !== undefined) return { contents: code, loader };
-      return isRemote ? { contents: source, loader } : unchanged(args.path, source, loader);
+      const contents = code ?? source;
+      // A CommonJS module stays one whether or not a specifier in it was rewritten.
+      return (isRemote ? undefined : commonJsModule(args.path, contents, loader, asType)) ??
+        { contents: asEsModule(contents, loader), loader };
     });
   });
+}
+
+/** The names that make Bun's parser take a module without `import` / `export` for CommonJS. */
+const CJS_VARIABLES = /\b(?:require|module|exports|__filename|__dirname)\b/;
+
+/**
+ * `source` as Bun must be given it to run it as an ES module. Bun (1.4)
+ * compiles a module that has no `import` / `export` statement and names
+ * `require`, `module`, `exports`, `__filename` or `__dirname` as CommonJS,
+ * and never runs it when a plugin supplied its source: the import succeeds
+ * and nothing happens. An empty export keeps such a module (a script that
+ * only calls `require()`, in any of the script extensions) an ES module, in
+ * which Bun still provides `require`, `__filename` and `__dirname`.
+ */
+function asEsModule(source: string, loader: ScriptLoader): string {
+  if (!CJS_VARIABLES.test(source)) return source;
+  try {
+    if (hasModuleSyntax(source, loader)) return source;
+  } catch {
+    return source; // Bun reports the syntax error when it loads the module.
+  }
+  return `${source}\nexport {};\n`;
 }
 
 /**
  * Registers the global function that computed dynamic imports of remote
  * modules call instead of `import(`, and returns the expression naming it.
  * It resolves the specifier from the importing module (relative ones
- * against its URL, bare ones through the import map) and imports the result.
+ * against its URL, bare ones through the import map) and imports the result,
+ * as the type its options ask for.
  */
-function installDynamicImportHelper(resolver: ReturnType<typeof createDenoResolver>): string {
+function installDynamicImportHelper(
+  resolver: ReturnType<typeof createDenoResolver>,
+  asType: NativeTypeSpecifier,
+): string {
   const key = `buno.imports.dynamicImport.${randomUUID()}`;
   (globalThis as Record<symbol, unknown>)[Symbol.for(key)] = (
     importer: string,
@@ -235,7 +386,7 @@ function installDynamicImportHelper(resolver: ReturnType<typeof createDenoResolv
     try {
       const spec = String(specifier);
       return Promise.resolve(resolver.resolveMaybeAsync(spec, importer)).then((r) =>
-        import(r?.path ?? spec, importOptions)
+        import(asType(r?.path, spec, importer, typeAttribute(importOptions)) ?? spec, importOptions)
       );
     } catch (e) {
       return Promise.reject(e);
@@ -244,41 +395,157 @@ function installDynamicImportHelper(resolver: ReturnType<typeof createDenoResolv
   return `globalThis[Symbol.for(${JSON.stringify(key)})]`;
 }
 
-/** A module with nothing to rewrite (a runtime onLoad must still return it). */
-function unchanged(path: string, source: string, loader: ScriptLoader): OnLoadResult {
-  if (loader === "js" && looksCommonJs(source)) return loadCommonJs(path, source);
-  return { contents: source, loader };
+/**
+ * The object module for a local CommonJS `.js` file, or undefined when
+ * `source` is an ES module (`.mjs` always is) and Bun should load it as
+ * source text.
+ */
+function commonJsModule(
+  path: string,
+  source: string,
+  loader: ScriptLoader,
+  asType: NativeTypeSpecifier,
+): OnLoadResult | undefined {
+  if (loader !== "js" || /\.mjs$/i.test(path) || !looksCommonJs(source)) return undefined;
+  return loadCommonJs(path, source, asType);
 }
 
-const CJS_USAGE = /\b(?:module\.exports\b|exports\.[\w$]+\s*=|exports\[)/;
+/**
+ * `module.exports`, `exports.x =`, `exports[`, `require.main`, and `exports`
+ * handed to a function (`__exportStar(…, exports)`).
+ */
+const CJS_USAGE = /\b(?:module\.exports\b|exports\.[\w$]+\s*=|exports\[|require\.main\b)|[(,]\s*exports\s*[,)]/;
 
-/** A `.js` module without ESM syntax that assigns CommonJS exports. */
+/** A `.js` module without ESM syntax that uses its CommonJS `module` / `exports`. */
 function looksCommonJs(source: string): boolean {
   if (!CJS_USAGE.test(source) || source.includes("import.meta")) return false;
   try {
-    const t = new Bun.Transpiler({ loader: "js" });
-    const { exports } = t.scan(source);
-    if (exports.length > 0) return false;
-    return !t.scanImports(source).some((i) => i.kind === "import-statement");
+    return !hasModuleSyntax(source, "js");
   } catch {
     return false;
   }
 }
 
+/** CommonJS modules `loadCommonJs` is evaluating, by path. */
+const evaluating = new Map<string, { exports: unknown }>();
+
+/** What `loadCommonJs` made of each module, and of which source (see there). */
+const evaluated = new Map<string, { source: string; result: OnLoadResult }>();
+
+/** The `module` of the main module, when it is CommonJS: `require.main` everywhere. */
+let mainModule: object | undefined;
+
+/** The main module's path, or undefined when there is none. */
+function mainPath(): string | undefined {
+  try {
+    return Bun.main || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The parameter `import(` calls of a CommonJS module are routed through (see `loadCommonJs`). */
+const CJS_IMPORT = "__buno_import";
+
 /**
  * Plugin-supplied source is always ESM, so a CommonJS `.js` module outside
  * node_modules is evaluated here and handed over as an object module.
- * `default` is the `module.exports` value, as for a native CommonJS import.
+ * `default` is the `module.exports` value, as for a native CommonJS import,
+ * and the `"module.exports"` export makes a `require()` of the module return
+ * that value itself (a function, a class) rather than a namespace object.
+ *
+ * As natively: `this` is `module.exports`, a `require()` cycle sees the
+ * exports assigned so far, `require.main` is the main module's `module`
+ * (so `require.main === module` holds in it), a leading `#!` line is
+ * allowed, and `import()` resolves from the module's own directory (written
+ * in the function below it would resolve from this file) and loads the type
+ * its options ask for. The named exports are the own enumerable properties
+ * of `module.exports`, an object or a function.
+ *
+ * A module is evaluated once per load of the module graph. Bun asks for it
+ * again when a `require()` reaches it before the result of loading it as an
+ * import has been registered, which only happens while another CommonJS
+ * module is being evaluated here: that request gets the first result.
+ * Outside of that, a second request means Bun dropped the module (a hot
+ * reload, a deleted `require.cache` entry), and it is evaluated anew.
+ *
+ * Undefined when `source` does not compile as a function body (top-level
+ * `await`: an ES module whose text merely mentions `module.exports`).
  */
-function loadCommonJs(path: string, source: string): OnLoadResult {
-  const module = { exports: {} as unknown, id: path, filename: path };
-  const fn = new Function("exports", "require", "module", "__filename", "__dirname", source) as (
-    ...args: unknown[]
-  ) => void;
-  fn(module.exports, createRequire(path), module, path, dirname(path));
+function loadCommonJs(path: string, source: string, asType: NativeTypeSpecifier): OnLoadResult | undefined {
+  const known = evaluated.get(path);
+  if (known) {
+    if (evaluating.size > 0 && known.source === source) return known.result;
+    evaluated.clear();
+  }
+  const dir = dirname(path);
+  // A `#!` line is only allowed at the start of a file, never of a function body.
+  const text = source.startsWith("#!") ? `//${source.slice(2)}` : source;
+  let body = "";
+  let last = 0;
+  for (const call of findDynamicImportCalls(text)) {
+    const newlines = text.slice(call.start, call.end).split("\n").length - 1;
+    body += `${text.slice(last, call.start)}${CJS_IMPORT}(${"\n".repeat(newlines)}`;
+    last = call.end;
+  }
+  body += text.slice(last);
+  let fn: (this: unknown, ...args: unknown[]) => void;
+  try {
+    fn = new Function("exports", "require", "module", "__filename", "__dirname", CJS_IMPORT, body) as typeof fn;
+  } catch {
+    return undefined;
+  }
+
+  const module = { exports: {} as unknown, id: path, filename: path, loaded: false, require: undefined as unknown };
+  if (path === mainPath()) mainModule = module;
+  const native = createRequire(path);
+  const require = Object.assign(
+    (id: string): unknown => {
+      let pending: { exports: unknown } | undefined;
+      try {
+        pending = evaluating.get(native.resolve(id));
+      } catch {
+        // Not found: native(id) below reports it.
+      }
+      return pending ? pending.exports : native(id);
+    },
+    {
+      resolve: native.resolve,
+      cache: native.cache,
+      extensions: native.extensions,
+      main: mainModule ?? native.main,
+    },
+  );
+  module.require = require;
+  const dynamicImport = (specifier: unknown, options?: ImportCallOptions): Promise<unknown> => {
+    const spec = String(specifier);
+    let target = spec;
+    try {
+      const resolved = Bun.resolveSync(spec, dir);
+      target = asType(resolved, spec, path, typeAttribute(options)) ?? resolved;
+    } catch {
+      // import() below reports it.
+    }
+    return import(target, options);
+  };
+
+  evaluating.set(path, module);
+  try {
+    fn.call(module.exports, module.exports, require, module, path, dir, dynamicImport);
+  } finally {
+    evaluating.delete(path);
+  }
+  module.loaded = true;
   const e = module.exports;
-  const props = typeof e === "object" && e !== null ? (e as Record<string, unknown>) : {};
-  return { exports: "default" in props ? { ...props } : { ...props, default: e }, loader: "object" };
+  const props = (typeof e === "object" || typeof e === "function") && e !== null ? (e as Record<string, unknown>) : {};
+  // As natively: only a transpiled ES module (`__esModule`) has a default export of its own.
+  const ownDefault = Boolean(props.__esModule) && "default" in props;
+  const result: OnLoadResult = {
+    exports: { ...props, default: ownDefault ? props.default : e, "module.exports": e },
+    loader: "object",
+  };
+  evaluated.set(path, { source, result });
+  return result;
 }
 
 /**

@@ -2,7 +2,7 @@
 // namespace), against a local Bun.serve fixture.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createDenoImportsPlugin, type DenoImportsOptions } from "../../../src/imports/mod.ts";
 import { cache as aliasCache, run } from "./_fixtures.ts";
@@ -67,6 +67,20 @@ describe("Bun.build with remote modules", () => {
     const { output } = await bundleAndRun("second.js", { remoteCacheDir });
     expect(output).toEqual(remoteOutput);
     expect(server.total()).toBe(total);
+  });
+
+  test("a remote script imported as text is bundled as text, not as code", async () => {
+    writeFileSync(
+      join(project, "astext.ts"),
+      `import text from "${server.base}/dep.ts" with { type: "text" };\nconsole.log(JSON.stringify(text));\n`,
+    );
+    const result = await build("astext.ts", { remoteCacheDir });
+    expect(result.logs.map(String)).toEqual([]);
+    const file = join(out, "astext.js");
+    await Bun.write(file, await result.outputs[0]!.text());
+    const r = await run([file], out);
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toBe(`export const dep: string = "dep";`);
   });
 
   test("cache-only works offline; a miss fails the build cleanly", async () => {

@@ -22,8 +22,9 @@
  *   set), and `jsx` / `jsxImportSource` / `jsxFactory` /
  *   `jsxFragmentFactory` from the root compilerOptions.
  *
- * Existing files keep their unrelated fields and key order, and a file
- * whose content would not change is left byte for byte. Dependencies are
+ * Existing files keep their unrelated fields, key order and indentation, and
+ * a file whose content would not change is left byte for byte. A rewritten
+ * tsconfig.json loses its comments (a warning says so). Dependencies are
  * added or updated, never removed (sync cannot tell which ones it added).
  */
 
@@ -32,7 +33,7 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBunfigScope } from "./bunfig.ts";
 import { type DenoConfigFile, discoverWorkspace, loadWorkspace } from "./config.ts";
-import { isRecord, jsonEqual, readTextIfExists, runBun, stableJson, writeFileAtomic } from "./files.ts";
+import { isRecord, jsonEqual, jsonIndent, readTextIfExists, runBun, stableJson, writeFileAtomic } from "./files.ts";
 import { parseJsonc } from "./jsonc.ts";
 import { scanExtensionGraph } from "./scan.ts";
 import { npmInstallTarget, type PackageSpecifier, parsePackageSpecifier } from "./specifiers.ts";
@@ -149,6 +150,16 @@ function readJsonFile(
   }
   if (!isRecord(value)) throw new Error(`${path}: expected a JSON object`);
   return { text, value };
+}
+
+/** False for JSONC that `JSON.stringify` cannot round-trip: comments, trailing commas. */
+function isStrictJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function rawConfig(cfg: DenoConfigFile): Record<string, unknown> {
@@ -297,9 +308,11 @@ export async function syncProject(options: SyncOptions = {}): Promise<SyncResult
   }
   let needsJsr = rootDeps.hasJsr();
 
-  const addJson = (path: string, before: string | undefined, original: unknown, next: unknown) => {
-    const after = original !== undefined && jsonEqual(original, next) ? before! : stableJson(next);
+  /** A changed file is written with the indentation it had; true when it changes. */
+  const addJson = (path: string, before: string | undefined, original: unknown, next: unknown): boolean => {
+    const after = original !== undefined && jsonEqual(original, next) ? before! : stableJson(next, jsonIndent(before));
     files.push({ path, before, after, changed: after !== before });
+    return after !== before;
   };
 
   // Member package.json files.
@@ -337,9 +350,11 @@ export async function syncProject(options: SyncOptions = {}): Promise<SyncResult
       const holder = isRecord(pkg.workspaces) ? pkg.workspaces : undefined;
       const current = holder ? holder.packages : pkg.workspaces;
       const list = Array.isArray(current) ? current.filter((e): e is string => typeof e === "string") : [];
+      // A negated pattern (`!packages/legacy`) only excludes: it matches every other path, and covers none.
       const covered = (rel: string) =>
         list.some((e) =>
-          e.replace(/^\.\//, "").replace(/\/$/, "") === rel || new Bun.Glob(e.replace(/^\.\//, "")).match(rel)
+          !e.startsWith("!") &&
+          (e.replace(/^\.\//, "").replace(/\/$/, "") === rel || new Bun.Glob(e.replace(/^\.\//, "")).match(rel))
         );
       const missing = wanted.filter((r) => !covered(r));
       if (missing.length > 0 || current === undefined) {
@@ -402,7 +417,9 @@ export async function syncProject(options: SyncOptions = {}): Promise<SyncResult
     for (const k of ["jsxImportSource", "jsxFactory", "jsxFragmentFactory"]) {
       if (typeof denoCo[k] === "string") set(co, k, denoCo[k]);
     }
-    addJson(path, text, value, ts);
+    if (addJson(path, text, value, ts) && text !== undefined && !isStrictJson(text)) {
+      warnings.push(`${path}: its comments and trailing commas are not kept when sync rewrites it`);
+    }
   }
 
   const changed = files.filter((f) => f.changed).map((f) => f.path);

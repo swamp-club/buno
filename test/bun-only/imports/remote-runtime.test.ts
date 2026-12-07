@@ -64,15 +64,11 @@ describe("bun --preload buno/imports with remote modules", () => {
   });
 });
 
-describe("computed dynamic imports in remote modules", () => {
-  test("resolve against the module's URL (and its import map), as in Deno", async () => {
+describe("dynamic imports and import attributes in remote modules", () => {
+  /** Runs a main.ts that prints `v` of `entry`, served with the other TypeScript `bodies`. */
+  async function runRemote(bodies: Record<string, string>, entry: string) {
     const ts = { "content-type": "application/typescript" };
-    const bodies: Record<string, string> = {
-      "/lib/dyn.ts": 'const rel = "./frag.ts";\nconst bare = "mapped";\n' +
-        'export const v = (await import(rel)).v + "+" + (await import(bare)).v;\n',
-      "/lib/frag.ts": 'export const v = "frag";\n',
-    };
-    const dyn = Bun.serve({
+    const served = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: (req) => {
@@ -84,15 +80,37 @@ describe("computed dynamic imports in remote modules", () => {
     try {
       writeFileSync(join(dir, "deno.json"), JSON.stringify({ imports: { mapped: "./mapped.ts" } }));
       writeFileSync(join(dir, "mapped.ts"), 'export const v = "mapped";\n');
-      writeFileSync(join(dir, "main.ts"), `import { v } from "${dyn.url.origin}/lib/dyn.ts";\nconsole.log(v);\n`);
-      const r = await run(["--no-install", "--preload", preload, "main.ts"], dir, {
+      writeFileSync(
+        join(dir, "main.ts"),
+        `import { v } from "${served.url.origin}${entry}";\nconsole.log(JSON.stringify(v));\n`,
+      );
+      return await run(["--no-install", "--preload", preload, "main.ts"], dir, {
         BUNO_REMOTE_CACHE_DIR: join(dir, "rcache"),
       });
-      expect(r.stderr).toBe("");
-      expect(r.stdout.trim()).toBe("frag+mapped");
     } finally {
-      await dyn.stop(true);
+      await served.stop(true);
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  test("computed dynamic imports resolve against the module's URL (and its import map), as in Deno", async () => {
+    const r = await runRemote({
+      "/lib/dyn.ts": 'const rel = "./frag.ts";\nconst bare = "mapped";\n' +
+        'export const v = (await import(rel)).v + "+" + (await import(bare)).v;\n',
+      "/lib/frag.ts": 'export const v = "frag";\n',
+    }, "/lib/dyn.ts");
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toBe("frag+mapped");
+  });
+
+  test("a remote script imported as text is not run, statically or through a computed import", async () => {
+    const frag = 'throw new Error("frag.ts was run");\n';
+    const r = await runRemote({
+      "/lib/typed.ts": 'import text from "./frag.ts" with { type: "text" };\nconst rel = "./frag.ts";\n' +
+        'export const v = [text, (await import(rel, { with: { type: "text" } })).default];\n',
+      "/lib/frag.ts": frag,
+    }, "/lib/typed.ts");
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toEqual([frag, frag]);
   });
 });

@@ -109,7 +109,8 @@ const standalone = await Bun.build({
 - `prepareExtensionDeps()` runs `bun install` only when the cache's set of
   dependencies changes or a package is missing, so later calls are fast. Calls
   are serialized per cache directory, across processes too (a lock whose owner
-  died, or stopped refreshing it for 30 seconds, is taken over).
+  died, or stopped refreshing it for 30 seconds, is taken over; an owner on
+  another host sharing the directory is judged by the 30 seconds alone).
 - Each package is also installed under its own name, at one of the versions the
   cache holds (the first one, kept when later extensions add others). That copy
   is what other packages' imports of it resolve to, such as `react-dom`'s peer
@@ -189,9 +190,10 @@ buno sync --dry-run       # print a diff
 Other options: `--root <dir>`, `--config <path>`, `--members` (also write each
 member's `package.json`), `--tsconfig`, and `--scan <entry>` (repeatable; adds
 the inline `npm:` / `jsr:` imports of that module graph). Files already in sync
-are left byte for byte. Changed JSON keeps its key order. Dependencies are added
-or updated, never removed. The same is available as `syncProject(options)` from
-`buno/imports/api`.
+are left byte for byte. Changed JSON keeps its key order and indentation, but a
+rewritten `tsconfig.json` loses its comments (sync warns when it does).
+Dependencies are added or updated, never removed. The same is available as
+`syncProject(options)` from `buno/imports/api`.
 
 #### Remote modules
 
@@ -296,6 +298,17 @@ Known limits:
 - At runtime, `require("npm:…")`, `import.meta.resolve("npm:…")` and the JSX
   automatic runtime import that Bun injects are not rewritten. They are handled
   in `Bun.build`.
+- At runtime, a script imported as something else
+  (`import src from "./worker.ts" with { type: "text" }`) is loaded as that type
+  only when the `type` is written out next to a literal specifier. A dynamic
+  import whose specifier or options are computed (`import(path, options)`) can
+  still load a local script as a module: Bun does not tell a runtime `onLoad`
+  hook which type the import asked for. In `Bun.build`, a specifier the plugin
+  resolves (an import-map key, a remote module) is loaded as `text`, `file`,
+  `json`, `jsonc`, `toml` or `yaml` when every import of it in the importing
+  module asks for that type.
+- At runtime, a CommonJS module outside `node_modules` must be a `.js` file: a
+  `.ts` module that assigns `module.exports` fails (`module is not defined`).
 - Versions are not checked against what is installed when a bare fallback is
   used.
 - When one cache holds several versions of a package, only one of them is the

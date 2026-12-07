@@ -324,13 +324,16 @@ export class RemoteModuleCache implements RemoteModuleHandler {
   }
 
   async #slot<T>(f: () => Promise<T>): Promise<T> {
+    // A finished request hands its slot to the first waiter, so a request that
+    // arrives before that waiter resumes cannot take it as well.
     if (this.#active >= this.#maxConcurrent) await new Promise<void>((r) => this.#queue.push(r));
-    this.#active++;
+    else this.#active++;
     try {
       return await f();
     } finally {
-      this.#active--;
-      this.#queue.shift()?.();
+      const next = this.#queue.shift();
+      if (next) next();
+      else this.#active--;
     }
   }
 

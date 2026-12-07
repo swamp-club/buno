@@ -37,9 +37,20 @@ export function writeIfChanged(path: string, content: string): boolean {
   return true;
 }
 
-/** 2-space JSON with a trailing newline. */
-export function stableJson(value: unknown): string {
-  return `${JSON.stringify(value, null, 2)}\n`;
+/** Indented JSON (two spaces unless `indent` says otherwise) with a trailing newline. */
+export function stableJson(value: unknown, indent: string | number = 2): string {
+  return `${JSON.stringify(value, null, indent)}\n`;
+}
+
+/**
+ * The indentation a JSON document uses, for rewriting it in kind: that of
+ * the first line after an opening `{` or `[` (so not of a JSONC comment
+ * block above the document), else of its first indented line. Default two
+ * spaces.
+ */
+export function jsonIndent(text: string | undefined): string {
+  if (text === undefined) return "  ";
+  return (/[{[][ \t]*\r?\n(?:[ \t]*\r?\n)*([ \t]+)\S/.exec(text) ?? /\n([ \t]+)\S/.exec(text))?.[1] ?? "  ";
 }
 
 export function isRecord(v: unknown): v is Record<string, unknown> {

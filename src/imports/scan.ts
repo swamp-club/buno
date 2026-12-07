@@ -22,6 +22,10 @@
  *   place of the runtime Bun's transpiler would inject.
  * - Specifiers matched by `external` (`Bun.build({ external })` rules, as in
  *   the plugin) are skipped before any mapping.
+ * - A local script a module imports only as something else
+ *   (`import src from "./worker.ts" with { type: "text" }`) is data: it is
+ *   neither parsed nor followed. Packages and http(s) modules imported that
+ *   way are still collected.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -36,7 +40,7 @@ import {
   type SpecifierMap,
 } from "./config.ts";
 import { importMapPrefixes } from "./resolver.ts";
-import { loaderFor, scanImportedSpecifiers } from "./rewrite.ts";
+import { importTypeAttributes, loaderFor, NON_SCRIPT_TYPES, scanImportedSpecifiers } from "./rewrite.ts";
 import { canonicalKey, externalMatcher, type PackageSpecifier, parsePackageSpecifier } from "./specifiers.ts";
 
 export interface ScanOptions {
@@ -211,8 +215,15 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
   const missing: { specifier: string; importer: string }[] = [];
   const queue: [string, Context][] = [];
 
+  /**
+   * True while the import being handled asks for something other than a
+   * script (`with { type: "text" }`): a local file it names is data, which is
+   * neither parsed nor followed.
+   */
+  let data = false;
+
   const enqueue = (file: string, ctx: Context, specifier: string, importer: string) => {
-    if (!scriptFile(file)) {
+    if (data || !scriptFile(file)) {
       if (!existsSync(file)) missing.push({ specifier, importer });
       return;
     }
@@ -331,8 +342,14 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
     } catch (e) {
       throw new Error(`scanExtensionGraph: cannot parse ${file}: ${(e as Error).message}`);
     }
-    if (loader === "tsx" || loader === "jsx") specs = denoJsxImports(specs, source, file, ctx);
-    for (const spec of specs) handle(spec, file, ctx);
+    const jsx = loader === "tsx" || loader === "jsx";
+    if (jsx) specs = denoJsxImports(specs, source, file, ctx);
+    const types = importTypeAttributes(source, { jsx });
+    for (const spec of specs) {
+      data = NON_SCRIPT_TYPES.has(types.get(spec) ?? "");
+      handle(spec, file, ctx);
+    }
+    data = false;
   }
 
   const configs = new Set<string>();

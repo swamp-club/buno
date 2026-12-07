@@ -154,7 +154,9 @@ async function prepare(argv: string[], out: Out): Promise<number> {
   else {
     for (const s of result.specifiers) out.log(`${s} → ${result.aliases[s]}`);
     for (const r of result.remote) out.log(`${r} (remote, not installed)`);
-    out.log(result.installed ? `installed into ${result.cacheDir}` : `${result.cacheDir} is up to date`);
+    if (result.installed) out.log(`installed into ${result.cacheDir}`);
+    else if (values["no-install"]) out.log(`wrote the manifests in ${result.cacheDir} (bun install not run)`);
+    else out.log(`${result.cacheDir} is up to date`);
   }
   return 0;
 }

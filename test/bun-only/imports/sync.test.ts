@@ -241,6 +241,41 @@ describe("syncProject", () => {
     expect(read(tool)).toBe('{"exports":"./mod.ts","type":"module","name":"@fix/tool"}');
   });
 
+  test("a rewritten file keeps its indentation; a rewritten tsconfig.json with comments is a warning", async () => {
+    const dir = project();
+    const tabbed = '{\n\t"name": "tabbed",\n\t"scripts": {\n\t\t"start": "bun main.ts"\n\t}';
+    writeFileSync(join(dir, "package.json"), `${tabbed}\n}\n`);
+    const tsconfig = '{\n    // four spaces and a comment\n    "compilerOptions": { "strict": true }\n}\n';
+    writeFileSync(join(dir, "tsconfig.json"), tsconfig);
+    const r = await syncProject({ root: dir, tsconfig: true });
+    expect(r.changed).toContain(join(dir, "package.json"));
+    expect(read(join(dir, "package.json"))).toStartWith(`${tabbed},\n\t"`);
+    expect(read(join(dir, "tsconfig.json"))).toStartWith('{\n    "compilerOptions": {\n        "strict": true,');
+    const lost = `${join(dir, "tsconfig.json")}: its comments and trailing commas are not kept when sync rewrites it`;
+    expect(r.warnings).toContain(lost);
+    // Nothing to rewrite the second time: nothing to warn about.
+    expect((await syncProject({ root: dir, tsconfig: true })).warnings).not.toContain(lost);
+  });
+
+  test("a comment block above a tsconfig.json does not set its indentation", async () => {
+    const dir = project();
+    const tsconfig = '/*\n * Shared settings.\n */\n{\n    "compilerOptions": { "strict": true }\n}\n';
+    writeFileSync(join(dir, "tsconfig.json"), tsconfig);
+    await syncProject({ root: dir, tsconfig: true });
+    expect(read(join(dir, "tsconfig.json"))).toStartWith('{\n    "compilerOptions": {\n        "strict": true,');
+  });
+
+  test("a negated workspaces pattern covers no member", async () => {
+    const dir = project();
+    await syncProject({ root: dir, members: true });
+    const pkg = json(join(dir, "package.json"));
+    // It matches every path but the one it excludes; packages/tool still has to be listed.
+    const workspaces = ["packages/core", "!packages/legacy"];
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ ...pkg, workspaces }));
+    await syncProject({ root: dir, members: true });
+    expect(json(join(dir, "package.json")).workspaces).toEqual(["packages/core", "!packages/legacy", "packages/tool"]);
+  });
+
   test("check reports drift and writes nothing", async () => {
     const dir = project();
     const fresh = await syncProject({ root: dir, check: true });

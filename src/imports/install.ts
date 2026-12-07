@@ -28,6 +28,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { ensureBunfigScope, JSR_REGISTRY } from "./bunfig.ts";
 import { isRecord, readTextIfExists, runBun, stableJson, writeIfChanged } from "./files.ts";
@@ -137,8 +138,11 @@ function ageMs(path: string): number | undefined {
  * owner is gone when its pid is dead, or when it stopped refreshing the pid
  * file: that also covers a pid that is alive but not the owner (pid 1 in a
  * restarted container, our own pid reused after a crash, another host on a
- * shared volume). A missing or unreadable pid file (the owner is between
- * mkdir and write) counts by the lock directory's age.
+ * shared volume). A pid says nothing about a process on another host (the
+ * pid file's third field; a container has its own pid namespace too), so an
+ * owner there is judged by the heartbeat alone. A missing or unreadable pid
+ * file (the owner is between mkdir and write) counts by the lock directory's
+ * age.
  */
 function lockState(lock: string): { stale: boolean; content: string | undefined } {
   const pidFile = join(lock, "pid");
@@ -150,18 +154,20 @@ function lockState(lock: string): { stale: boolean; content: string | undefined 
     return { stale: age !== undefined && age > LOCK_STALE_MS, content: undefined };
   }
   const age = ageMs(pidFile) ?? 0;
-  const pid = Number(content.split(/\s/)[0]);
+  const [pidText, , host] = content.split(/\s+/);
+  const pid = Number(pidText);
   if (!Number.isInteger(pid) || pid <= 0) return { stale: age > LOCK_STALE_MS, content };
-  return { stale: !processAlive(pid) || age > LOCK_STALE_MS, content };
+  const sameHost = host === undefined || host === "" || host === hostname();
+  return { stale: (sameHost && !processAlive(pid)) || age > LOCK_STALE_MS, content };
 }
 
 /**
  * Removes the stale lock `lock` (judged on pid file `content`) unless
- * another waiter got there first. Waiters take over one at a time under a
- * second mkdir lock and re-check the lock under it, so a lock a faster
- * waiter has just re-created is never removed.
+ * another waiter got there first; true when it removed it. Waiters take over
+ * one at a time under a second mkdir lock and re-check the lock under it, so
+ * a lock a faster waiter has just re-created is never removed.
  */
-function takeOverStaleLock(lock: string, content: string | undefined): void {
+function takeOverStaleLock(lock: string, content: string | undefined): boolean {
   const guard = `${lock}.takeover`;
   try {
     mkdirSync(guard);
@@ -170,11 +176,13 @@ function takeOverStaleLock(lock: string, content: string | undefined): void {
     // A waiter that died inside the few milliseconds below leaves the guard behind.
     const age = ageMs(guard);
     if (age !== undefined && age > LOCK_STALE_MS) rmSync(guard, { recursive: true, force: true });
-    return;
+    return false;
   }
   try {
     const now = lockState(lock);
-    if (now.stale && now.content === content) rmSync(lock, { recursive: true, force: true });
+    if (!now.stale || now.content !== content) return false;
+    rmSync(lock, { recursive: true, force: true });
+    return true;
   } finally {
     rmSync(guard, { recursive: true, force: true });
   }
@@ -182,15 +190,15 @@ function takeOverStaleLock(lock: string, content: string | undefined): void {
 
 /**
  * Runs `task` holding the cross-process install lock of `cacheDir`: a
- * directory holding the owner's pid and a random id, whose mtime the owner
- * refreshes while it holds it. Stale locks are taken over (see `lockState`).
- * Callers in one process must be serialized already (`prepareExtensionDeps`
- * queues them per cache directory). Exported for tests.
+ * directory holding the owner's pid, a random id and its host name, whose
+ * mtime the owner refreshes while it holds it. Stale locks are taken over
+ * (see `lockState`). Callers in one process must be serialized already
+ * (`prepareExtensionDeps` queues them per cache directory). Exported for tests.
  */
 export async function withInstallLock<T>(cacheDir: string, timeoutMs: number, task: () => Promise<T>): Promise<T> {
   const lock = join(cacheDir, LOCK_DIR);
   const pidFile = join(lock, "pid");
-  const token = `${process.pid} ${randomUUID()}`;
+  const token = `${process.pid} ${randomUUID()} ${hostname()}`;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
@@ -201,10 +209,8 @@ export async function withInstallLock<T>(cacheDir: string, timeoutMs: number, ta
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }
     const state = lockState(lock);
-    if (state.stale) {
-      takeOverStaleLock(lock, state.content);
-      continue;
-    }
+    // Losing the takeover to another waiter is contention like any other: wait, do not spin.
+    if (state.stale && takeOverStaleLock(lock, state.content)) continue;
     if (Date.now() > deadline) throw new Error(`Timed out waiting for the install lock ${lock}`);
     await Bun.sleep(50);
   }
