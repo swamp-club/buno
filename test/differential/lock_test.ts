@@ -77,7 +77,9 @@ Deno.test("relocking converts; unlocking twice is fine; lengths are 0", withFile
     a.unlockSync();
     if (windows) assertStrictEquals(b.tryLockSync(true), true, "unlock releases both locks");
     b.unlockSync();
-    a.unlockSync();
+    // Unlocking again is a no-op with flock; Windows reports ERROR_NOT_LOCKED.
+    if (windows) assertThrows(() => a.unlockSync(), Error, "The segment is already unlocked. (os error 158)");
+    else a.unlockSync();
     assertEquals(
       [a.lock.length, a.lockSync.length, a.tryLock.length, a.tryLockSync.length, a.unlock.length, a.unlockSync.length],
       [0, 0, 0, 0, 0, 0],

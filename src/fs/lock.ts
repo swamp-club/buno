@@ -18,7 +18,7 @@
  *   on one handle stack rather than convert (Deno 2.9.8 on Windows: a
  *   shared lock taken while holding an exclusive one leaves it exclusive),
  *   so unlocking releases every lock the handle holds; unlocking an
- *   unlocked file is not an error.
+ *   unlocked file throws, as Rust's `File::unlock` does there.
  *
  * A blocking async `lock()` must not block the event loop: it retries the
  * non-blocking form with a capped backoff (1 ms doubling to 20 ms), so it
@@ -176,9 +176,12 @@ function windowsFfi(): Ffi {
     unlock(fd) {
       const h = handle(fd);
       const code = unlockHandle(h);
-      if (code !== 0 && code !== ERROR_NOT_LOCKED) throw winError(code);
+      // As Rust's File::unlock: unlocking an unlocked handle is an error on
+      // Windows (Deno 2.9.8: "The segment is already unlocked. (os error 158)").
+      if (code === ERROR_NOT_LOCKED) throw new Error("The segment is already unlocked. (os error 158)");
+      if (code !== 0) throw winError(code);
       // A handle can hold a shared and an exclusive lock at once; release both.
-      if (code === 0) unlockHandle(h);
+      unlockHandle(h);
     },
   };
 }
