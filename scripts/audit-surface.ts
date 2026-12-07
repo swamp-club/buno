@@ -131,12 +131,6 @@ const INTERNAL = "never: Deno runtime internals, not public API";
  * `*` matches by prefix.
  */
 const EXPECTED: Record<string, string> = {
-  // Not implemented yet: FFI.
-  "missing:dlopen": NOT_YET,
-  "missing:UnsafeCallback": NOT_YET,
-  "missing:UnsafePointer": NOT_YET,
-  "missing:UnsafePointerView": NOT_YET,
-  "missing:UnsafeFnPointer": NOT_YET,
   // Out of scope: unstable and legacy APIs.
   "missing:run": OUT_OF_SCOPE,
   "missing:Process": OUT_OF_SCOPE,

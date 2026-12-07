@@ -32,6 +32,7 @@ import { test } from "./test.ts";
 import { installFetchPatch, uninstallFetchPatch } from "./globals/fetch.ts";
 import { installWebSocketPatch, uninstallWebSocketPatch } from "./globals/websocket.ts";
 import { createHttpClient, HttpClient } from "./http/client.ts";
+import * as ffi from "./ffi/mod.ts";
 import { installTimerRegistry, refTimer, uninstallTimerRegistry, unrefTimer } from "./timers.ts";
 
 export type { DenoEnv } from "./env.ts";
@@ -238,6 +239,12 @@ export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace
   lazy(ns, "spawn", () => loadCommand().spawn);
   lazy(ns, "spawnAndWait", () => loadCommand().spawnAndWait);
   lazy(ns, "spawnAndWaitSync", () => loadCommand().spawnAndWaitSync);
+  // bun:ffi itself loads on first use (src/ffi/mod.ts requires it lazily).
+  data(ns, "dlopen", ffi.dlopen);
+  data(ns, "UnsafeCallback", ffi.UnsafeCallback);
+  data(ns, "UnsafePointer", ffi.UnsafePointer);
+  data(ns, "UnsafePointerView", ffi.UnsafePointerView);
+  data(ns, "UnsafeFnPointer", ffi.UnsafeFnPointer);
   data(ns, "umask", proc.umask);
   data(ns, "HttpClient", HttpClient);
   data(ns, "createHttpClient", createHttpClient);
@@ -355,6 +362,11 @@ export interface DenoNamespace {
   spawn: CommandModule["spawn"];
   spawnAndWait: CommandModule["spawnAndWait"];
   spawnAndWaitSync: CommandModule["spawnAndWaitSync"];
+  dlopen: typeof ffi.dlopen;
+  UnsafeCallback: typeof ffi.UnsafeCallback;
+  UnsafePointer: typeof ffi.UnsafePointer;
+  UnsafePointerView: typeof ffi.UnsafePointerView;
+  UnsafeFnPointer: typeof ffi.UnsafeFnPointer;
   umask: typeof proc.umask;
   HttpClient: typeof HttpClient;
   createHttpClient: typeof createHttpClient;
