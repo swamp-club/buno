@@ -42,7 +42,14 @@ bun run test:conformance      # upstream denoland/deno tests/unit (pinned tag) a
 bun run audit:surface         # Deno namespace shape on Deno vs. the shim
 bun run test:swamp-compat     # Swamp runtime contracts (+ extensions, given a ../swamp checkout)
 bun run spike                 # Bun assumption probes B1–B15 (scripts/bun-spike/)
+bun run bench [files|dirs]    # run Deno.bench files (the `deno bench` analog; --json, --filter)
 ```
+
+`Deno.bench` is a no-op under `bun test` and plain `bun`, as it is outside
+`deno bench`. `bun run bench` (`scripts/bench.ts`) enables it, imports the
+bench files and measures them with Deno's rules (warmup, `n`, `BenchContext`
+`start()`/`end()`, `only`, `ignore`, groups and baselines), printing Deno's
+table or, with `--json`, Deno's JSON schema.
 
 ## Testing strategy: how we know the shim is correct
 
@@ -130,8 +137,11 @@ Swamp, depends on:
 - **With a Swamp checkout** (`--swamp <dir>`, default `../swamp`): every
   extension is bundled with `deno bundle`, and each bundle is loaded and run
   under `bun --preload buno/polyfill`. The extensions' own test suites also run
-  on Bun, and their pass count must equal the count from `deno test`. Without a
-  checkout these steps are skipped (as in CI), unless you pass `--require`.
+  on Bun, and their pass count must equal the count from `deno test`. Swamp's
+  own `src/` tests whose imports buno's devDependencies can resolve (a few
+  hundred files) run on both `deno test` and `bun test`, compared test by test.
+  Without a checkout these steps are skipped (as in CI), unless you pass
+  `--require`.
 
 ### 5. Bun-only unit tests (`bun test`)
 
@@ -142,6 +152,10 @@ Swamp, depends on:
 - behavior where Deno's output isn't deterministic, such as `FsFile` sync/async
   call ordering, which Deno races
 - the test harness itself (JUnit parsing, manifest validation, triage)
+- `Deno.test` hook, retry, repeats and timeout failures and `only` runs, and
+  the `Deno.bench` runner against `deno bench --json`: fixtures in
+  `test/bun-only/fixtures/` that fail on purpose, run on both runtimes with
+  outcomes and messages compared
 
 ### 6. Bun assumption spike (`bun run spike`)
 
