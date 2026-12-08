@@ -12,8 +12,15 @@
  */
 
 import * as fs from "node:fs";
-import * as tty from "node:tty";
 import { BadResource, mapError, notATerminal } from "./errors.ts";
+
+// node:tty loads on first use, not at startup: alone it costs about 6 ms and
+// pulls in most of node:net (measured on Bun 1.4.5, Linux x64 and macOS
+// arm64; scripts/bench-startup.ts keeps it out of the startup graph).
+type Tty = typeof import("node:tty");
+let ttyModule: Tty | undefined;
+// A literal global `require()` so `bun build` (and `--compile`) bundles it.
+const tty = (): Tty => (ttyModule ??= require("node:tty") as Tty);
 
 const READ_CHUNK = 64 * 1024;
 
@@ -93,7 +100,7 @@ function writeFd(fd: number, buf: Uint8Array): Promise<number> {
 
 function isTerminalFd(fd: number): boolean {
   try {
-    return tty.isatty(fd);
+    return tty().isatty(fd);
   } catch {
     return false;
   }
@@ -335,7 +342,7 @@ function sizeOf(fd: number): { columns: number; rows: number } | undefined {
     if (fd === 2 && process.stderr.isTTY) return { columns: process.stderr.columns, rows: process.stderr.rows };
     // The stream holds a descriptor of its own (released by destroy(), which
     // leaves `fd` open); a fresh one per call also reads the current size.
-    const ws = new tty.WriteStream(fd);
+    const ws = new (tty().WriteStream)(fd);
     try {
       const [columns, rows] = ws.getWindowSize();
       return { columns, rows };

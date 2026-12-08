@@ -50,7 +50,6 @@
  */
 
 import type { Server, ServerWebSocket } from "bun";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { NotSupported } from "../errors.ts";
 // conn.ts imports node:net only as types, so this does not load it.
 import { lookupError, mapSocketError } from "../net/conn.ts";
@@ -65,6 +64,12 @@ import {
   socketMessage,
   socketPong,
 } from "./websocket.ts";
+
+// Required, not imported: `bun build` (and `--compile`) hoists the static
+// builtin imports of a lazily required module to the top of the bundle, so
+// node:async_hooks would load at startup; a require() stays inside the
+// module's lazy initializer (scripts/bench-startup.ts checks the bundle).
+const { AsyncLocalStorage } = require("node:async_hooks") as typeof import("node:async_hooks");
 
 export interface NetAddr {
   transport: "tcp" | "udp";

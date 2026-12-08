@@ -9,6 +9,11 @@ import { assert, assertEquals, assertRejects, assertStrictEquals, assertThrows, 
 
 const os = Deno.build.os;
 const posix = os !== "windows";
+// A variable both runtimes pass through unchanged. Not PATH: on Windows, once
+// Deno 2.9.8 has created %LOCALAPPDATA%\deno\node_compat_bin (any
+// `deno test` that touches Node compat does), Deno.env's PATH gains that
+// directory but the C runtime's copy, which getenv reads, does not.
+const ENV_PROBE = os === "windows" ? "SystemRoot" : "HOME";
 const LIBC = os === "windows" ? "ucrtbase.dll" : os === "darwin" ? "libSystem.B.dylib" : "libc.so.6";
 const LIBM = os === "linux" ? "libm.so.6" : LIBC;
 const cString = (s: string) => new TextEncoder().encode(`${s}\0`);
@@ -213,13 +218,13 @@ Deno.test("dlopen: pointer, function and buffer arguments", () => {
 Deno.test("dlopen: pointer objects are opaque", () => {
   const lib = openLibc();
   try {
-    const p = lib.symbols.getenv(cString("PATH"))!;
+    const p = lib.symbols.getenv(cString(ENV_PROBE))!;
     assertStrictEquals(typeof p, "object");
     assertStrictEquals(Object.getPrototypeOf(p), null);
     assertEquals(Reflect.ownKeys(p), []);
     assert(Object.isFrozen(p));
     assert(!Object.isExtensible(p));
-    assertStrictEquals(Deno.UnsafePointerView.getCString(p), Deno.env.get("PATH"));
+    assertStrictEquals(Deno.UnsafePointerView.getCString(p), Deno.env.get(ENV_PROBE));
   } finally {
     lib.close();
   }
@@ -383,8 +388,8 @@ Deno.test("nonblocking: returns a promise from a non-writable symbol", async () 
     assertStrictEquals(await p, 7);
     assertStrictEquals(await lib.symbols.llabs(-8n), 8n);
     assertStrictEquals(await lib.symbols.strlen(cString("abcdef")), 6n);
-    const ptr = await lib.symbols.getenv(cString("PATH"));
-    assertStrictEquals(Deno.UnsafePointerView.getCString(ptr), Deno.env.get("PATH"));
+    const ptr = await lib.symbols.getenv(cString(ENV_PROBE));
+    assertStrictEquals(Deno.UnsafePointerView.getCString(ptr), Deno.env.get(ENV_PROBE));
     await assertRejects(() => lib.symbols.abs("x"), TypeError, "Invalid FFI i32 type, expected integer");
     await assertRejects(() => lib.symbols.strlen(5), TypeError, "Invalid FFI buffer type");
   } finally {

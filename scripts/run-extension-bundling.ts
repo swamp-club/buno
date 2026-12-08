@@ -66,7 +66,10 @@ import {
   parsePackageSpecifier,
   prepareExtensionDeps,
 } from "../src/imports/mod.ts";
+import { removeBestEffort, removeRetrying } from "./lib/fs_retry.ts";
 import { type JUnitCase, parseJUnit } from "./lib/junit.ts";
+import { staticGraph } from "./lib/module_graph.ts";
+import { packAndInstall, resolveFrom } from "./lib/pack.ts";
 
 const repo = resolve(import.meta.dir, "..");
 const argv = process.argv.slice(2);
@@ -250,23 +253,66 @@ interface BundleRun {
   checks: { name: string; ok: boolean; detail?: string }[];
 }
 
-/** Runs a bundle exactly as run-swamp-compat.ts does. */
+let compiledHarness: Promise<string | undefined> | undefined;
+
+/**
+ * test/swamp-compat/run_bundle_standalone.ts built with `bun build --compile`
+ * (once; undefined if the build failed). Building never runs deno, so it is
+ * safe under the trap.
+ */
+function compiledBundleHarness(): Promise<string | undefined> {
+  return (compiledHarness ??= (async () => {
+    const exe = join(work, "bin", isWindows ? "run_bundle.exe" : "run_bundle");
+    mkdirSync(dirname(exe), { recursive: true });
+    try {
+      removeRetrying(exe); // a previous run's binary may still be locked on Windows
+    } catch (err) {
+      // Reported once; a rejection here would be rethrown at every bundle run.
+      check("compiled run_bundle harness builds", false, `could not remove the previous ${relative(repo, exe)}: ${err}`);
+      return undefined;
+    }
+    const r = await run(
+      [process.execPath, "build", "--compile", "test/swamp-compat/run_bundle_standalone.ts", "--outfile", exe],
+      repo,
+    );
+    return check("compiled run_bundle harness builds", r.code === 0 && existsSync(exe), tail(r)) ? exe : undefined;
+  })());
+}
+
+/**
+ * Runs a bundle as run-swamp-compat.ts does: under `bun --preload
+ * buno/polyfill` and inside the compiled harness, which must agree check by
+ * check (Deno is the reference there; it is trapped here).
+ */
 async function runSwampBundle(label: string, out: string, mode: Mode): Promise<void> {
-  const r = await run(
-    [process.execPath, "--preload", "buno/polyfill", "test/swamp-compat/run_bundle.ts", out, mode],
-    repo,
-  );
-  const result = lastJson(r.stdout) as BundleRun | undefined;
-  if (!result || !Array.isArray(result.checks)) {
-    check(`run_bundle ${label} (${mode})`, false, `no result (exit ${r.code}):\n${tail(r)}`);
-    return;
+  const exe = await compiledBundleHarness();
+  const runners: [string, string[]][] = [
+    ["bun", [process.execPath, "--preload", "buno/polyfill", "test/swamp-compat/run_bundle.ts", out, mode]],
+  ];
+  if (exe) runners.push(["compiled", [exe, out, mode]]);
+  const signatures: string[] = [];
+  for (const [runtime, cmd] of runners) {
+    const r = await run(cmd, repo);
+    const result = lastJson(r.stdout) as BundleRun | undefined;
+    if (!result || !Array.isArray(result.checks)) {
+      check(`run_bundle ${label} (${mode}) [${runtime}]`, false, `no result (exit ${r.code}):\n${tail(r)}`);
+      continue;
+    }
+    const failed = result.checks.filter((c) => !c.ok);
+    check(
+      `run_bundle ${label} (${mode}) [${runtime}]: ${result.checks.length - failed.length}/${result.checks.length} checks`,
+      result.ok && failed.length === 0 && r.code === 0,
+      failed.map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`).join("\n"),
+    );
+    signatures.push(result.checks.map((c) => `${c.ok ? "ok" : "FAILED"} ${c.name}`).join("; "));
   }
-  const failed = result.checks.filter((c) => !c.ok);
-  check(
-    `run_bundle ${label} (${mode}): ${result.checks.length - failed.length}/${result.checks.length} checks`,
-    result.ok && failed.length === 0 && r.code === 0,
-    failed.map((c) => `${c.name}${c.detail ? `: ${c.detail}` : ""}`).join("\n"),
-  );
+  if (signatures.length === runners.length && runners.length > 1) {
+    check(
+      `run_bundle ${label} (${mode}): compiled ran the same checks as bun`,
+      signatures.every((s) => s === signatures[0]),
+      signatures.join("\n"),
+    );
+  }
 }
 
 // 0. No deno -------------------------------------------------------------------
@@ -703,24 +749,16 @@ await startup();
 
 async function startup(): Promise<void> {
   section("startup: buno/polyfill without buno/imports");
+  // The full startup checks (builtins, require.cache, bundle, timing budget)
+  // are scripts/bench-startup.ts; this keeps the buno/imports split.
   const importsDir = join(repo, "src", "imports");
   const outside = [join(repo, "src", "imports.ts"), join(repo, "src", "cli.ts")];
-  const transpiler = new Bun.Transpiler({ loader: "ts" });
   for (const start of ["src/polyfill.ts", "src/index.ts"]) {
-    const seen = new Set<string>();
-    const stack = [join(repo, start)];
-    while (stack.length > 0) {
-      const file = stack.pop()!;
-      if (seen.has(file)) continue;
-      seen.add(file);
-      for (const imp of transpiler.scanImports(readFileSync(file, "utf8"))) {
-        // Relative script modules (JSON imports such as package.json have no imports).
-        if (imp.path.startsWith(".") && /\.[mc]?[jt]sx?$/.test(imp.path)) stack.push(resolve(dirname(file), imp.path));
-      }
-    }
-    const bad = [...seen].filter((f) => f.startsWith(importsDir + (isWindows ? "\\" : "/")) || outside.includes(f));
+    // Lazily required modules count too: they must not reach src/imports either.
+    const { modules } = staticGraph(join(repo, start), { followDeferred: true });
+    const bad = modules.filter((f) => f.startsWith(importsDir + (isWindows ? "\\" : "/")) || outside.includes(f));
     check(
-      `${start}: ${seen.size} modules in its static graph, none under src/imports`,
+      `${start}: ${modules.length} modules reachable, none under src/imports`,
       bad.length === 0,
       bad.join(", "),
     );
@@ -763,33 +801,19 @@ await consumer();
 async function consumer(): Promise<void> {
   section("external consumer (bun pm pack tarball)");
   const project = join(temp, "consumer");
-  mkdirSync(project, { recursive: true });
-  const pack = await run([process.execPath, "pm", "pack", "--destination", project, "--quiet"], repo);
-  const tarball = readdirSync(project).find((f) => f.endsWith(".tgz"));
-  if (!check(`bun pm pack: ${tarball ?? "no tarball"}`, pack.code === 0 && !!tarball, tail(pack))) return;
-  writeFileSync(
-    join(project, "package.json"),
-    JSON.stringify(
-      { name: "buno-consumer", private: true, type: "module", dependencies: { buno: `file:./${tarball}` } },
-      null,
-      2,
-    ),
-  );
-  writeFileSync(
-    join(project, "deno.json"),
-    JSON.stringify({ imports: { zod: "npm:zod@^4.1.0", "@std/path": "jsr:@std/path@^1.1.4" } }, null, 2),
-  );
-  const install = await run([process.execPath, "install", "--no-progress"], project);
-  if (!check("bun install", install.code === 0, tail(install))) return;
-  const modules = readdirSync(join(project, "node_modules")).filter((f) => !f.startsWith("."));
-  check(`zero runtime dependencies: node_modules holds ${modules.join(", ")}`, JSON.stringify(modules) === '["buno"]');
-  const resolved = (spec: string) => {
-    try {
-      return slash(relative(project, Bun.resolveSync(spec, project)));
-    } catch (e) {
-      return `error: ${(e as Error).message}`;
-    }
-  };
+  // Pack, install and the zero-dependency check: scripts/lib/pack.ts (shared
+  // with bun run test:package, which checks the package itself in depth).
+  const tarball = await packAndInstall({
+    repo,
+    project,
+    check,
+    run,
+    files: {
+      "deno.json": JSON.stringify({ imports: { zod: "npm:zod@^4.1.0", "@std/path": "jsr:@std/path@^1.1.4" } }, null, 2),
+    },
+  });
+  if (!tarball) return;
+  const resolved = (spec: string) => resolveFrom(project, spec);
   check(`buno/imports → ${resolved("buno/imports")}`, resolved("buno/imports") === "node_modules/buno/src/imports.ts");
   check(
     `buno/imports/api → ${resolved("buno/imports/api")}`,
@@ -907,7 +931,7 @@ if (swampExtensionTests) {
   console.log(`Swamp extension tests: ${swampExtensionTests.files} files, ${swampExtensionTests.passed} passed`);
 }
 if (keep) console.log(`kept ${temp}`);
-else rmSync(temp, { recursive: true, force: true });
+else removeBestEffort(temp);
 if (problems.length > 0) {
   console.log(`\n${problems.length} problem(s):`);
   for (const p of problems) console.log(`- ${p.split("\n")[0]}`);

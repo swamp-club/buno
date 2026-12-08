@@ -1,0 +1,21 @@
+{
+  // Type-checks consumer.ts against src/types/deno.d.ts the way a strict
+  // consumer would: @types/bun, skipLibCheck off (so the .d.ts itself is
+  // checked; the root tsconfig skips it), and noImplicitOverride. Run with `bunx tsc --noEmit -p test/types` (part of
+  // `bun run typecheck`). Excluded from the root tsconfig.
+  "compilerOptions": {
+    "lib": ["ESNext"],
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleDetection": "force",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": false,
+    "noImplicitOverride": true,
+    "noUncheckedIndexedAccess": true,
+    "noFallthroughCasesInSwitch": true,
+    "types": ["bun"]
+  },
+  "files": ["consumer.ts"]
+}

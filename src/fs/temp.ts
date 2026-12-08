@@ -9,7 +9,6 @@
  * so names are generated here and retried on `EEXIST`.
  */
 
-import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { sep } from "node:path";
@@ -42,11 +41,22 @@ function checkAffix(value: string | undefined, isSuffix: boolean): void {
   }
 }
 
+/**
+ * A random u64 from Web Crypto, not node:crypto: importing node:crypto at
+ * startup cost about 5 ms (measured on Bun 1.4.5, Linux x64; see
+ * scripts/bench-startup.ts).
+ */
+function randomU64(): bigint {
+  const word = new BigUint64Array(1);
+  crypto.getRandomValues(word);
+  return word[0]!;
+}
+
 function candidate(options: MakeTempOptions): string {
   checkAffix(options.prefix, false);
   checkAffix(options.suffix, true);
   const dir = options.dir === undefined ? tmpdir() : toPath(options.dir, "tmpdir");
-  const unique = randomBytes(8).readBigUInt64BE().toString(16);
+  const unique = randomU64().toString(16);
   const name = `${options.prefix ?? ""}${unique}${options.suffix ?? ""}`;
   if (dir === "") return name;
   return dir.endsWith(sep) || dir.endsWith("/") ? dir + name : dir + sep + name;

@@ -12,7 +12,8 @@
  *   (`core.propWritableLazyLoaded`).
  * - `pid`, `ppid`, `noColor`, `args`, `mainModule` are getters whose setter
  *   ignores the assignment (`core.propGetterOnly`). `Object.defineProperty`
- *   still redefines them (Swamp's tests redefine `Deno.args`).
+ *   still redefines them (Swamp's tests redefine `Deno.args`). A Worker's
+ *   namespace has no `mainModule`.
  * - `exitCode` is a non-enumerable, non-configurable accessor.
  * - `Deno.internal` is `Symbol("Deno.internal")` and `Deno[Deno.internal]`
  *   an empty object, so code destructuring it at load time still loads.
@@ -49,8 +50,10 @@ export interface InstallOptions {
   patchWebSocket?: boolean;
   /**
    * Wrap `globalThis.Worker` so new Workers preload the polyfill and have
-   * `Deno`, as Deno's do (default: true). Workers get the default install;
-   * not available inside `bun build --compile` executables.
+   * `Deno`, as Deno's do (default: true). Workers get the default install,
+   * with the process's `Deno.args` and `Deno.build.standalone`. Inside
+   * `bun build --compile` executables, without `workerPreload`, Workers get
+   * only those two (a Worker that imports `buno/polyfill` itself sees them).
    */
   patchWorker?: boolean;
   /**
@@ -263,7 +266,9 @@ export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace
   getterOnly(ns, "ppid", proc.getPpid);
   getterOnly(ns, "noColor", proc.getNoColor);
   getterOnly(ns, "args", proc.getArgs);
-  getterOnly(ns, "mainModule", proc.getMainModule);
+  // Deno 2.9.8 defines `mainModule` only on the main thread: in a Worker,
+  // `"mainModule" in Deno` is false.
+  if (Bun.isMainThread) getterOnly(ns, "mainModule", proc.getMainModule);
   Object.defineProperty(ns, "exitCode", {
     get: proc.getExitCode,
     set: proc.setExitCode,

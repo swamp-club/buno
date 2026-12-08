@@ -214,7 +214,7 @@ let underBunTest: boolean | undefined;
  * succeeds (registering a no-op) or throws a different message. Any other
  * outcome counts as the runner, which keeps the re-raise path.
  */
-function isUnderBunTest(): boolean {
+export function isUnderBunTest(): boolean {
   if (underBunTest !== undefined) return underBunTest;
   try {
     const mod = createRequire(import.meta.url)("bun:test") as { onTestFinished(fn: () => void): void };

@@ -34,11 +34,16 @@
  */
 
 import * as fs from "node:fs";
-import * as tty from "node:tty";
+import type { ReadStream } from "node:tty";
 import { BadResource, Interrupted, mapError, notATerminal } from "../errors.ts";
 import * as locks from "./lock.ts";
 import { openFd, openFdSync, openFlags, type OpenOptions, toPath, toSeconds } from "./_util.ts";
 import { coerceLen, type FileInfo, toFileInfo } from "./metadata.ts";
+
+// node:tty loads on first use, not at startup (see src/stdio.ts).
+type Tty = typeof import("node:tty");
+let ttyModule: Tty | undefined;
+const tty = (): Tty => (ttyModule ??= require("node:tty") as Tty);
 
 export const SeekMode = {
   0: "Start",
@@ -174,7 +179,7 @@ export class FsFile implements Disposable {
   #readable: ReadableStream<Uint8Array> | undefined;
   #writable: WritableStream<Uint8Array> | undefined;
   /** The terminal stream `setRaw` toggles; reused so `setRaw(false)` restores the mode it saved. */
-  #tty: tty.ReadStream | undefined;
+  #tty: ReadStream | undefined;
 
   constructor(fd: number, key?: symbol, append = false) {
     if (key !== fsFileConstructorKey) {
@@ -527,13 +532,16 @@ export class FsFile implements Disposable {
   #checkSeekable(fd: number): void {
     if (this.#lseekable === undefined) {
       let seekable = this.#seekable;
+      let regular = false;
       try {
         const st = fs.fstatSync(fd);
         if (st.isFIFO() || st.isSocket()) seekable = false;
+        regular = st.isFile();
       } catch {
         // An fstat failure is not a seek failure.
       }
-      this.#lseekable = seekable && !tty.isatty(fd);
+      // A regular file is never a terminal, so seeking one does not load node:tty.
+      this.#lseekable = seekable && (regular || !tty().isatty(fd));
     }
     if (!this.#lseekable || !this.#seekable) {
       throw mapError(Object.assign(new Error("ESPIPE: illegal seek, lseek"), { code: "ESPIPE", syscall: "lseek" }));
@@ -808,18 +816,18 @@ export class FsFile implements Disposable {
 
   isTerminal(): boolean {
     const fd = this.#check();
-    return tty.isatty(fd);
+    return tty().isatty(fd);
   }
 
   setRaw(mode: boolean, _options?: { cbreak?: boolean }): void {
     const fd = this.#check();
-    if (!tty.isatty(fd)) {
+    if (!tty().isatty(fd)) {
       throw notATerminal();
     }
     // A fresh tty.ReadStream starts in normal mode, so `setRawMode(false)` on
     // a new one is a no-op and would leave the terminal raw. The stream uses
     // `fd` itself (destroy() would close it), so it is never destroyed here.
-    this.#tty ??= new tty.ReadStream(fd);
+    this.#tty ??= new (tty().ReadStream)(fd);
     this.#tty.setRawMode(!!mode);
   }
 

@@ -1,0 +1,45 @@
+{
+  "$comment": [
+    "Startup budget for scripts/bench-startup.ts (bun run bench:startup).",
+    "modules: maximum number of buno modules in each entry's static import graph (28 when set; 2 spare). Raise it only on purpose.",
+    "platforms: keyed ${process.platform}-${process.arch}; recorded with --record (p25 of 40 paired rounds of bun -e 0 vs bun --preload ./src/polyfill.ts -e 0).",
+    "maxOverheadMs = ceil(max(3 x recordedOverheadMs, recordedOverheadMs + 20)), headroom for slower CI runners. The timing gate applies only with --check under CI=true or --check-timing.",
+    "linux-x64: local machine; darwin-arm64: cube (M1 Max); win32-x64: Windows 11 VM (dockurr/windows under KVM, shared with other jobs)."
+  ],
+  "modules": {
+    "src/polyfill.ts": 30,
+    "src/index.ts": 30
+  },
+  "platforms": {
+    "darwin-arm64": {
+      "bun": "1.4.5",
+      "recordedOverheadMs": 8.3,
+      "recordedMedianOverheadMs": 8.4,
+      "recordedBaselineMs": 6.3,
+      "recordedPolyfillMs": 14.8,
+      "maxOverheadMs": 29,
+      "recordedAt": "2026-12-08",
+      "machine": "Apple M1 Max (darwin-arm64)"
+    },
+    "linux-x64": {
+      "bun": "1.4.5",
+      "recordedOverheadMs": 8.2,
+      "recordedMedianOverheadMs": 9.4,
+      "recordedBaselineMs": 4.5,
+      "recordedPolyfillMs": 13.8,
+      "maxOverheadMs": 29,
+      "recordedAt": "2026-12-08",
+      "machine": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (linux-x64)"
+    },
+    "win32-x64": {
+      "bun": "1.4.5",
+      "recordedOverheadMs": 14.5,
+      "recordedMedianOverheadMs": 15.2,
+      "recordedBaselineMs": 14.4,
+      "recordedPolyfillMs": 29.5,
+      "maxOverheadMs": 44,
+      "recordedAt": "2026-12-08",
+      "machine": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (win32-x64)"
+    }
+  }
+}

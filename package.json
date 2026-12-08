@@ -9,22 +9,38 @@
   "exports": {
     ".": "./src/index.ts",
     "./polyfill": "./src/polyfill.ts",
+    "./types": {
+      "types": "./src/types/deno.d.ts"
+    },
     "./imports": "./src/imports.ts",
-    "./imports/api": "./src/imports/mod.ts"
+    "./imports/api": "./src/imports/mod.ts",
+    "./package.json": "./package.json"
   },
   "bin": {
     "buno": "./src/cli.ts"
   },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "bun test",
     "test:differential": "bun scripts/run-differential-tests.ts",
     "test:conformance": "bun scripts/run-deno-conformance.ts",
-    "typecheck": "bunx tsc --noEmit",
+    "typecheck": "bunx tsc --noEmit && bunx tsc --noEmit -p test/types",
     "spike": "bun scripts/bun-spike/run-all.ts",
     "test:swamp-compat": "bun scripts/run-swamp-compat.ts",
+    "test:swamp-deps": "bun scripts/run-swamp-deps.ts",
     "test:extension-bundling": "bun scripts/run-extension-bundling.ts",
     "audit:surface": "bun scripts/audit-surface.ts",
-    "bench": "bun scripts/bench.ts"
+    "types:extract": "bun scripts/extract-deno-types.ts",
+    "types:check": "bun scripts/extract-deno-types.ts --check",
+    "bench": "bun scripts/bench.ts",
+    "bench:startup": "bun scripts/bench-startup.ts",
+    "test:package": "bun scripts/run-package-consumer.ts",
+    "docs:readme": "bun scripts/generate-readme.ts",
+    "docs:readme:check": "bun scripts/generate-readme.ts --check"
   },
   "devDependencies": {
     "@std/assert": "npm:@jsr/std__assert@1.0.19",

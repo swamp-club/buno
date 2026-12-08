@@ -12,22 +12,70 @@ import { existsSync, readFileSync } from "node:fs";
 import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import { mapError, NotFound, NotSupported, pathFromURL } from "./errors.ts";
-import { dispatchUnloadOnce } from "./globals/events.ts";
+import { dispatchUnloadOnce, isUnderBunTest } from "./globals/events.ts";
 
 const isWindows = process.platform === "win32";
 
 // ---------------------------------------------------------------------------
 // args, cwd, chdir, exit, exitCode, pid, ppid, execPath, mainModule
 
+/**
+ * What a Worker inherits from the thread that started it. Measured on Deno
+ * 2.9.8 (Linux, from source and `deno compile`): a Worker's `Deno.args` is
+ * the process's command-line arguments (not the main thread's possibly
+ * shifted array; nested Workers alike), `Deno.build.standalone` is the
+ * process's, and its namespace has no `mainModule`. The same holds for a
+ * node:worker_threads Worker (eval and nested ones too). Bun runs a Worker as
+ * `[bun, <worker URL>]` with `Bun.main` the worker's URL (a `blob:` URL for
+ * Swamp's Blob Workers, and for an eval worker_threads Worker in a compiled
+ * binary), so for Workers created through `globalThis.Worker` buno's Worker
+ * patch (src/globals/worker.ts) preloads a `data:` module that defines the
+ * state under a registered symbol, ahead of anything else. The symbol stays
+ * in place: a second copy of buno in the same Worker (an entry point that
+ * bundles its own) reads it too.
+ *
+ * node:worker_threads threads inherit nothing: buno installs no `Deno` there
+ * (Deno does), and a thread that imports `buno/polyfill` itself gets Bun's
+ * own `[]` for `Deno.args` (Deno: the process's arguments). Carrying the
+ * state there would need node:worker_threads loaded at every startup (see
+ * src/globals/worker.ts); it is a documented known difference.
+ */
+export interface WorkerLaunchState {
+  args: string[];
+  standalone: boolean;
+}
+
+export const WORKER_STATE_KEY = "buno.workerState";
+
+function inheritedState(): WorkerLaunchState | undefined {
+  if (Bun.isMainThread) return undefined;
+  const s = (globalThis as Record<symbol, unknown>)[Symbol.for(WORKER_STATE_KEY)] as
+    | Partial<WorkerLaunchState>
+    | undefined;
+  if (!s || !Array.isArray(s.args) || typeof s.standalone !== "boolean") return undefined;
+  return { args: s.args.map(String), standalone: s.standalone };
+}
+
+let launch: WorkerLaunchState | undefined;
+
+/** This thread's launch state, read once: inherited in a Worker, else Bun's own. */
+export function launchState(): WorkerLaunchState {
+  return (launch ??= inheritedState() ?? { args: Bun.argv.slice(2), standalone: ownStandalone() });
+}
+
 let args: string[] | undefined;
 
 /**
  * `Deno.args`: script arguments. In a compiled binary argv[0] is "bun" and
  * argv[1] the virtual entry (B8). One array for the whole process, as in Deno
- * (`Deno.args === Deno.args`, and `Deno.args.shift()` persists).
+ * (`Deno.args === Deno.args`, and `Deno.args.shift()` persists). In a Worker
+ * it is the thread's own copy of the process's launch arguments (see
+ * `WorkerLaunchState`): changes made on one thread reach neither the others
+ * nor Workers started later, as in Deno. A thread that inherited nothing
+ * (buno's Worker patch not installed) gets Bun's own argv, `[]`.
  */
 export function getArgs(): string[] {
-  return (args ??= Bun.argv.slice(2));
+  return (args ??= [...launchState().args]);
 }
 
 export function cwd(): string {
@@ -64,16 +112,45 @@ export function setExitCode(value: unknown): void {
 }
 
 /**
+ * Bun's native `process.reallyExit`, captured when buno loads, before
+ * libraries wrap it (signal-exit, used by ink and restore-cursor, replaces
+ * it to run its exit hooks).
+ */
+const reallyExit = process.reallyExit.bind(process);
+
+/**
  * `Deno.exit(code?)`: sets the exit code when given a number (so `unload`
  * listeners can read and override it), otherwise uses `Deno.exitCode`;
  * dispatches `unload` once; then exits.
+ *
+ * Like Deno, it does not run node:process `exit` listeners (measured on Deno
+ * 2.9.8, Linux, macOS and Windows 11: `process.on("exit")` runs on
+ * `process.exit()` and at a natural exit, never on `Deno.exit()`), so
+ * signal-exit's hooks do not run either (restore-cursor's cursor-show write,
+ * found by scripts/run-swamp-deps.ts). Bun's `process.exit()` emits `exit`, so
+ * the main thread ends through the captured native `reallyExit`, which does
+ * not. Under `bun test` (the runner owns the exit) and in a Worker,
+ * `process.exit()` stays.
+ *
+ * Known difference, kept: `reallyExit`, like Bun's `process.exit()`, drops
+ * `process.stdout.write` / `process.stderr.write` data still queued for a
+ * pipe. Measured on Bun 1.4.5 (Linux) with a 2 MB `process.stdout.write`
+ * then `Deno.exit(3)` into a slow reader: 65536 bytes arrive (the same with
+ * plain `process.exit(3)`), Deno 2.9.8 delivers all 2000001, because its
+ * node:process stdout/stderr writes are synchronous. `console.log` and
+ * `Deno.stdout.writeSync` deliver everything on both. The queued bytes sit
+ * in Bun's native sink (`writableLength` stays 0, `flush` is no method), so
+ * nothing here can drain them; write large output with
+ * `Deno.stdout.writeSync` (or `console.log`) before `Deno.exit`.
  */
 export function exit(code?: number): never {
   // Deno's op takes an i32, so a fractional code is truncated, not rejected.
   if (typeof code === "number") process.exitCode = code | 0;
   dispatchUnloadOnce();
   // Read after `unload`: a listener may have changed Deno.exitCode.
-  process.exit(getExitCode());
+  const final = getExitCode();
+  if (Bun.isMainThread && !isUnderBunTest()) reallyExit(final);
+  process.exit(final);
 }
 
 export function getPid(): number {
@@ -88,9 +165,15 @@ export function execPath(): string {
   return process.execPath;
 }
 
+/**
+ * `Deno.mainModule`, main thread only: Deno's Worker namespace has no
+ * `mainModule` (src/deno.ts leaves it out there), and in a Worker `Bun.main`
+ * is the worker's own URL.
+ */
 export function getMainModule(): string {
   const main = Bun.main;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(main)) return main;
+  // A URL scheme of two or more characters (`C:\...` is a Windows path).
+  if (/^[a-z][a-z0-9+.-]+:/i.test(main)) return main;
   return pathToFileURL(main).href;
 }
 
@@ -441,9 +524,17 @@ function isMusl(): boolean {
 }
 
 /** True inside a `bun build --compile` binary (B8: the entry lives under /$bunfs/ or B:\~BUN\). */
-export function isStandalone(): boolean {
+function ownStandalone(): boolean {
   const main = Bun.main ?? "";
   return main.startsWith("/$bunfs/") || /^[A-Za-z]:[\\/]~BUN[\\/]/.test(main);
+}
+
+/**
+ * `Deno.build.standalone`. A Worker inherits the process's: a Blob Worker in
+ * a compiled binary has a `blob:` `Bun.main`, not a `/$bunfs/` path.
+ */
+export function isStandalone(): boolean {
+  return launchState().standalone;
 }
 
 /** `Deno.build`, in Deno's key order (`env` is present but `undefined` on macOS). */

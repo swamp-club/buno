@@ -14,6 +14,7 @@
 import * as fs from "node:fs";
 import { Busy, mapError } from "../errors.ts";
 import { async, isWindows, sync, toPath, toPathPair } from "./_util.ts";
+import { posixRename } from "./win_rename.ts";
 
 export interface MkdirOptions {
   recursive?: boolean;
@@ -111,6 +112,22 @@ function windowsDirRename(err: unknown, from: string, to: string): unknown {
   }
 }
 
+/**
+ * Rust's fallback for a Windows rename that `MoveFileExW` refused with
+ * ERROR_ACCESS_DENIED (EPERM from libuv): `FileRenameInfoEx` with POSIX
+ * semantics (src/fs/win_rename.ts). `"ok"` if it renamed, an ENOTEMPTY error
+ * if the target is a non-empty directory, `undefined` to keep the original
+ * error.
+ */
+function windowsPosixRename(err: unknown, from: string, to: string): "ok" | Error | undefined {
+  const code = (err as { code?: string } | null)?.code;
+  if (!isWindows || (code !== "EPERM" && code !== "EACCES")) return undefined;
+  const r = posixRename(from, to);
+  if (r === "ok") return "ok";
+  if (r === "not-empty") return Object.assign(new Error("ENOTEMPTY"), { code: "ENOTEMPTY" });
+  return undefined;
+}
+
 /** The retried rename failed too (the EPERM had another cause): puts back the empty target it removed. */
 function restoreRenameTarget(to: string): void {
   try {
@@ -126,6 +143,9 @@ export function renameSync(oldpath: string | URL, newpath: string | URL): void {
     try {
       fs.renameSync(from, to);
     } catch (err) {
+      const posix = windowsPosixRename(err, from, to);
+      if (posix === "ok") return;
+      if (posix) throw posix;
       const instead = windowsDirRename(err, from, to);
       if (instead !== "retry") throw instead ?? err;
       try {
@@ -144,6 +164,9 @@ export async function rename(oldpath: string | URL, newpath: string | URL): Prom
     try {
       await fs.promises.rename(from, to);
     } catch (err) {
+      const posix = windowsPosixRename(err, from, to);
+      if (posix === "ok") return;
+      if (posix) throw posix;
       const instead = windowsDirRename(err, from, to);
       if (instead !== "retry") throw instead ?? err;
       try {

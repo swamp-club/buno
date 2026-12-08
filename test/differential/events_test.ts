@@ -3,7 +3,7 @@
 // Deno.exit). Each case runs in a child process.
 
 import { assert, assertEquals, assertStrictEquals } from "./_assert.ts";
-import { runScript } from "./_child.ts";
+import { runChild, runScript } from "./_child.ts";
 
 Deno.test("PromiseRejectionEvent exists and carries promise and reason", () => {
   const promise = Promise.resolve();
@@ -23,6 +23,33 @@ Deno.test("unload fires on Deno.exit()", async () => {
     console.log("not reached");
   `);
   assertEquals([r.code, r.stdout], [3, "before\nunload\n"]);
+});
+
+// signal-exit (ink, restore-cursor) hooks process "exit" and wraps
+// process.reallyExit; neither runs on Deno.exit(), only on process.exit()
+// and at a natural exit. Found by scripts/run-swamp-deps.ts: restore-cursor
+// wrote an extra cursor-show code when ink's output ended in Deno.exit().
+Deno.test("Deno.exit() runs unload, not process \"exit\" listeners or a wrapped reallyExit", async () => {
+  const script = `
+    import process from "node:process";
+    const reallyExit = process.reallyExit;
+    process.reallyExit = (code) => { console.log("wrapped reallyExit", code); reallyExit.call(process, code); };
+    process.on("exit", (code) => console.log("exit event", code));
+    addEventListener("unload", () => console.log("unload"));
+    if (Deno.args[0] === "deno") Deno.exit(4);
+    else if (Deno.args[0] === "process") process.exit(5);
+  `;
+  const viaDeno = await runChild(script, { args: ["deno"] });
+  assertEquals([viaDeno.code, viaDeno.stdout], [4, "unload\n"]);
+  // process.exit() and a natural exit run all three. (The order differs:
+  // Deno dispatches unload last on process.exit(), buno first.)
+  const viaProcess = await runChild(script, { args: ["process"] });
+  assertEquals(
+    [viaProcess.code, viaProcess.stdout.trim().split("\n").sort()],
+    [5, ["exit event 5", "unload", "wrapped reallyExit 5"]],
+  );
+  const natural = await runChild(script);
+  assertEquals([natural.code, natural.stdout], [0, "unload\nexit event 0\n"]);
 });
 
 Deno.test("beforeunload then unload fire on natural exit", async () => {

@@ -14,6 +14,7 @@
     "skipLibCheck": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
     "types": [
       "bun"
     ]
@@ -28,6 +29,7 @@
     "test/differential/**",
     "test/parity/**",
     "test/swamp-compat/**",
-    "test/bun-only/fixtures/**"
+    "test/bun-only/fixtures/**",
+    "test/types/**"
   ]
 }

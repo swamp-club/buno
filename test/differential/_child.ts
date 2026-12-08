@@ -24,12 +24,15 @@ export async function runScript(
   source: string,
   env: Record<string, string> = {},
   denoFlags: string[] = [],
+  scriptArgs: string[] = [],
 ): Promise<ChildResult> {
   const dir = await Deno.makeTempDir({ prefix: "buno_diff_" });
   const file = `${dir}/script.ts`;
   try {
     await Deno.writeTextFile(file, source);
-    const args = isBun ? ["--preload", polyfill, file] : ["run", "-A", "--quiet", ...denoFlags, file];
+    const args = isBun
+      ? ["--preload", polyfill, file, ...scriptArgs]
+      : ["run", "-A", "--quiet", ...denoFlags, file, ...scriptArgs];
     const out = await new Deno.Command(Deno.execPath(), {
       args,
       env: { NO_COLOR: "1", ...env },
@@ -42,6 +45,60 @@ export async function runScript(
       stderr: dec.decode(out.stderr),
     };
   } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+export interface RunChildOptions {
+  /** Script arguments (Deno.args). */
+  args?: string[];
+  /** Added to the environment (NO_COLOR=1 unless `unset` names it). */
+  env?: Record<string, string>;
+  /** Variables removed from the inherited environment. */
+  unset?: string[];
+  /** Kills the child after this long (`timedOut` is then true). */
+  timeoutMs?: number;
+}
+
+/**
+ * Like runScript(), with script arguments, a controlled environment, stdin
+ * closed (so no stream is a terminal) and a timeout for processes that
+ * might not end on their own.
+ */
+export async function runChild(
+  source: string,
+  options: RunChildOptions = {},
+): Promise<ChildResult & { timedOut: boolean }> {
+  const dir = await Deno.makeTempDir({ prefix: "buno_diff_" });
+  const file = `${dir}/script.ts`;
+  const env: Record<string, string> = { ...Deno.env.toObject(), NO_COLOR: "1", ...options.env };
+  for (const k of options.unset ?? []) delete env[k];
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, options.timeoutMs ?? 30_000);
+  try {
+    await Deno.writeTextFile(file, source);
+    const args = isBun ? ["--preload", polyfill, file] : ["run", "-A", "--quiet", file];
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: [...args, ...(options.args ?? [])],
+      env,
+      clearEnv: true,
+      stdin: "null",
+      signal: ac.signal,
+    }).output();
+    const dec = new TextDecoder();
+    return {
+      code: out.code,
+      signal: out.signal,
+      stdout: dec.decode(out.stdout),
+      stderr: dec.decode(out.stderr),
+      timedOut,
+    };
+  } finally {
+    clearTimeout(timer);
     await Deno.remove(dir, { recursive: true });
   }
 }

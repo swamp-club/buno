@@ -11,25 +11,51 @@
  *
  * Workers get the default installation: options given to
  * `installDenoGlobal()` on the main thread (a version or permissions
- * override, patch flags) do not carry over.
+ * override, patch flags) do not carry over. What Deno does carry over is
+ * the process's state: a Worker's `Deno.args` are the command-line
+ * arguments and `Deno.build.standalone` the process's (measured on Deno
+ * 2.9.8, from source and `deno compile`). Bun starts a Worker as
+ * `[bun, <worker URL>]`, so for Workers created through `globalThis.Worker`
+ * the patch first preloads a small `data:` module holding that state
+ * (`WorkerLaunchState` in src/process.ts). Measured on Bun 1.4.5: base64
+ * `data:` preloads run, in order, from source and inside `--compile`
+ * executables; a `blob:` preload fails with "preload not found".
+ *
+ * node:worker_threads Workers are not wrapped: Bun snapshots the ESM
+ * bindings of `node:worker_threads` when a graph importing it is linked, so
+ * a wrapper would miss `import { Worker }` in the program that imports
+ * `buno/polyfill`. They get no `Deno` from buno (Deno gives them one), and a
+ * thread that imports `buno/polyfill` itself inherits no launch state:
+ * there `Deno.args` is `[]`, where Deno 2.9.8 gives the process's arguments.
+ * Bun would copy node:worker_threads environment data into such threads,
+ * but setting it means loading node:worker_threads on every startup, about
+ * 1 ms (median of 200 paired `bun --preload ./src/polyfill.ts -e 0` runs on
+ * an M1 Max, measured), too much for a case Swamp and its dependencies do
+ * not have. Documented in the README's known differences instead.
  *
  * Inside a `bun build` bundle or `--compile` executable the polyfill is
  * bundled rather than a file Bun can preload (Bun throws when constructing a
- * Worker with a missing preload), so there the patch is installed only when
- * the caller names an on-disk polyfill
- * (`installDenoGlobal({ workerPreload })`); otherwise a Worker that needs
- * `Deno` imports `buno/polyfill` itself.
+ * Worker with a missing preload), so there Workers get `Deno` only when the
+ * caller names an on-disk polyfill (`installDenoGlobal({ workerPreload })`);
+ * otherwise a Worker that needs `Deno` imports `buno/polyfill` itself, and
+ * the patch still hands it the launch state.
  */
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { launchState, WORKER_STATE_KEY } from "../process.ts";
 
 /** Bun's own Worker, captured before any patch (buno's FFI pool uses it directly). */
 export const BunWorker: typeof Worker = globalThis.Worker;
 
 type WorkerOptionsWithPreload = WorkerOptions & { preload?: string | string[] };
 
-let installed: { previous: PropertyDescriptor | undefined; patched: typeof Worker } | undefined;
+let installed:
+  | {
+    previous: PropertyDescriptor | undefined;
+    patched: typeof Worker;
+  }
+  | undefined;
 
 function polyfillPath(): string | undefined {
   try {
@@ -46,11 +72,22 @@ function polyfillPath(): string | undefined {
   }
 }
 
-function makeWorker(native: typeof Worker, preload: string): typeof Worker {
+let statePreload: string | undefined;
+
+/** The `data:` module that defines this thread's launch state in a new Worker. */
+function launchStatePreload(): string {
+  if (statePreload) return statePreload;
+  const source = `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(WORKER_STATE_KEY)}), ` +
+    `{ value: Object.freeze(${JSON.stringify(launchState())}), configurable: true });`;
+  return (statePreload = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+}
+
+function makeWorker(native: typeof Worker, polyfill: string | undefined): typeof Worker {
+  const ours = polyfill === undefined ? [launchStatePreload()] : [launchStatePreload(), polyfill];
   const withPreload = (options: unknown): WorkerOptionsWithPreload => {
     const opts = (options && typeof options === "object" ? options : {}) as WorkerOptionsWithPreload;
     const given = opts.preload === undefined ? [] : Array.isArray(opts.preload) ? opts.preload : [opts.preload];
-    return { ...opts, preload: [preload, ...given.filter((p) => p !== preload)] };
+    return { ...opts, preload: [...ours, ...given.filter((p) => !ours.includes(p))] };
   };
   // A subclass keeps `instanceof Worker`, the prototype's methods and events.
   const Patched = class Worker extends native {
@@ -62,14 +99,14 @@ function makeWorker(native: typeof Worker, preload: string): typeof Worker {
 }
 
 /**
- * `true` if Workers created from now on get `Deno`. `preload` replaces the
- * polyfill's own file, which a compiled executable does not have.
+ * Wraps `Worker`; `true` once installed. `preload` replaces the polyfill's
+ * own file, which a compiled executable does not have; without either,
+ * Workers get only the launch state, not `Deno`.
  */
 export function installWorkerPatch(preload: string | undefined = polyfillPath()): boolean {
   if (installed) return true;
   const g = globalThis as { Worker?: typeof Worker };
   if (typeof g.Worker !== "function") return false;
-  if (!preload) return false;
   const previous = Object.getOwnPropertyDescriptor(g, "Worker");
   const patched = makeWorker(g.Worker, preload);
   Object.defineProperty(g, "Worker", {

@@ -16,7 +16,12 @@
  *     out), any entry naming a test that no longer exists, and any file that
  *     crashes or exceeds its time limit.
  *  5. Prints a per-subsystem scorecard and writes it to
- *     `.cache/conformance/scorecard.{json,md}`.
+ *     `.cache/conformance/scorecard.{json,md}` (table and checks in
+ *     scripts/lib/scorecard.ts). The JSON's `meta` also records whether the
+ *     run was complete, its failure count, the manifest's SHA-256, and (in
+ *     `runtime`) the Bun version and platform, which
+ *     scripts/generate-readme.ts checks before quoting the scorecard in the
+ *     README.
  *
  * Usage:
  *   bun scripts/run-deno-conformance.ts [options]
@@ -35,6 +40,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Manifest, ruleFor, type TestRule, validateManifest } from "../conformance/manifest.ts";
 import { parseJUnit } from "./lib/junit.ts";
+import {
+  manifestDigest,
+  type Outcome,
+  renderScoreTable,
+  scorecard,
+  type ScorecardHeader,
+  scorecardHeader,
+  scorecardMeta,
+  type SubsystemScore,
+} from "./lib/scorecard.ts";
 import { triageFile } from "./lib/triage.ts";
 
 const repo = resolve(import.meta.dir, "..");
@@ -46,7 +61,8 @@ const flag = (n: string) => argv.includes(n);
 const options = (n: string) => argv.flatMap((a, i) => (a === n && argv[i + 1] ? [argv[i + 1]!] : []));
 const option = (n: string) => options(n)[0];
 
-const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Manifest;
+const manifestText = readFileSync(manifestPath, "utf8");
+const manifest = JSON.parse(manifestText) as Manifest;
 const cacheRoot = join(repo, ".cache", "deno", manifest.deno);
 const exe = process.platform === "win32" ? ".exe" : "";
 const launcher = join(cacheRoot, "bin", `deno${exe}`);
@@ -95,8 +111,6 @@ function buildLauncher(): void {
     "--outfile", launcher,
   ], repo, true);
 }
-
-type Outcome = "passed" | "expected-fail" | "skipped" | "failed";
 
 interface TestResult {
   file: string;
@@ -257,65 +271,14 @@ function tail(s: string, lines = 30): string {
   return s.trim().split("\n").slice(-lines).map((l) => `      ${l}`).join("\n");
 }
 
-interface SubsystemScore {
-  subsystem: string;
-  files: number;
-  passed: number;
-  expectedFail: Record<string, number>;
-  skipped: Record<string, number>;
-  failed: number;
-  total: number;
-}
-
-function scorecard(results: FileResult[]): SubsystemScore[] {
-  const by = new Map<string, SubsystemScore>();
-  for (const f of results) {
-    let s = by.get(f.subsystem);
-    if (!s) {
-      s = { subsystem: f.subsystem, files: 0, passed: 0, expectedFail: {}, skipped: {}, failed: 0, total: 0 };
-      by.set(f.subsystem, s);
-    }
-    s.files++;
-    for (const t of f.tests) {
-      s.total++;
-      if (t.outcome === "passed") s.passed++;
-      else if (t.outcome === "failed") s.failed++;
-      else if (t.outcome === "expected-fail") s.expectedFail[t.tag!] = (s.expectedFail[t.tag!] ?? 0) + 1;
-      else s.skipped[t.tag ?? "untagged"] = (s.skipped[t.tag ?? "untagged"] ?? 0) + 1;
-    }
-  }
-  return [...by.values()].sort((a, b) => a.subsystem.localeCompare(b.subsystem));
-}
-
-function fmtTags(r: Record<string, number>): string {
-  const e = Object.entries(r);
-  if (!e.length) return "0";
-  const n = e.reduce((a, [, v]) => a + v, 0);
-  return `${n} (${e.map(([k, v]) => `${k} ${v}`).join(", ")})`;
-}
-
-function renderMarkdown(scores: SubsystemScore[], meta: Record<string, string>): string {
+function renderMarkdown(scores: SubsystemScore[], meta: ScorecardHeader): string {
   const lines = [
     `# buno upstream Deno conformance scorecard`,
     "",
     ...Object.entries(meta).map(([k, v]) => `- **${k}:** ${v}`),
     "",
-    "| Subsystem | Files | Passed | Expected-fail by tag | Skipped by tag | Failed | Total | Score |",
-    "|---|---|---|---|---|---|---|---|",
+    ...renderScoreTable(scores),
   ];
-  const sum = { files: 0, passed: 0, failed: 0, total: 0, xf: {} as Record<string, number>, sk: {} as Record<string, number> };
-  for (const s of scores) {
-    const pct = s.total ? ((100 * s.passed) / s.total).toFixed(1) : "0.0";
-    lines.push(`| ${s.subsystem} | ${s.files} | ${s.passed} | ${fmtTags(s.expectedFail)} | ${fmtTags(s.skipped)} | ${s.failed} | ${s.total} | ${pct}% |`);
-    sum.files += s.files;
-    sum.passed += s.passed;
-    sum.failed += s.failed;
-    sum.total += s.total;
-    for (const [k, v] of Object.entries(s.expectedFail)) sum.xf[k] = (sum.xf[k] ?? 0) + v;
-    for (const [k, v] of Object.entries(s.skipped)) sum.sk[k] = (sum.sk[k] ?? 0) + v;
-  }
-  const pct = sum.total ? ((100 * sum.passed) / sum.total).toFixed(1) : "0.0";
-  lines.push(`| **all** | ${sum.files} | ${sum.passed} | ${fmtTags(sum.xf)} | ${fmtTags(sum.sk)} | ${sum.failed} | ${sum.total} | ${pct}% |`);
   return lines.join("\n") + "\n";
 }
 
@@ -373,20 +336,23 @@ async function main(): Promise<number> {
   const failures = problems.filter((p) => !p.startsWith("audit:"));
 
   const scores = scorecard(results);
-  const meta = {
-    "Deno tag": manifest.deno,
-    "Bun": `${Bun.version} (${Bun.revision.slice(0, 9)})`,
-    "Platform": `${process.platform}-${process.arch}`,
-    "Date": new Date().toISOString().slice(0, 10),
-    "Mode": runSkipped ? "audit (--run-skipped)" : "enforce",
-    "Files": files.join(", "),
-  };
-  const md = renderMarkdown(scores, meta);
+  // Machine-checked fields (scripts/generate-readme.ts refuses a scorecard
+  // that is not complete, enforce-mode, failure-free, for this manifest, on
+  // linux-x64); the .md keeps the human-readable header only.
+  const jsonMeta = scorecardMeta({
+    denoTag: manifest.deno,
+    files,
+    runSkipped,
+    complete: files.length === Object.keys(manifest.files).length && !runSkipped,
+    failures: failures.length,
+    manifestSha256: manifestDigest(manifestText),
+  });
+  const md = renderMarkdown(scores, scorecardHeader(jsonMeta));
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "scorecard.md"), md);
   writeFileSync(
     join(outDir, "scorecard.json"),
-    JSON.stringify({ meta, subsystems: scores, files: results }, null, 2) + "\n",
+    JSON.stringify({ meta: jsonMeta, subsystems: scores, files: results }, null, 2) + "\n",
   );
   console.log(`\n${md}`);
   console.log(`scorecard written to ${join(outDir, "scorecard.md")} and scorecard.json`);

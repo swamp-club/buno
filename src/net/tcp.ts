@@ -27,7 +27,7 @@
  *   reason.
  */
 
-import * as net from "node:net";
+import type * as net from "node:net";
 import { unlinkSync } from "node:fs";
 import { abortReason, AddrInUse, BadResource, Busy, throwIfAborted } from "../errors.ts";
 import {
@@ -43,6 +43,12 @@ import {
   tcpAddr,
   type UnixAddr,
 } from "./conn.ts";
+
+// Required, not imported: `bun build` (and `--compile`) hoists the static
+// builtin imports of a lazily required module to the top of the bundle, so
+// node:net would load at startup; a require() stays inside the
+// module's lazy initializer (scripts/bench-startup.ts checks the bundle).
+const nodeNet = require("node:net") as typeof net;
 
 export interface ConnectOptions {
   transport?: "tcp";
@@ -145,7 +151,7 @@ export function waitConnected(socket: net.Socket, signal?: AbortSignal): Promise
  */
 export function checkHostSyntax(hostname: string): void {
   const bare = unbracket(hostname);
-  if (bare !== hostname || net.isIP(bare) || net.isIP(bare.split("%")[0]!)) return;
+  if (bare !== hostname || nodeNet.isIP(bare) || nodeNet.isIP(bare.split("%")[0]!)) return;
   if (/[^A-Za-z0-9._#-]/.test(hostname)) {
     throw new URIError(`invalid host '${hostname}': invalid char found in FQDN`);
   }
@@ -161,7 +167,7 @@ export async function connectTcpSocket(
   throwIfAborted(signal);
   if (hostname === "") throw new URIError("invalid empty host: ''");
   checkHostSyntax(hostname);
-  const socket = net.connect({ host: unbracket(hostname), port, allowHalfOpen: true });
+  const socket = nodeNet.connect({ host: unbracket(hostname), port, allowHalfOpen: true });
   socket.on("error", () => {});
   await waitConnected(socket, signal);
   return socket;
@@ -177,7 +183,7 @@ export async function connect(options: ConnectOptions | UnixConnectOptions): Pro
   }
   if (transport === "unix") {
     const path = String((options as UnixConnectOptions).path);
-    const socket = net.connect({ path, allowHalfOpen: true });
+    const socket = nodeNet.connect({ path, allowHalfOpen: true });
     socket.on("error", () => {});
     await waitConnected(socket);
     return newUnixConn(socket, null, path);
@@ -370,7 +376,7 @@ export function listenTcpServer(
   if (hostname === "") throw new URIError("invalid empty host: ''");
   hostname = unbracket(hostname);
   const bind = (host: string) => {
-    const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true });
+    const server = nodeNet.createServer({ allowHalfOpen: true, pauseOnConnect: true });
     server.on("error", () => {});
     server.listen({ host, port, reusePort: reusePort && process.platform === "linux" } as net.ListenOptions);
     if (!server.listening) {
@@ -409,7 +415,7 @@ export function listen(options: ListenOptions | UnixListenOptions): Listener {
   }
   if (transport === "unix") {
     const path = String((options as UnixListenOptions).path);
-    const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true });
+    const server = nodeNet.createServer({ allowHalfOpen: true, pauseOnConnect: true });
     server.on("error", () => {});
     server.listen({ path });
     if (!server.listening) {

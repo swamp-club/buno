@@ -268,6 +268,12 @@ function bunSpawn(p: Prepared, spec: SpawnSpec): Bun.Subprocess<"pipe" | "inheri
 
 // ---------------------------------------------------------------------------
 // ReadableStreamWithCollectors
+//
+// bun-types 1.4.5 already declares `text()`, `bytes()` and `json()` on
+// ReadableStream (Bun's own collectors, overrides.d.ts), so those three are
+// marked `override`: buno ships .ts sources, and a consumer's `tsc` checks
+// them under its own settings, where `bun init` turns on noImplicitOverride
+// (TS4114 otherwise). `arrayBuffer()` is not declared there.
 
 export class ReadableStreamWithCollectors extends ReadableStream<Uint8Array> {
   async arrayBuffer(): Promise<ArrayBuffer> {
@@ -276,13 +282,13 @@ export class ReadableStreamWithCollectors extends ReadableStream<Uint8Array> {
       ? (bytes.buffer as ArrayBuffer)
       : (bytes.slice().buffer as ArrayBuffer);
   }
-  async bytes(): Promise<Uint8Array<ArrayBuffer>> {
+  override async bytes(): Promise<Uint8Array<ArrayBuffer>> {
     return await collect(this);
   }
-  async json(): Promise<unknown> {
+  override async json(): Promise<unknown> {
     return JSON.parse(new TextDecoder().decode(await collect(this)));
   }
-  async text(): Promise<string> {
+  override async text(): Promise<string> {
     return new TextDecoder().decode(await collect(this));
   }
 }

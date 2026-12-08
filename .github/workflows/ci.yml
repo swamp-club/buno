@@ -47,6 +47,13 @@ jobs:
 
       - run: bun run typecheck
 
+      # Fails if src/types/deno.d.ts drifts from `deno types` of the pinned
+      # Deno, or if it no longer type-checks next to the installed @types/bun.
+      - name: Generated Deno types are up to date
+        run: bun run types:check
+
+      # Includes the compiled-binary suite (test/bun-only/standalone.test.ts)
+      # and the deterministic startup checks.
       - name: Bun-only unit tests
         run: bun test
 
@@ -56,18 +63,57 @@ jobs:
       - name: Deno namespace surface audit
         run: bun run audit:surface
 
-      # Swamp contract tests on both runtimes. The bundled-extension and
-      # extension-test steps need a Swamp checkout (--swamp <dir>) and are
-      # skipped here without one.
+      # Startup budget: static graph, require.cache with a positive control,
+      # module count and Bun.build top-level imports always gate; the timing
+      # gate (p25 of paired deltas vs scripts/startup-budget.json) applies
+      # because CI=true.
+      - name: Startup budget (buno/polyfill preload)
+        run: bun run bench:startup --check
+
+      - name: Upload startup results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-${{ matrix.os }}
+          path: .cache/startup/
+          if-no-files-found: ignore
+
+      # Swamp contract tests on both runtimes. The bundle steps (each bundle run
+      # under bun --preload, inside a compiled harness and under deno) need a
+      # Swamp checkout (--swamp <dir>) and/or a swamp-extensions checkout
+      # (--extensions <dir>); both are skipped here without them.
       - name: Swamp compatibility
         run: bun run test:swamp-compat
+
+      - name: Cache Swamp dependency sweep install
+        uses: actions/cache@v4
+        with:
+          path: .cache/swamp-deps/node_modules
+          key: swamp-deps-${{ runner.os }}-bun${{ env.BUN_VERSION }}-${{ hashFiles('test/swamp-compat/deps/swamp_deps.json', 'test/swamp-compat/deps/bun.lock') }}
+
+      # Swamp's dependency set (pinned in test/swamp-compat/deps/swamp_deps.json)
+      # under bun --preload buno/polyfill, bare Bun and Deno, plus PTY runs on
+      # Linux and macOS. The first install needs npm and npm.jsr.io; --require
+      # fails the step instead of skipping when it cannot install. The coverage
+      # guard against Swamp's deno.json needs a checkout and is skipped here.
+      - name: Swamp dependency sweep
+        run: bun run test:swamp-deps --require
 
       # Bun.build + buno/imports instead of deno bundle, with a deno trap on
       # PATH. Like the step above, the Swamp bundles and extension tests need a
       # checkout (--swamp <dir>) and are skipped here; the synthetic fixtures,
-      # the startup check and the packed-tarball consumer always run.
+      # the startup check and the packed-tarball consumer (scripts/lib/pack.ts,
+      # shared with test:package) always run.
       - name: Deno-free extension bundling
         run: bun run test:extension-bundling
+
+      # The bun pm pack tarball installed into a fresh project outside the
+      # repo: tarball contents, exports, zero runtime dependencies, runtime
+      # imports, tsc under the bun init tsconfig (six variants, incl.
+      # skipLibCheck: false and NodeNext), and a --compile'd program reporting
+      # Deno.build.standalone. Installs typescript and @types/bun from npm.
+      - name: Package consumer
+        run: bun run test:package
 
       - name: Cache upstream Deno checkout
         uses: actions/cache@v4
@@ -86,6 +132,18 @@ jobs:
           name: conformance-scorecard-${{ matrix.os }}
           path: .cache/conformance/
           if-no-files-found: ignore
+
+      # README generated regions. The compatibility matrix comes from the
+      # surface audit (the same members on every OS). The scorecard region
+      # quotes Linux x64 numbers, so it is checked on Linux only, against
+      # .cache/conformance/scorecard.json from the conformance step above.
+      - name: README compatibility matrix is current
+        if: runner.os != 'Linux'
+        run: bun scripts/generate-readme.ts --check --section matrix
+
+      - name: README matrix and conformance scorecard are current
+        if: runner.os == 'Linux'
+        run: bun run docs:readme:check
 
   # Bun assumption spike — tracks Bun version drift. `bun run spike`
   # exits 1 only on ERROR rows; FAIL rows are findings, not CI failures.

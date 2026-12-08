@@ -26,11 +26,18 @@
  * - `unsafelyDisableHostnameVerification` skips the name check only.
  */
 
-import { isIP, type Socket } from "node:net";
-import * as tls from "node:tls";
+import type { Socket } from "node:net";
+import type * as tls from "node:tls";
 import { Busy, InvalidData } from "../errors.ts";
 import { type Addr, badResource, stateOf, type TcpConn, type TlsConn, newTlsConn, tcpAddr } from "./conn.ts";
 import { checkHostSyntax, connectTcpSocket, Listener, ListenerState, listenTcpServer, validatePort, validatePortRange } from "./tcp.ts";
+
+// Required, not imported: `bun build` (and `--compile`) hoists the static
+// builtin imports of a lazily required module to the top of the bundle, so
+// node:net and node:tls would load at startup; a require() stays inside the
+// module's lazy initializer (scripts/bench-startup.ts checks the bundle).
+const { isIP } = require("node:net") as typeof import("node:net");
+const nodeTls = require("node:tls") as typeof tls;
 
 export interface ConnectTlsOptions {
   port: number;
@@ -98,8 +105,8 @@ function rootsWith(caCerts: string[] | undefined): string[] | undefined {
   if (!caCerts || caCerts.length === 0) return undefined;
   // Deno adds caCerts to its default roots; Node's `ca` replaces them. The
   // default set includes NODE_EXTRA_CA_CERTS, which `rootCertificates` omits.
-  const defaults = (tls as { getCACertificates?: (type?: string) => string[] }).getCACertificates?.("default") ??
-    tls.rootCertificates;
+  const defaults = (nodeTls as { getCACertificates?: (type?: string) => string[] }).getCACertificates?.("default") ??
+    nodeTls.rootCertificates;
   return [...defaults, ...caCerts.map(String)];
 }
 
@@ -118,7 +125,7 @@ function clientTls(
   const bare = hostname.replace(/^\[|\]$/g, "");
   let tlsSocket: tls.TLSSocket;
   try {
-    tlsSocket = tls.connect({
+    tlsSocket = nodeTls.connect({
       socket,
       host: bare,
       servername: isIP(bare) ? undefined : bare,
@@ -194,7 +201,7 @@ export function listenTls(options: ListenTlsOptions): TlsListener {
   checkKey(options.key);
   let secureContext: tls.SecureContext;
   try {
-    secureContext = tls.createSecureContext({ cert: options.cert, key: options.key });
+    secureContext = nodeTls.createSecureContext({ cert: options.cert, key: options.key });
   } catch (err) {
     throw secureContextError(err);
   }
@@ -207,7 +214,7 @@ export function listenTls(options: ListenTlsOptions): TlsListener {
     // A connection reset while it waited to be accepted: a TLSSocket over it
     // would never emit anything, so the conn reports the raw socket's failure.
     if (socket.destroyed) return newTlsConn(socket as tls.TLSSocket, local, remote, true);
-    const tlsSocket = new tls.TLSSocket(socket, {
+    const tlsSocket = new nodeTls.TLSSocket(socket, {
       isServer: true,
       secureContext,
       ALPNProtocols: alpn,

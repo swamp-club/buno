@@ -5,7 +5,7 @@
 // Each case names the Swamp source it mirrors.
 
 import { assert, assertEquals, assertStrictEquals } from "../differential/_assert.ts";
-import { runScript } from "../differential/_child.ts";
+import { runChild, runScript } from "../differential/_child.ts";
 
 const unix = Deno.build.os !== "windows";
 const dec = new TextDecoder();
@@ -221,6 +221,144 @@ Deno.test("Deno.inspect canary (cel_js_secret_proxy_pin_test.ts)", () => {
   const s = new Secret("hunter2");
   assertStrictEquals(Deno.inspect(s), "Secret {}");
   assertStrictEquals(Deno.inspect({ a: s }), "{ a: Secret {} }");
+});
+
+// --- Dependency sniffing (B15) ----------------------------------------------
+// The patterns Swamp's dependencies use to detect Deno, copied from the
+// versions in test/swamp-compat/deps/swamp_deps.json, so they hold without
+// installing the packages. scripts/run-swamp-deps.ts runs the packages
+// themselves.
+
+Deno.test("environment: isDeno from Deno.version.deno (environment 1.1.0, via ink's ansi-escapes)", () => {
+  // environment/index.js: export const isDeno = globalThis.Deno?.version?.deno !== undefined;
+  const g = globalThis as { Deno?: { version?: { deno?: string } } };
+  assertStrictEquals(g.Deno?.version?.deno !== undefined, true);
+  assert(/^\d+\.\d+\.\d+/.test(Deno.version.deno), Deno.version.deno);
+});
+
+Deno.test("chalk: supports-color's hasFlag() over Deno.args (chalk 5.6.2)", async () => {
+  // chalk/source/vendor/supports-color/index.js. Deno.args must hold only the
+  // script arguments: no runtime path, script path or runtime flags, and the
+  // `--` terminator kept.
+  const r = await runChild(
+    `
+    function hasFlag(flag, argv = globalThis.Deno ? globalThis.Deno.args : process.argv) {
+      const prefix = flag.startsWith('-') ? '' : (flag.length === 1 ? '-' : '--');
+      const position = argv.indexOf(prefix + flag);
+      const terminatorPosition = argv.indexOf('--');
+      return position !== -1 && (terminatorPosition === -1 || position < terminatorPosition);
+    }
+    console.log(JSON.stringify({
+      args: Deno.args,
+      color256: hasFlag("color=256"),
+      noColor: hasFlag("no-color"),
+      preload: hasFlag("preload"),
+    }));
+  `,
+    { args: ["--color=256", "--", "--no-color"] },
+  );
+  assertEquals([r.code, JSON.parse(r.stdout)], [0, {
+    args: ["--color=256", "--", "--no-color"],
+    color256: true,
+    noColor: false,
+    preload: false,
+  }]);
+});
+
+Deno.test("croner: Deno.unrefTimer on each rescheduled timeout lets the process exit (croner 9.1.0)", async () => {
+  // croner/dist/croner.js: P(n){typeof Deno<"u"&&typeof Deno.unrefTimer<"u"?Deno.unrefTimer(n):n&&n.unref?.()}
+  // A job created with { unref: true } reschedules a timeout every tick and
+  // unrefs each one; only the ref'd timer below may keep the process alive.
+  const r = await runChild(
+    `
+    function unref(id) {
+      typeof Deno !== "undefined" && typeof Deno.unrefTimer !== "undefined" ? Deno.unrefTimer(id) : id?.unref?.();
+    }
+    let ticks = 0;
+    function schedule() {
+      unref(setTimeout(() => { ticks++; schedule(); }, 20));
+    }
+    schedule();
+    const long = setInterval(() => {}, 1000);
+    unref(long);
+    setTimeout(() => console.log("ref'd timer done", ticks > 0), 150);
+  `,
+    { timeoutMs: 15_000 },
+  );
+  assertEquals([r.timedOut, r.code, r.stdout], [false, 0, "ref'd timer done true\n"]);
+});
+
+Deno.test("cliffy: getColumns() falls back to null when Deno.consoleSize() throws (@cliffy/internal 1.0.1)", async () => {
+  // @cliffy/internal/runtime/get_columns.js, in a child with no terminal on
+  // stdin, stdout or stderr.
+  const r = await runChild(`
+    function getColumns() {
+      try {
+        const { Deno, process } = globalThis;
+        if (Deno) return Deno.consoleSize().columns ?? null;
+        else if (process) return process.stdout.columns ?? null;
+      } catch (_error) {
+        return null;
+      }
+      throw new Error("unsupported runtime");
+    }
+    let error;
+    try { Deno.consoleSize(); } catch (e) { error = e.constructor.name + ": " + e.message; }
+    console.log(JSON.stringify({ columns: getColumns(), error }));
+  `);
+  // Measured on Deno 2.9.8 (Linux, macOS, Windows 11): a plain Error with this message.
+  assertEquals([r.code, JSON.parse(r.stdout)], [0, {
+    columns: null,
+    error: "Error: Could not get console size: stdin, stdout, and stderr are not connected to a terminal",
+  }]);
+});
+
+Deno.test("logtape: \"Deno\" in globalThis disposes sinks on unload at a natural exit (@logtape/logtape 2.0.7)", async () => {
+  // @logtape/logtape/src/config.js: with "process" in globalThis and no Deno
+  // global it would use process.on("exit"); with a Deno global it listens
+  // for unload, which must fire when the event loop drains (and only once).
+  const r = await runChild(`
+    const viaProcess = "process" in globalThis && !("Deno" in globalThis);
+    const dispose = () => console.log("disposed");
+    if (viaProcess) process.on("exit", dispose);
+    else if ("Deno" in globalThis) addEventListener("unload", dispose);
+    setTimeout(() => console.log("last timer"), 20);
+  `);
+  assertEquals([r.code, r.stdout], [0, "last timer\ndisposed\n"]);
+});
+
+Deno.test("logtape: Deno.inspect with strAbbreviateSize/iterableLimit: Infinity (@logtape/logtape 2.0.7 formatter.js)", () => {
+  // Expected strings measured on Deno 2.9.8.
+  class Foo {
+    a = 1;
+    b = { c: [1, 2, 3] };
+  }
+  const o = { strAbbreviateSize: Infinity, iterableLimit: Infinity };
+  assertStrictEquals(
+    Deno.inspect(new Map<unknown, unknown>([["k", 1], ["j", { x: [1] }]]), o),
+    'Map(2) { "k" => 1, "j" => { x: [ 1 ] } }',
+  );
+  assertStrictEquals(Deno.inspect(new Set([1, "a"]), o), 'Set(2) { 1, "a" }');
+  assertStrictEquals(Deno.inspect(new Foo(), o), "Foo { a: 1, b: { c: [ 1, 2, 3 ] } }");
+  const arr = Array.from({ length: 120 }, (_, i) => i);
+  assertStrictEquals(Deno.inspect(arr, o).length, 622);
+  assert(!Deno.inspect(arr, o).includes("more items"));
+  assert(Deno.inspect(arr).endsWith("\n  ... 20 more items\n]"), "the default iterableLimit is 100");
+  const map = new Map(arr.map((i) => [i, i]));
+  assert(Deno.inspect(map, o).includes("119 => 119"));
+  assert(Deno.inspect(map).endsWith("\n  ... 20 more items\n}"));
+  assertStrictEquals(Deno.inspect({ s: "y".repeat(300) }, o), `{\n  s: "${"y".repeat(300)}"\n}`);
+  assertStrictEquals(Deno.inspect({ a: { b: { c: { d: { e: 1 } } } } }, o), "{\n  a: {\n    b: { c: { d: { e: 1 } } }\n  }\n}");
+});
+
+Deno.test("Deno.noColor follows NO_COLOR (@std/fmt/colors, @cliffy/table, @cliffy/command)", async () => {
+  const script = `console.log(JSON.stringify(Deno.noColor));`;
+  // Measured on Deno 2.9.8: any non-empty value turns color off, "" does not.
+  const unset = await runChild(script, { unset: ["NO_COLOR"] });
+  const empty = await runChild(script, { env: { NO_COLOR: "" } });
+  const one = await runChild(script, { env: { NO_COLOR: "1" } });
+  const zero = await runChild(script, { env: { NO_COLOR: "0" } });
+  assertEquals([unset.stdout, empty.stdout, one.stdout, zero.stdout], ["false\n", "false\n", "true\n", "true\n"]);
 });
 
 // src/serve/local_dashboard_server.ts: the socket is a WeakMap key and gets

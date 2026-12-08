@@ -190,6 +190,39 @@ Deno.test("rename errors name both paths", withDir((dir) => {
   ]);
 }));
 
+// Windows: MoveFileExW alone refuses these with "Access is denied"; Deno
+// (Rust's std::fs::rename) falls back to a POSIX-semantics rename.
+Deno.test("rename replaces an open target and survives racing writers", withDir(async (dir) => {
+  const target = `${dir}/state.json`;
+  Deno.writeTextFileSync(target, "old");
+  const reader = Deno.openSync(target, { read: true });
+  try {
+    Deno.writeTextFileSync(`${dir}/a.tmp`, "new");
+    Deno.renameSync(`${dir}/a.tmp`, target);
+    assertStrictEquals(Deno.readTextFileSync(target), "new");
+  } finally {
+    reader.close();
+  }
+  // Write-temp-then-rename from eight concurrent writers, as atomic writes do.
+  for (let round = 0; round < 10; round++) {
+    await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+      const tmp = `${dir}/.w${round}-${i}.tmp`;
+      await Deno.writeTextFile(tmp, JSON.stringify({ i }));
+      await Deno.rename(tmp, target);
+    }));
+    assertEquals(typeof JSON.parse(Deno.readTextFileSync(target)).i, "number");
+  }
+  assertEquals([...Deno.readDirSync(dir)].map((e) => e.name), ["state.json"]);
+  // A read-only target is still refused on Windows, by both.
+  if (!unix) {
+    Deno.chmodSync(target, 0o444);
+    Deno.writeTextFileSync(`${dir}/b.tmp`, "x");
+    assertEquals(errorShape(() => Deno.renameSync(`${dir}/b.tmp`, target))[0], "PermissionDenied");
+    Deno.chmodSync(target, 0o666);
+    Deno.removeSync(`${dir}/b.tmp`);
+  }
+}));
+
 Deno.test("copyFile copies, rejects directories and copying onto itself", withDir(async (dir) => {
   const a = `${dir}/a.txt`;
   Deno.writeTextFileSync(a, "data");
