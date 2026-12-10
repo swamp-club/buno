@@ -1,0 +1,348 @@
+#!/usr/bin/env bun
+/**
+ * Skeleton Swamp extension runner on Bun + buno.
+ *
+ * Pulls arbitrary extensions from the Swamp registry (via `swamp extension pull`)
+ * or loads them from local paths, bundles their TypeScript sources with
+ * `Bun.build()` + `buno/imports/api` (no `deno` binary), validates their Swamp
+ * contracts, and optionally executes a model method on Bun.
+ *
+ * Usage:
+ *   bun scripts/run-swamp-extension.ts <target...> [options]
+ *
+ * Examples:
+ *   bun run run:swamp-extension @swamp/cve/http2shell --run scan
+ *   bun run run:swamp-extension @shrug/grafana @zts/aws-ssm @webframp/hashicorp-vault
+ *   bun run run:swamp-extension ./path/to/extension --type @my/ext/model --run sync --input dryRun=true
+ *   bun run run:swamp-extension ./path/to/model.ts --run describe --global-arg name=demo --json
+ */
+
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import * as zod from "zod";
+import { bunoVersion, installDenoGlobal, isBuno } from "../src/index.ts";
+import { removeBestEffort } from "./lib/fs_retry.ts";
+import {
+  bundleAndLoadExtensions,
+  type DiscoveredEntry,
+  discoverFromPath,
+  isRegistrySpecifier,
+  type LoadedEntry,
+  type MethodRunResult,
+  parseKeyValuePairs,
+  runModelMethod,
+} from "./lib/swamp-extension-runner.ts";
+
+// Install buno's global `Deno` namespace and Swamp's shared Zod host instance.
+installDenoGlobal();
+(globalThis as Record<string, unknown>).__swamp_zod = zod;
+
+const REPO = resolve(import.meta.dir, "..");
+const DEFAULT_CACHE_DIR = join(REPO, ".cache", "swamp-extension-runner", "deps");
+
+const USAGE = `Usage: bun scripts/run-swamp-extension.ts <target...> [options]
+
+Bundle, load, validate, and optionally execute arbitrary Swamp extensions on
+Bun using buno (no Deno required for bundling or execution).
+
+Targets (one or more):
+  @collective/name        Pull from the Swamp registry via \`swamp extension pull\`
+  ./path/to/extension     Local extension dir, manifest.yaml, Swamp repo, or .ts file
+
+Options:
+  --run, -m <method>      Execute a model/behavior method after loading
+  --type <type>           Model type to execute when multiple models are loaded
+  --global-arg <k=v>      Model global argument (repeatable; JSON literals coerced)
+  --global-args <json>    Model global arguments as a JSON object
+  --input <k=v>           Method input argument (repeatable; JSON literals coerced)
+  --inputs <json>         Method input arguments as a JSON object
+  --self-contained        Bundle Zod inside each extension instead of host Zod injection
+  --cache-dir <dir>       Shared npm:/jsr: cache directory (default: .cache/swamp-extension-runner/deps)
+  --channel <name>        Swamp registry channel for pulls: stable, rc, beta (default: stable)
+  --trap-deno             Put a failing \`deno\` trap on PATH during bundling and execution
+  --keep                  Keep the temporary working directory and print its path
+  --json                  Emit structured JSON output
+  -h, --help              Show this help`;
+
+function parseJsonObject(raw: string, flag: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`${flag} must be valid JSON: ${(err as Error).message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${flag} must be a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function createDenoTrap(tempDir: string): string {
+  const trapDir = join(tempDir, "deno-trap");
+  mkdirSync(trapDir, { recursive: true });
+  if (process.platform === "win32") {
+    writeFileSync(
+      join(trapDir, "deno.cmd"),
+      "@echo off\r\necho deno-trap: Deno must not be invoked by run-swamp-extension 1>&2\r\nexit /b 99\r\n",
+    );
+  } else {
+    const bin = join(trapDir, "deno");
+    writeFileSync(bin, '#!/bin/sh\necho "deno-trap: Deno must not be invoked by run-swamp-extension" >&2\nexit 99\n');
+    chmodSync(bin, 0o755);
+  }
+  return trapDir;
+}
+
+function pullRegistryExtensions(
+  specs: readonly string[],
+  scratchRepo: string,
+  channel: string,
+): void {
+  mkdirSync(scratchRepo, { recursive: true });
+  // Minimal .swamp.yaml lets `swamp extension pull --repo-dir` work without
+  // registering a temporary workspace in the user's global Swamp config.
+  writeFileSync(
+    join(scratchRepo, ".swamp.yaml"),
+    [
+      "swampVersion: 20261210.0.0",
+      `initializedAt: "${new Date().toISOString()}"`,
+      `repoId: ${crypto.randomUUID()}`,
+      "tools: []",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  const swampBin = Bun.which("swamp");
+  if (!swampBin) {
+    throw new Error(
+      `Cannot pull registry extension(s) (${specs.join(", ")}): \`swamp\` CLI is not on PATH. ` +
+        `Pass a local extension path instead, or install swamp.`,
+    );
+  }
+
+  for (const spec of specs) {
+    const proc = Bun.spawnSync(
+      [swampBin, "extension", "pull", spec, "--repo-dir", scratchRepo, "--channel", channel, "-y", "--json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (proc.exitCode !== 0) {
+      const detail = `${proc.stderr.toString()}\n${proc.stdout.toString()}`.trim();
+      throw new Error(`swamp extension pull ${spec} failed (exit ${proc.exitCode}):\n${detail}`);
+    }
+  }
+}
+
+function selectModelToRun(loaded: readonly LoadedEntry[], typeFilter: string | undefined, method: string): LoadedEntry {
+  const models = loaded.filter((e) => e.resolvedKind === "model");
+  if (models.length === 0) {
+    throw new Error(`--run ${method} requested, but no model/behavior extensions were loaded`);
+  }
+  if (typeFilter) {
+    const exact = models.find((m) => m.exportedType === typeFilter);
+    if (!exact) {
+      throw new Error(
+        `No loaded model matches --type "${typeFilter}". Available: ${models.map((m) => m.exportedType).join(", ")}`,
+      );
+    }
+    return exact;
+  }
+  if (models.length === 1) return models[0]!;
+  const withMethod = models.filter((m) => m.methods.includes(method));
+  if (withMethod.length === 1) return withMethod[0]!;
+  const list = (withMethod.length > 0 ? withMethod : models).map((m) => m.exportedType).join(", ");
+  throw new Error(`Multiple models loaded; pass --type <modelType> to choose one (${list})`);
+}
+
+async function main(): Promise<number> {
+  let parsed: ReturnType<typeof parseArgs>;
+  try {
+    parsed = parseArgs({
+      args: process.argv.slice(2),
+      options: {
+        run: { type: "string", short: "m" },
+        type: { type: "string" },
+        "global-arg": { type: "string", multiple: true },
+        "global-args": { type: "string" },
+        input: { type: "string", multiple: true },
+        inputs: { type: "string" },
+        "self-contained": { type: "boolean", default: false },
+        "cache-dir": { type: "string" },
+        channel: { type: "string", default: "stable" },
+        "trap-deno": { type: "boolean", default: false },
+        keep: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (err) {
+    console.error(`Error: ${(err as Error).message}\n\n${USAGE}`);
+    return 2;
+  }
+
+  const { values, positionals } = parsed;
+  if (values.help || positionals.length === 0) {
+    console.log(USAGE);
+    return values.help ? 0 : 2;
+  }
+
+  const jsonMode = Boolean(values.json);
+  const keep = Boolean(values.keep);
+  const selfContained = Boolean(values["self-contained"]);
+  const trapDeno = Boolean(values["trap-deno"]);
+  const cacheDir = resolve(String(values["cache-dir"] ?? DEFAULT_CACHE_DIR));
+  const channel = String(values.channel ?? "stable");
+  const runMethod = typeof values.run === "string" ? values.run : undefined;
+  const typeFilter = typeof values.type === "string" ? values.type : undefined;
+
+  const globalArgs: Record<string, unknown> = {
+    ...(typeof values["global-args"] === "string" ? parseJsonObject(values["global-args"], "--global-args") : {}),
+    ...parseKeyValuePairs((values["global-arg"] as string[] | undefined) ?? []),
+  };
+  const inputs: Record<string, unknown> = {
+    ...(typeof values.inputs === "string" ? parseJsonObject(values.inputs, "--inputs") : {}),
+    ...parseKeyValuePairs((values.input as string[] | undefined) ?? []),
+  };
+
+  const tempDir = mkdtempSync(join(tmpdir(), "buno-swamp-ext-"));
+  const outDir = join(tempDir, "bundles");
+  const scratchRepo = join(tempDir, "swamp-repo");
+
+  const log = (msg: string) => {
+    if (!jsonMode) console.log(msg);
+  };
+
+  try {
+    const registryTargets = positionals.filter((t) => isRegistrySpecifier(t));
+    const localTargets = positionals.filter((t) => !isRegistrySpecifier(t));
+
+    log("=== Swamp Extension Runner (Bun + @swamp-club/buno) ===");
+    log(`Runtime: Bun ${Bun.version} | isBuno=${isBuno} | bunoVersion=${bunoVersion} | Deno.version.deno=${Deno.version.deno}`);
+
+    const entries: DiscoveredEntry[] = [];
+    if (registryTargets.length > 0) {
+      log(`Pulling ${registryTargets.length} extension(s) from Swamp registry (${channel}): ${registryTargets.join(", ")}`);
+      pullRegistryExtensions(registryTargets, scratchRepo, channel);
+      entries.push(...discoverFromPath(scratchRepo));
+    }
+    for (const local of localTargets) {
+      entries.push(...discoverFromPath(local));
+    }
+
+    if (entries.length === 0) {
+      throw new Error(`No Swamp extension entrypoints found for: ${positionals.join(", ")}`);
+    }
+
+    // Activate deno trap only after `swamp extension pull` finishes (in case the
+    // swamp CLI itself is separate from Bun bundling/execution).
+    const origPath = process.env.PATH ?? "";
+    let bundleEnv: Record<string, string | undefined> | undefined;
+    if (trapDeno) {
+      const trapDir = createDenoTrap(tempDir);
+      const trappedPath = `${trapDir}${delimiter}${origPath}`;
+      process.env.PATH = trappedPath;
+      bundleEnv = { PATH: trappedPath };
+      log(`Deno trap active: ${trapDir}`);
+    }
+
+    log(`\nDiscovered ${entries.length} entrypoint(s) across ${new Set(entries.map((e) => e.extensionName)).size} extension(s).`);
+
+    const result = await bundleAndLoadExtensions(entries, {
+      cacheDir,
+      outDir,
+      selfContained,
+      env: bundleEnv,
+    });
+
+    log(`Prepared dependencies in ${result.prepMs.toFixed(0)}ms: ${result.specifiers.join(", ") || "(none beyond host zod)"}\n`);
+    log("=== Bundle + Load + Contract Validation ===");
+    for (const item of result.loaded) {
+      log(
+        `PASS ${item.extensionName.padEnd(30)} ${item.resolvedKind.padEnd(10)} ${item.exportedType.padEnd(34)} ` +
+          `(${(item.bundleBytes / 1024).toFixed(1)}KB, build ${item.buildMs.toFixed(0)}ms, load ${item.loadMs.toFixed(0)}ms) — ${item.details}`,
+      );
+    }
+    for (const fail of result.failures) {
+      log(`FAIL [${fail.stage}] ${fail.label}\n     ${fail.error}`);
+    }
+
+    let runResult: MethodRunResult | undefined;
+    if (runMethod) {
+      const targetModel = selectModelToRun(result.loaded, typeFilter, runMethod);
+      log(`\n=== Running ${targetModel.exportedType}.${runMethod}() ===`);
+      runResult = await runModelMethod(targetModel, runMethod, {
+        globalArgs,
+        inputs,
+        repoDir: registryTargets.length > 0 ? scratchRepo : targetModel.extensionDir,
+      });
+      log(`Completed in ${runResult.durationMs.toFixed(0)}ms`);
+      if (runResult.logs.length > 0) {
+        log(`Logs (${runResult.logs.length}):`);
+        for (const line of runResult.logs) log(`  ${line}`);
+      }
+      if (runResult.resources.length > 0) {
+        log(`Resources written (${runResult.resources.length}):`);
+        for (const r of runResult.resources) {
+          log(`  - [${r.specName}] ${r.instanceName} (v${r.version})`);
+          log(JSON.stringify(r.data, null, 2).split("\n").map((l) => `    ${l}`).join("\n"));
+        }
+      }
+      if (runResult.files.length > 0) {
+        log(`Files written (${runResult.files.length}):`);
+        for (const f of runResult.files) {
+          log(`  - [${f.fileSpec}] ${f.label} (${f.content.length} chars)`);
+        }
+      }
+      if (runResult.returnValue !== undefined) {
+        log(`Return value:\n${JSON.stringify(runResult.returnValue, null, 2)}`);
+      }
+    }
+
+    const ok = result.failures.length === 0;
+    if (jsonMode) {
+      console.log(
+        JSON.stringify(
+          {
+            ok,
+            runtime: { bun: Bun.version, isBuno, bunoVersion, deno: Deno.version.deno },
+            targets: positionals,
+            prepMs: Math.round(result.prepMs),
+            specifiers: result.specifiers,
+            loaded: result.loaded.map((l) => ({
+              extensionName: l.extensionName,
+              extensionVersion: l.extensionVersion,
+              kind: l.resolvedKind,
+              exportedType: l.exportedType,
+              methods: l.methods,
+              bundleBytes: l.bundleBytes,
+              buildMs: Math.round(l.buildMs),
+              loadMs: Math.round(l.loadMs),
+            })),
+            failures: result.failures,
+            ...(runResult ? { run: runResult } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      log(`\nSummary: ${result.loaded.length}/${entries.length} passed (${result.failures.length} failed).`);
+      if (keep) log(`Kept working directory: ${tempDir}`);
+    }
+
+    return ok ? 0 : 1;
+  } finally {
+    if (!keep) removeBestEffort(tempDir);
+  }
+}
+
+try {
+  process.exit(await main());
+} catch (err) {
+  console.error((err as Error)?.stack ?? String(err));
+  process.exit(1);
+}

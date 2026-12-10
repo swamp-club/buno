@@ -52,6 +52,7 @@
     "test:swamp-compat": "bun scripts/run-swamp-compat.ts",
     "test:swamp-deps": "bun scripts/run-swamp-deps.ts",
     "test:extension-bundling": "bun scripts/run-extension-bundling.ts",
+    "run:swamp-extension": "bun scripts/run-swamp-extension.ts",
     "audit:surface": "bun scripts/audit-surface.ts",
     "types:extract": "bun scripts/extract-deno-types.ts",
     "types:check": "bun scripts/extract-deno-types.ts --check",
