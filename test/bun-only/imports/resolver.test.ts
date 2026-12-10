@@ -303,6 +303,30 @@ describe("Deno's import-map precedence", () => {
     expect(r.resolve("bar/x.ts", main)?.path).toBe(join(dir, "bar-local/x.ts"));
   });
 
+  test("importMapTarget returns the mapped target without resolving it", () => {
+    const dir = temp();
+    writeFileSync(
+      join(dir, "deno.json"),
+      JSON.stringify({
+        imports: { z: "npm:zod@4", zod: "./shim.ts" },
+        scopes: { "./scoped/": { z: "npm:zod@3" } },
+      }),
+    );
+    const r = createDenoResolver({ root: dir, external: ["z"] });
+    const main = join(dir, "main.ts");
+    expect(r.importMapTarget("z", main)).toBeUndefined(); // an external entry is settled first
+    const plain = createDenoResolver({ root: dir });
+    expect(plain.importMapTarget("z", main)).toBe("npm:zod@4");
+    expect(plain.importMapTarget("z/v4/core", main)).toBe("npm:zod@4/v4/core");
+    expect(plain.importMapTarget("zod", main)).toBe("./shim.ts");
+    expect(plain.importMapTarget("z", join(dir, "scoped/mod.ts"))).toBe("npm:zod@3");
+    expect(plain.importMapTarget("unmapped", main)).toBeUndefined();
+    expect(plain.importMapTarget("./z", main)).toBeUndefined();
+    expect(plain.importMapTarget("z", join(dir, "node_modules/pkg/index.js"))).toBeUndefined();
+    // Entry points (no importer) see the root imports.
+    expect(plain.importMapTarget("z")).toBe("npm:zod@4");
+  });
+
   test("an import-map entry beats a workspace member of the same name", () => {
     const dir = temp();
     writeFileSync(

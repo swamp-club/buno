@@ -58,6 +58,12 @@ export interface ScanOptions {
   config?: string | false;
   /** Specifiers to skip, as in the plugin (`Bun.build({ external })` rules: exact, its subpaths, or a `*` wildcard). */
   external?: string[];
+  /**
+   * npm package names the host supplies (`zod`): an `npm:` specifier naming
+   * one, written inline or as an import-map target, is neither installed nor
+   * reported.
+   */
+  provided?: string[];
 }
 
 /** A dependency the graph needs, with where it was first seen. */
@@ -200,6 +206,7 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
     e.startsWith("file:") ? fileURLToPath(e) : resolve(e)
   );
   const isExternal = externalMatcher(options.external ?? []);
+  const provided = new Set(options.provided ?? []);
   const base = resolve(options.root ?? process.cwd());
 
   const contexts = new Map<string, Context>();
@@ -229,9 +236,14 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
    * neither parsed nor followed.
    */
   let data = false;
+  /**
+   * True while the import being handled has any `type` attribute: a `.wasm`
+   * file is a module only when imported without one, as in the plugin.
+   */
+  let typed = false;
 
   const enqueue = (file: string, ctx: Context, specifier: string, importer: string) => {
-    if (data || !moduleFile(file)) {
+    if (data || !moduleFile(file) || (typed && WASM_FILE.test(file))) {
       if (!existsSync(file)) missing.push({ specifier, importer });
       return;
     }
@@ -253,6 +265,7 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
         return;
       }
     }
+    if (p.kind === "npm" && provided.has(p.name)) return;
     const pkg = { ...p, subpath: "" };
     const key = canonicalKey(pkg);
     if (via === "inline") inline.add(key);
@@ -366,10 +379,13 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
     if (jsx) specs = denoJsxImports(specs, source, file, ctx);
     const types = importTypeAttributes(source, { jsx });
     for (const spec of specs) {
-      data = NON_SCRIPT_TYPES.has(types.get(spec) ?? "");
+      const type = types.get(spec);
+      data = NON_SCRIPT_TYPES.has(type ?? "");
+      typed = type !== undefined;
       handle(spec, file, ctx);
     }
     data = false;
+    typed = false;
   }
 
   const configs = new Set<string>();

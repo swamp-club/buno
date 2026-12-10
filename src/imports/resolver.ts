@@ -155,6 +155,13 @@ export interface DenoResolver {
    * including `jsr:` names of workspace members.
    */
   packageFor(specifier: string, importer?: string): PackageSpecifier | undefined;
+  /**
+   * The import-map target `specifier` maps to when imported from `importer`
+   * (the most specific scope, then the root imports), without resolving it.
+   * Undefined when no entry applies, including for path-like specifiers and
+   * importers under node_modules, which Deno does not map.
+   */
+  importMapTarget(specifier: string, importer?: string): string | undefined;
 }
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -571,6 +578,11 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     return p;
   }
 
+  function importMapTarget(specifier: string, importer?: string): string | undefined {
+    const l = prepare(specifier, importer);
+    return "settled" in l ? undefined : lookupMap(l.spec, l.importerId)?.target;
+  }
+
   function remoteUnavailable(o: UrlOutcome, specifier: string): never {
     const what = o.mapped ? `"${specifier}": it maps to the remote URL ${o.url}, and` : `"${specifier}":`;
     throw new DenoResolveError(
@@ -611,5 +623,6 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     resolveMaybeAsync: run,
     resolveAsync: async (specifier, importer) => await run(specifier, importer),
     packageFor,
+    importMapTarget,
   };
 }

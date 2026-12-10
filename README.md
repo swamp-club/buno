@@ -170,6 +170,9 @@ import {
 const entry = "/path/to/extension.ts";
 const deps = await prepareExtensionDeps(entry, {
   cacheDir: "/var/cache/app/deno-deps",
+  // Optional: npm packages the host supplies; an npm: specifier naming one,
+  // inline or as an import-map target, is never installed
+  // provided: ["zod"],
 });
 
 const result = await Bun.build({

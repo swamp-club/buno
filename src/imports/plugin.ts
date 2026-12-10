@@ -61,6 +61,7 @@ import {
 } from "./resolver.ts";
 import { compileWasmFile, wasmImportModules } from "./files.ts";
 import { createRemoteCache, REMOTE_URL, RemoteModuleCache } from "./remote.ts";
+import { externalMatcher } from "./specifiers.ts";
 import {
   findDynamicImportCalls,
   hasModuleSyntax,
@@ -296,16 +297,20 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     cache?.entryForPath(path)?.loader ?? loaderFor(path) ?? (/\.json$/i.test(path) ? "json" : undefined);
   // A `.wasm` import without a `type` attribute is a WebAssembly module, as in Deno.
   // Registered first: without remote modules the hook below never sees relative specifiers.
+  // Only for ES module output: the module instantiates the binary with top-level await.
+  const isExternal = externalMatcher(external);
+  const wasmModules = (build.config.format ?? "esm") === "esm";
+  const asModule = (path: string) => ({ path: path + WASM_MODULE_QUERY, namespace: WASM_NAMESPACE });
   build.onResolve({ filter: WASM_IMPORT }, (args) => {
     if (args.path.endsWith(WASM_ASSET_QUERY)) {
       return { path: args.path.slice(0, -WASM_ASSET_QUERY.length), namespace: typedNamespace("file") };
     }
+    if (!wasmModules || isExternal(args.path)) return undefined;
     if (args.kind !== "import-statement" && args.kind !== "dynamic-import") return undefined;
     if (args.namespace !== "file" && args.namespace !== "") return undefined;
     const importer = args.importer;
     if (!importer || REMOTE_URL.test(importer) || HTML_FILE.test(importer)) return undefined;
     if (typeOf(args.path, importer) !== undefined) return undefined;
-    const asModule = (path: string) => ({ path: path + WASM_MODULE_QUERY, namespace: WASM_NAMESPACE });
     if (/^\.\.?[\\/]/.test(args.path) || isAbsolute(args.path)) return asModule(resolve(dirname(importer), args.path));
     return then(
       resolver.resolveMaybeAsync(args.path, importer),
@@ -335,6 +340,13 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
       if (r && !r.external && args.kind !== "require-call" && args.kind !== "require-resolve") {
         // A script (or JSON) the resolver found, imported as another of BUILD_TYPES: see there.
         const type = typeOf(args.path, importer);
+        // A specifier that does not end in `.wasm` (an import-map key) but resolves to one: a module too, as above.
+        if (
+          type === undefined && wasmModules && /\.wasm$/i.test(r.path) && !REMOTE_URL.test(args.importer) &&
+          !cache?.urlForPath(r.path)
+        ) {
+          return asModule(r.path);
+        }
         const own = ownLoader(r.path);
         const typed = type !== undefined && (BUILD_TYPES as readonly string[]).includes(type);
         if (typed && own !== undefined && own !== type) return { path: r.path, namespace: typedNamespace(type) };

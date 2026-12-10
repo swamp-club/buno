@@ -615,6 +615,71 @@ describe("bundling", () => {
     expect(res.failures[0]!.error).toContain('Unsupported Zod import "npm:zod@3.24.0"');
   });
 
+  test("an import map entry pointing bare zod at Zod 3 is rejected, not given host Zod 4", async () => {
+    const dir = writeTree(tempDir("zod3map"), {
+      "deno.json": JSON.stringify({ imports: { zod: "npm:zod@3.23.8" } }),
+      "v3.ts": modelSource("@test/v3map").replace('"npm:zod@4"', '"zod"'),
+    });
+    const res = await load(discoverFromPath(join(dir, "v3.ts")));
+    expect(res.loaded).toEqual([]);
+    expect(res.specifiers).toEqual([]);
+    expect(res.failures[0]!.stage).toBe("bundle");
+    expect(res.failures[0]!.error).toContain('Unsupported Zod import "zod" (mapped to "npm:zod@3.23.8") (Zod 3)');
+  });
+
+  test("an import map alias of Zod 4 gets host Zod (root and subpath) and is not installed", async () => {
+    const dir = writeTree(tempDir("zodalias"), {
+      "deno.json": JSON.stringify({ imports: { z: "npm:zod@4" } }),
+    });
+    const path = writeTree(dir, {
+      "alias.ts": modelSource("@test/alias", "run")
+        .replace('import { z } from "npm:zod@4";', 'import { z } from "z";\nimport * as core from "z/v4/core";')
+        .replace(
+          'execute: async (_a: unknown, ctx: any) => ({ method: "run", repoDir: ctx.repoDir })',
+          "execute: async () => ({ host: z === (globalThis as any).__swamp_zod.z, core: z.string() instanceof core.$ZodType })",
+        ),
+    });
+    const res = await load(discoverFromPath(join(path, "alias.ts")));
+    expect(res.failures).toEqual([]);
+    expect(res.specifiers).toEqual([]);
+    const run = await runModelMethod(res.loaded[0]!, "run");
+    expect(run.returnValue).toEqual({ host: true, core: true });
+  });
+
+  test("an inline npm:/zod specifier (slash form) gets host Zod and is not installed", async () => {
+    const path = writeTree(tempDir("zodslash"), {
+      "slash.ts": modelSource("@test/slash", "run")
+        .replace('"npm:zod@4"', '"npm:/zod@4"')
+        .replace(
+          'execute: async (_a: unknown, ctx: any) => ({ method: "run", repoDir: ctx.repoDir })',
+          "execute: async () => ({ host: z === (globalThis as any).__swamp_zod.z })",
+        ),
+    });
+    const res = await load(discoverFromPath(join(path, "slash.ts")));
+    expect(res.failures).toEqual([]);
+    expect(res.specifiers).toEqual([]);
+    expect((await runModelMethod(res.loaded[0]!, "run")).returnValue).toEqual({ host: true });
+  });
+
+  test("an import map entry pointing zod at a local module is followed", async () => {
+    const dir = writeTree(tempDir("zodshim"), {
+      "deno.json": JSON.stringify({ imports: { zod: "./shim.ts" } }),
+      "shim.ts": 'export * from "npm:zod@4";\nexport const shimmed = true;\n',
+    });
+    const entry = await loadOne(
+      dir,
+      "shimmed.ts",
+      modelSource("@test/shim", "run")
+        .replace('import { z } from "npm:zod@4";', 'import { z, shimmed } from "zod";')
+        .replace(
+          'execute: async (_a: unknown, ctx: any) => ({ method: "run", repoDir: ctx.repoDir })',
+          "execute: async () => ({ shimmed, host: z === (globalThis as any).__swamp_zod.z })",
+        ),
+    );
+    const run = await runModelMethod(entry, "run");
+    expect(run.returnValue).toEqual({ shimmed: true, host: true });
+  });
+
   test("companion assets emitted by Bun.build are written beside the bundle", async () => {
     const dir = writeTree(tempDir("asset"), { "payload.txt": "bundled asset body" });
     const entry = await loadOne(
@@ -818,6 +883,55 @@ describe("CLI", () => {
     expect(out.run.resources[0]!.data.count).toBe(7);
     expect(out.run.resources[0]!.data.text).toContain("ahoy swamp");
     expect(out.run.resources[0]!.data.text).toContain("Hello from extensionFile");
+  });
+
+  test("each version keeps its own secrets, and sensitive numbers are scrubbed", async () => {
+    const src = `import { z } from "npm:zod@4";
+export const model = {
+  type: "@test/versions", version: "2026.12.10.1", globalArguments: z.object({}),
+  resources: {
+    creds: {
+      schema: z.object({ token: z.string().meta({ sensitive: true }), pin: z.number().meta({ sensitive: true }) }),
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
+  },
+  methods: { go: { description: "d", arguments: z.object({}), async execute(_a: unknown, ctx: any) {
+    await ctx.writeResource("creds", "main", { token: "first-secret", pin: 987654 });
+    await ctx.writeResource("creds", "main", { token: "second-secret", pin: 123456 });
+    const v1 = await ctx.readResource("main", 1);
+    ctx.logger.info("pin " + v1.pin);
+    return { v1: v1.token === "first-secret" && v1.pin === 987654, pin: v1.pin };
+  } } },
+};`;
+    const entry = await loadOne(tempDir("versions"), "versions.ts", src);
+    const run = await runModelMethod(entry, "go");
+    expect(run.returnValue).toEqual({ v1: true, pin: "***" });
+    expect(run.logs).toEqual(["[info] @test/versions: pin ***"]);
+  });
+
+  test("keys that sanitize alike keep their own secrets; the runner's sizes are never scrubbed", async () => {
+    const src = `import { z } from "npm:zod@4";
+export const model = {
+  type: "@test/alike", version: "2026.12.10.1", globalArguments: z.object({}),
+  resources: {
+    tok: { schema: z.object({ token: z.string(), expiresIn: z.number() }), sensitiveOutput: true, lifetime: "infinite", garbageCollection: 5 },
+    rec: { schema: z.record(z.string(), z.string().meta({ sensitive: true })), lifetime: "infinite", garbageCollection: 5 },
+  },
+  files: { out: { contentType: "text/plain" } },
+  methods: { go: { description: "d", arguments: z.object({}), async execute(_a: unknown, ctx: any) {
+    await ctx.writeResource("tok", "t", { token: "tok-abcdef", expiresIn: 1200 });
+    await ctx.writeResource("rec", "r", { "db/primary": "first-secret", "db-primary": "second-secret" });
+    await ctx.createFileWriter("out", "o").writeText("x".repeat(1200));
+    const r = await ctx.readResource("r");
+    return { first: r["db/primary"] === "first-secret", second: r["db-primary"] === "second-secret" };
+  } } },
+};`;
+    const entry = await loadOne(tempDir("alike"), "alike.ts", src);
+    const run = await runModelMethod(entry, "go");
+    expect(run.returnValue).toEqual({ first: true, second: true });
+    expect(run.files[0]!.size).toBe(1200);
+    expect(run.dataHandles.map((h) => h.size)).toContain(1200);
   });
 
   test("sensitive values stay out of human-readable and --json output", () => {

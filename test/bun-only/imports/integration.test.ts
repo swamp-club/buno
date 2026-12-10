@@ -361,6 +361,49 @@ describe(".wasm imports (Bun.build)", () => {
     });
   });
 
+  test("stay Bun's when external, or when the output is not an ES module", async () => {
+    for (const external of [["*.wasm"], ["./mod.wasm"]]) {
+      const r = await Bun.build({
+        entrypoints: [join(dir, "local/glue.js")],
+        target: "bun",
+        external,
+        throw: false,
+        plugins: [createDenoImportsPlugin()],
+      });
+      expect(r.success).toBe(true);
+      const text = await r.outputs.find((o) => o.kind === "entry-point")!.text();
+      expect(text).not.toContain("WebAssembly.instantiate");
+    }
+    const cjs = await Bun.build({
+      entrypoints: [join(dir, "local/glue.js")],
+      target: "bun",
+      format: "cjs",
+      throw: false,
+      plugins: [createDenoImportsPlugin()],
+    });
+    expect(cjs.success).toBe(true);
+    expect(await cjs.outputs.find((o) => o.kind === "entry-point")!.text()).not.toContain("WebAssembly.instantiate");
+  });
+
+  test("named by an import-map key that does not end in .wasm are modules too", async () => {
+    const mapped = tree({
+      "deno.json": { imports: { "wasm-mod": "./lib/mod.wasm" } },
+      "lib/mod.wasm": wasmBindgenLike([]),
+      "main.ts": `import * as w from "wasm-mod";\nconsole.log(JSON.stringify(w.add(2, 3)));\n`,
+    });
+    const r = await Bun.build({
+      entrypoints: [join(mapped, "main.ts")],
+      target: "bun",
+      throw: false,
+      outdir: join(mapped, "out"),
+      plugins: [createDenoImportsPlugin()],
+    });
+    expect(r.logs.map(String)).toEqual([]);
+    const ran = await run([join(mapped, "out/main.js")], tmpdir());
+    expect(ran.stderr).toBe("");
+    expect(JSON.parse(ran.stdout)).toBe(5);
+  });
+
   test("of a file that is not WebAssembly fail the build, naming it", async () => {
     const r = await Bun.build({
       entrypoints: [join(dir, "broken.ts")],

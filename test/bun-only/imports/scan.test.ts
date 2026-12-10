@@ -59,6 +59,17 @@ describe("scanExtensionGraph", () => {
     expect(exact.specifiers).not.toContain("npm:zod@4");
   });
 
+  test("provided packages are skipped inline and as import-map targets; other mappings are followed", () => {
+    const dir = tempProject({
+      "deno.json": { imports: { z: "npm:zod@4", zod: "./shim.ts", other: "npm:other-pkg@1" } },
+      "main.ts": 'import "npm:zod@3";\nimport "z";\nimport "z/v4/core";\nimport "zod";\nimport "other";\n',
+      "shim.ts": 'export * from "npm:zod@4";\nimport "npm:shim-dep@2";\n',
+    });
+    const g = scanExtensionGraph(join(dir, "main.ts"), { provided: ["zod"] });
+    expect(g.files).toEqual([join(dir, "main.ts"), join(dir, "shim.ts")]);
+    expect(g.specifiers).toEqual(["npm:other-pkg@1", "npm:shim-dep@2"]);
+  });
+
   test("follows relative static and dynamic imports through a cycle", () => {
     const g = scanExtensionGraph(join(scan, "graph/main.ts"));
     expect(rel(g.files)).toEqual([
@@ -229,6 +240,16 @@ describe("scanExtensionGraph", () => {
     const g = scanExtensionGraph(join(dir, "ext.ts"));
     expect(g.files).toEqual([join(dir, "ext.ts"), join(dir, "lib/mod.wasm"), join(dir, "lib/snippet.js")]);
     expect(g.specifiers).toEqual(["npm:inline-dep@3", "npm:mapped-dep@2", "npm:snippet-dep@1"]);
+    expect(g.missing).toEqual([]);
+  });
+
+  test("a .wasm imported with any type is not a module", () => {
+    const dir = tempProject({
+      "ext.ts": 'import b from "./x.wasm" with { type: "bytes" };\n',
+      "x.wasm": "not wasm",
+    });
+    const g = scanExtensionGraph(join(dir, "ext.ts"));
+    expect(g.files).toEqual([join(dir, "ext.ts")]);
     expect(g.missing).toEqual([]);
   });
 

@@ -25,7 +25,13 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import * as hostZod from "zod";
-import { createDenoImportsPlugin, type PreparedExtensionDeps, prepareExtensionDeps } from "../../src/imports/mod.ts";
+import {
+  createDenoImportsPlugin,
+  createDenoResolver,
+  type DenoResolver,
+  type PreparedExtensionDeps,
+  prepareExtensionDeps,
+} from "../../src/imports/mod.ts";
 
 export type Kind = "model" | "vault" | "datastore" | "report" | "webhook";
 export type DiscoveredKind = Kind | "auto";
@@ -37,11 +43,12 @@ export type DiscoveredKind = Kind | "auto";
 export const HOST_ZOD_MAJOR = 4;
 
 /**
- * `external` entries (Bun.build rules) for dependency preparation: every Zod
- * specifier. The host Zod plugin supplies compatible ones and rejects the rest
- * explicitly, so none of them is installed.
+ * npm packages dependency preparation leaves out (`prepareExtensionDeps`
+ * `provided`): an `npm:zod` specifier, inline or an import-map target, is
+ * never installed. The host Zod plugin supplies compatible ones and rejects
+ * the rest explicitly.
  */
-export const HOST_ZOD_EXTERNAL = ["zod", "npm:zod", "npm:zod@*"] as const;
+export const HOST_PROVIDED_PACKAGES = ["zod"] as const;
 
 const ZOD_SPECIFIER_RE = /^(?:npm:)?zod(?:@([^/]*))?(\/.*)?$/;
 const HOST_ZOD_NAMESPACE = "swamp-host-zod";
@@ -144,27 +151,45 @@ function hostZodModule(): string {
  *   own exports and shares the host's classes;
  * - any other major (`npm:zod@3`) is a bundle error, as Swamp's loader
  *   rejects Zod 3 imports (bundle.ts rejectZodV3Imports).
+ *
+ * A bare specifier is read through the deno.json import map first, found
+ * as the Deno imports plugin finds it (from the first entry point's
+ * directory): the target decides. `"zod": "npm:zod@3"` is rejected,
+ * `"z": "npm:zod@4"` gets the host's Zod, and `"zod": "./vendor/zod.ts"` is
+ * left to the import map. An unmapped `zod` is the host's.
  */
 export function createHostZodPlugin(): BunPlugin {
   return {
     name: "swamp-host-zod",
     setup(build) {
-      build.onResolve({ filter: /^(?:npm:)?zod(?:@[^/]*)?(?:\/.*)?$/ }, (args) => {
-        const spec = parseZodSpecifier(args.path);
+      const first = (build as { config?: Bun.BuildConfig }).config?.entrypoints?.[0];
+      let resolver: DenoResolver | undefined;
+      const importMapTarget = (specifier: string, importer: string): string | undefined => {
+        if (typeof first !== "string") return undefined;
+        resolver ??= createDenoResolver({ root: dirname(resolve(first)), allowRemote: false });
+        return resolver.importMapTarget(specifier, isAbsolute(importer) ? importer : undefined);
+      };
+      // Bare and `npm:` specifiers: any of them may map to Zod.
+      build.onResolve({ filter: /^[^./\\]/ }, (args) => {
+        if (isAbsolute(args.path)) return undefined;
+        const target = importMapTarget(args.path, args.importer);
+        // `npm:/zod@4` is `npm:zod@4`, inline or as a target (dependency preparation leaves out both).
+        const spec = parseZodSpecifier((target ?? args.path).replace(/^npm:\//, "npm:"));
         if (!spec) return undefined;
+        const shown = target === undefined ? `"${args.path}"` : `"${args.path}" (mapped to "${target}")`;
         if (!spec.hostCompatible) {
           const which = Number.isNaN(spec.major) || spec.major === HOST_ZOD_MAJOR
             ? `range "${spec.range}"`
             : `Zod ${spec.major}`;
           throw new Error(
-            `Unsupported Zod import "${args.path}" (${which}): Swamp supplies only Zod ${HOST_ZOD_MAJOR} to ` +
+            `Unsupported Zod import ${shown} (${which}): Swamp supplies only Zod ${HOST_ZOD_MAJOR} to ` +
               `extensions. Port the extension to Zod ${HOST_ZOD_MAJOR}, or pass --self-contained to bundle its own copy.`,
           );
         }
         if (spec.subpath === "") return { path: "zod", namespace: HOST_ZOD_NAMESPACE };
         const file = resolveHostZodSubpath(spec.subpath);
         if (!file) {
-          throw new Error(`Unsupported Zod import "${args.path}": the host's Zod package has no "zod${spec.subpath}" export`);
+          throw new Error(`Unsupported Zod import ${shown}: the host's Zod package has no "zod${spec.subpath}" export`);
         }
         return { path: pathToFileURL(file).href, external: true };
       });
@@ -889,9 +914,9 @@ export async function bundleAndLoadExtensions(
   mkdirSync(options.cacheDir, { recursive: true });
   mkdirSync(options.outDir, { recursive: true });
 
-  const external = options.selfContained ? [] : [...HOST_ZOD_EXTERNAL];
+  const provided = options.selfContained ? [] : [...HOST_PROVIDED_PACKAGES];
   const prepare = (paths: string[]) =>
-    prepareExtensionDeps(paths, { cacheDir: options.cacheDir, external, env: options.env });
+    prepareExtensionDeps(paths, { cacheDir: options.cacheDir, provided, env: options.env });
   const prepStart = performance.now();
   // Prepared once for all entries; when that fails (an entry that does not
   // parse, a package that does not install), per entry, so one broken entry
@@ -946,7 +971,6 @@ export async function bundleAndLoadExtensions(
           createDenoImportsPlugin({
             cacheDir: deps.cacheDir,
             aliases: deps.aliases,
-            external,
           }),
         ],
       });
@@ -1214,7 +1238,10 @@ function protectSensitive(
     const last = path[path.length - 1]!;
     if (!parent || parent[last] === null || parent[last] === undefined) continue;
     const dot = path.join(".");
-    const key = sanitizeVaultKey(`${keyPrefix}/${dot}`);
+    const base = sanitizeVaultKey(`${keyPrefix}/${dot}`);
+    // Paths that sanitize alike (`a/b` and `a-b`) still get keys of their own.
+    let key = base;
+    for (let n = 2; vault.has(key); n++) key = `${base}~${n}`;
     vault.set(key, parent[last]);
     parent[last] = `\${{ vault.get('${RUNNER_VAULT}', '${key}') }}`;
     protectedPaths.push(dot);
@@ -1234,8 +1261,9 @@ function revealSensitive(value: unknown, vault: RunnerVault): unknown {
 }
 
 /**
- * Replaces every occurrence of a secret (string values of 4+ characters) with
- * `***`, in strings and property names. Objects reached more than once (shared or circular) map to the same
+ * Replaces every occurrence of a secret (string values, and numbers written
+ * out, of 4+ characters) with `***`, in strings and property names; a number
+ * equal to a secret becomes `***`. Objects reached more than once (shared or circular) map to the same
  * scrubbed copy, so no reference escapes unscrubbed; dates, regexps, and
  * binary data are kept, maps, sets, and errors are rebuilt scrubbed.
  */
@@ -1245,6 +1273,8 @@ function scrubSecrets<T>(value: T, secrets: readonly string[]): T {
   const scrubString = (s: string) => secrets.reduce((acc, secret) => acc.split(secret).join("***"), s);
   const scrub = (v: unknown): unknown => {
     if (typeof v === "string") return scrubString(v);
+    // A secret number (a sensitive `z.number()` field) is replaced whole.
+    if (typeof v === "number" || typeof v === "bigint") return secrets.includes(String(v)) ? "***" : v;
     if (typeof v !== "object" || v === null) return v;
     if (memo.has(v)) return memo.get(v);
     if (v instanceof Date || v instanceof RegExp || v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return v;
@@ -1313,6 +1343,9 @@ function secretsOf(vault: RunnerVault): string[] {
       // As it appears in JSON text (logged props, a stringified value): quotes,
       // backslashes, and control characters escaped.
       out.add(JSON.stringify(v).slice(1, -1));
+    } else if (typeof v === "number" || typeof v === "bigint") {
+      // As it appears in text (a log line, a stringified value).
+      if (String(v).length >= 4) out.add(String(v));
     } else if (Array.isArray(v)) v.forEach(add);
     else if (isRecord(v)) Object.values(v).forEach(add);
   };
@@ -1547,16 +1580,37 @@ export async function runModelMethod(
 
   const snapshot = (returnValue: unknown, dataHandles?: DataHandle[]): MethodRunResult => {
     const secrets = secretsOf(vault);
+    const scrub = <T>(value: T): T => scrubSecrets(value, secrets);
+    // The runner's own versions, sizes, digests, and ids are never secrets: a
+    // number or digit run that equals one must not be rewritten in them.
+    const ownHandle = (h: DataHandle): DataHandle => {
+      const s = scrub(h);
+      return {
+        ...s,
+        dataId: h.dataId,
+        version: h.version,
+        size: h.size,
+        sha256: h.sha256,
+        metadata: {
+          ...s.metadata,
+          lifetime: h.metadata.lifetime,
+          garbageCollection: h.metadata.garbageCollection,
+          ownerDefinition: h.metadata.ownerDefinition,
+        },
+      };
+    };
     return {
       modelType: type,
       methodName,
       definition,
       durationMs: performance.now() - startedAt,
-      returnValue: scrubSecrets(returnValue, secrets),
-      dataHandles: scrubSecrets(dataHandles && dataHandles.length > 0 ? dataHandles : [...handles], secrets),
-      resources: scrubSecrets(resources, secrets),
-      files: scrubSecrets(files, secrets),
-      logs: scrubSecrets(logs, secrets),
+      returnValue: scrub(returnValue),
+      dataHandles: dataHandles && dataHandles.length > 0
+        ? dataHandles.map((h) => (handles.includes(h) ? ownHandle(h) : scrub(h)))
+        : handles.map(ownHandle),
+      resources: resources.map((r) => ({ ...scrub(r), version: r.version })),
+      files: files.map((f) => ({ ...scrub(f), version: f.version, size: f.size, sha256: f.sha256 })),
+      logs: scrub(logs),
     };
   };
 
@@ -1632,6 +1686,8 @@ export async function runModelMethod(
   };
 
   let tempFileDir: string | undefined;
+  /** Makes each write's vault keys its own: versions of one name, and names that sanitize alike, never share one. */
+  let writeSeq = 0;
 
   const ctx = {
     signal: options.signal ?? new AbortController().signal,
@@ -1657,7 +1713,7 @@ export async function runModelMethod(
       }
       if (typeof name !== "string" || name === "") throw new Error("writeResource: name must be a non-empty string");
       if (!isRecord(data)) throw new Error("writeResource: data must be an object");
-      const keyPrefix = `${type}/${modelId}/${methodName}/${specName}/${name}`;
+      const keyPrefix = `${type}/${modelId}/${methodName}/${specName}/${name}/${++writeSeq}`;
       const { data: stored, protectedPaths } = protectSensitive(data, spec, keyPrefix, vault);
       const bytes = encoder.encode(JSON.stringify(stored));
       const version = store.put(name, bytes);
