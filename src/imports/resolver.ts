@@ -575,7 +575,7 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     const what = o.mapped ? `"${specifier}": it maps to the remote URL ${o.url}, and` : `"${specifier}":`;
     throw new DenoResolveError(
       `Cannot resolve ${what} remote imports are not enabled (set the allowRemote or remoteCacheDir option; ` +
-        `for the buno/imports preload, BUNO_ALLOW_REMOTE=1 or BUNO_REMOTE_CACHE_DIR)`,
+        `for the @swamp-club/buno/imports preload, BUNO_ALLOW_REMOTE=1 or BUNO_REMOTE_CACHE_DIR)`,
     );
   }
 

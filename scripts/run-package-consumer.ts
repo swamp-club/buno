@@ -4,8 +4,8 @@
  * from the registry, i.e. the `bun pm pack` tarball installed into a fresh
  * project outside the repo (scripts/lib/pack.ts).
  *
- * 1. Pack and install: the consumer depends only on `"buno": "file:./<tgz>"`
- *    and its node_modules must hold exactly `buno` (zero runtime
+ * 1. Pack and install: the consumer depends only on `"@swamp-club/buno": "file:./<tgz>"`
+ *    and its node_modules must hold exactly `@swamp-club/buno` (zero runtime
  *    dependencies).
  * 2. Tarball contents (`tar -tzf`; bsdtar on Windows 11 and macOS): every
  *    entry is package.json, README.md, LICENSE or under src/; the entry
@@ -13,21 +13,23 @@
  *    conformance, CI and repo config are not.
  * 3. The packed package.json: no dependencies of any kind, exactly the
  *    expected `exports` keys, `./types` a types-only condition, the bin.
- * 4. Resolution: `buno`, `buno/polyfill`, `buno/imports`, `buno/imports/api`
- *    and `buno/package.json` resolve into node_modules/buno; `buno/types`
- *    (types only) and a deep `buno/src/deno.ts` do not resolve, and
- *    importing `buno/types` at runtime fails.
- * 5. Runtime: `import { Deno, isBuno, bunoVersion } from "buno"` leaves
- *    `globalThis.Deno` alone; `import "buno/polyfill"` and `bun --preload
- *    buno/polyfill` install it.
+ * 4. Resolution: `@swamp-club/buno`, `@swamp-club/buno/polyfill`,
+ *    `@swamp-club/buno/imports`, `@swamp-club/buno/imports/api` and
+ *    `@swamp-club/buno/package.json` resolve into
+ *    node_modules/@swamp-club/buno; `@swamp-club/buno/types` (types only)
+ *    and a deep `@swamp-club/buno/src/deno.ts` do not resolve, and importing
+ *    `@swamp-club/buno/types` at runtime fails.
+ * 5. Runtime: `import { Deno, isBuno, bunoVersion } from "@swamp-club/buno"`
+ *    leaves `globalThis.Deno` alone; `import "@swamp-club/buno/polyfill"`
+ *    and `bun --preload @swamp-club/buno/polyfill` install it.
  * 6. TypeScript: typescript and @types/bun at the versions in buno's
  *    bun.lock, and the tsconfig `bun init -y` writes (Bun 1.4.5; comments
  *    removed), each variant in its own directory with `tsc --noEmit -p`:
- *      types-array       "types": ["bun", "buno/types"]
- *      reference         `/// <reference types="buno/types" />` only
- *      polyfill-only     `import "buno/polyfill"` only (its reference path)
+ *      types-array       "types": ["bun", "@swamp-club/buno/types"]
+ *      reference         `/// <reference types="@swamp-club/buno/types" />` only
+ *      polyfill-only     `import "@swamp-club/buno/polyfill"` only (its reference path)
  *      nodenext          module/moduleResolution NodeNext
- *      explicit-import   `import { Deno } from "buno"`, no global Deno type
+ *      explicit-import   `import { Deno } from "@swamp-club/buno"`, no global Deno type
  *      no-skip-lib-check types-array with skipLibCheck: false, so
  *                        src/types/deno.d.ts is checked against @types/bun
  *    Each file has `// @ts-expect-error` lines (a member Deno lacks,
@@ -35,9 +37,9 @@
  *    overload, not on RequestInit) that fail the run if the types were `any`.
  *    buno ships .ts sources, so each variant also checks buno's own source
  *    under the consumer's settings (noImplicitOverride included).
- * 7. Compile: `bun build --compile` of a program importing buno/polyfill
- *    from the installed package reports `Deno.build.standalone === true`
- *    (and false when run from source).
+ * 7. Compile: `bun build --compile` of a program importing
+ *    `@swamp-club/buno/polyfill` from the installed package reports
+ *    `Deno.build.standalone === true` (and false when run from source).
  *
  * Needs the npm registry (or a warm Bun cache) for typescript and
  * @types/bun. Usage:
@@ -172,7 +174,7 @@ async function contents(tgz: string): Promise<void> {
 // 3. Packed package.json ---------------------------------------------------------------
 function packedPackageJson(): void {
   section("packed package.json");
-  const pkg = JSON.parse(readFileSync(join(project, "node_modules", "buno", "package.json"), "utf8")) as Record<
+  const pkg = JSON.parse(readFileSync(join(project, "node_modules", "@swamp-club", "buno", "package.json"), "utf8")) as Record<
     string,
     unknown
   >;
@@ -197,26 +199,26 @@ function packedPackageJson(): void {
 async function resolution(): Promise<void> {
   section("resolution");
   const want: [string, string][] = [
-    ["buno", "node_modules/buno/src/index.ts"],
-    ["buno/polyfill", "node_modules/buno/src/polyfill.ts"],
-    ["buno/imports", "node_modules/buno/src/imports.ts"],
-    ["buno/imports/api", "node_modules/buno/src/imports/mod.ts"],
-    ["buno/package.json", "node_modules/buno/package.json"],
+    ["@swamp-club/buno", "node_modules/@swamp-club/buno/src/index.ts"],
+    ["@swamp-club/buno/polyfill", "node_modules/@swamp-club/buno/src/polyfill.ts"],
+    ["@swamp-club/buno/imports", "node_modules/@swamp-club/buno/src/imports.ts"],
+    ["@swamp-club/buno/imports/api", "node_modules/@swamp-club/buno/src/imports/mod.ts"],
+    ["@swamp-club/buno/package.json", "node_modules/@swamp-club/buno/package.json"],
   ];
   for (const [spec, path] of want) {
     const got = resolveFrom(project, spec);
     check(`${spec} → ${got}`, got === path);
   }
-  for (const spec of ["buno/types", "buno/src/deno.ts"]) {
+  for (const spec of ["@swamp-club/buno/types", "@swamp-club/buno/src/deno.ts"]) {
     const got = resolveFrom(project, spec);
     check(`${spec} does not resolve at runtime (${got.split("\n")[0]})`, got.startsWith("error:"));
   }
   writeFileSync(
     join(project, "types_runtime.ts"),
-    `try {\n  await import("buno/types");\n  console.log("loaded");\n} catch {\n  console.log("failed");\n}\n`,
+    `try {\n  await import("@swamp-club/buno/types");\n  console.log("loaded");\n} catch {\n  console.log("failed");\n}\n`,
   );
   const r = await run([process.execPath, "--no-install", "types_runtime.ts"]);
-  check("import(\"buno/types\") fails at runtime (types only)", r.stdout.trim() === "failed", outputTail(r));
+  check("import(\"@swamp-club/buno/types\") fails at runtime (types only)", r.stdout.trim() === "failed", outputTail(r));
 }
 
 // 5. Runtime ---------------------------------------------------------------------------
@@ -226,7 +228,7 @@ async function runtime(): Promise<void> {
   writeFileSync(
     join(project, "explicit.ts"),
     [
-      `import { Deno, installDenoGlobal, isBuno, bunoVersion } from "buno";`,
+      `import { Deno, installDenoGlobal, isBuno, bunoVersion } from "@swamp-club/buno";`,
       `console.log(JSON.stringify({`,
       `  isBuno,`,
       `  bunoVersion,`,
@@ -239,7 +241,7 @@ async function runtime(): Promise<void> {
   );
   const explicit = await run([process.execPath, "--no-install", "explicit.ts"]);
   check(
-    `import { Deno } from "buno": isBuno, bunoVersion ${repoPkg.version}, globalThis.Deno untouched`,
+    `import { Deno } from "@swamp-club/buno": isBuno, bunoVersion ${repoPkg.version}, globalThis.Deno untouched`,
     same(lastJson(explicit.stdout), {
       isBuno: true,
       bunoVersion: repoPkg.version,
@@ -252,18 +254,18 @@ async function runtime(): Promise<void> {
   );
   writeFileSync(
     join(project, "polyfill.ts"),
-    `import "buno/polyfill";\nconsole.log(JSON.stringify({ readTextFile: typeof Deno.readTextFile, text: await Deno.readTextFile("hello.txt") }));\n`,
+    `import "@swamp-club/buno/polyfill";\nconsole.log(JSON.stringify({ readTextFile: typeof Deno.readTextFile, text: await Deno.readTextFile("hello.txt") }));\n`,
   );
   const polyfill = await run([process.execPath, "--no-install", "polyfill.ts"]);
   check(
-    `import "buno/polyfill" installs globalThis.Deno`,
+    `import "@swamp-club/buno/polyfill" installs globalThis.Deno`,
     same(lastJson(polyfill.stdout), { readTextFile: "function", text: "hello from the consumer\n" }),
     outputTail(polyfill),
   );
   writeFileSync(join(project, "main.ts"), `console.log(JSON.stringify({ deno: typeof Deno.version.deno, args: Deno.args }));\n`);
-  const preloaded = await run([process.execPath, "--no-install", "--preload", "buno/polyfill", "main.ts", "a", "b c"]);
+  const preloaded = await run([process.execPath, "--no-install", "--preload", "@swamp-club/buno/polyfill", "main.ts", "a", "b c"]);
   check(
-    "bun --preload buno/polyfill main.ts a 'b c'",
+    "bun --preload @swamp-club/buno/polyfill main.ts a 'b c'",
     same(lastJson(preloaded.stdout), { deno: "string", args: ["a", "b c"] }),
     outputTail(preloaded),
   );
@@ -294,30 +296,30 @@ async function typescript(): Promise<void> {
   const variants: { name: string; options?: Record<string, unknown>; source: string[] }[] = [
     {
       name: "types-array",
-      options: { types: ["bun", "buno/types"] },
-      source: [`import type { InstallOptions } from "buno";`, `export const opts: InstallOptions = {};`, ...globalUse],
+      options: { types: ["bun", "@swamp-club/buno/types"] },
+      source: [`import type { InstallOptions } from "@swamp-club/buno";`, `export const opts: InstallOptions = {};`, ...globalUse],
     },
-    { name: "reference", source: [`/// <reference types="buno/types" />`, ...globalUse] },
-    { name: "polyfill-only", source: [`import "buno/polyfill";`, ...globalUse] },
+    { name: "reference", source: [`/// <reference types="@swamp-club/buno/types" />`, ...globalUse] },
+    { name: "polyfill-only", source: [`import "@swamp-club/buno/polyfill";`, ...globalUse] },
     {
       name: "nodenext",
       options: { module: "NodeNext", moduleResolution: "NodeNext" },
-      source: [`import "buno/polyfill";`, `import type { InstallOptions } from "buno";`, `export const opts: InstallOptions = {};`, ...globalUse],
+      source: [`import "@swamp-club/buno/polyfill";`, `import type { InstallOptions } from "@swamp-club/buno";`, `export const opts: InstallOptions = {};`, ...globalUse],
     },
     {
       name: "explicit-import",
       source: [
-        `import { Deno, type DenoNamespace, type InstallOptions } from "buno";`,
+        `import { Deno, type DenoNamespace, type InstallOptions } from "@swamp-club/buno";`,
         `export const ns: DenoNamespace = Deno;`,
         `export const opts: InstallOptions = {};`,
         `export const text: string = await Deno.readTextFile("hello.txt");`,
-        `// @ts-expect-error no global Deno type without buno/types or buno/polyfill`,
+        `// @ts-expect-error no global Deno type without @swamp-club/buno/types or @swamp-club/buno/polyfill`,
         `globalThis.Deno;`,
       ],
     },
     {
       name: "no-skip-lib-check",
-      options: { types: ["bun", "buno/types"], skipLibCheck: false },
+      options: { types: ["bun", "@swamp-club/buno/types"], skipLibCheck: false },
       source: globalUse,
     },
   ];
@@ -335,10 +337,10 @@ async function typescript(): Promise<void> {
 
 // 7. Compile ---------------------------------------------------------------------------
 async function compiled(): Promise<void> {
-  section("bun build --compile with buno/polyfill from the package");
+  section("bun build --compile with @swamp-club/buno/polyfill from the package");
   writeFileSync(
     join(project, "standalone.ts"),
-    `import "buno/polyfill";\nconsole.log(JSON.stringify({ standalone: Deno.build.standalone, deno: typeof Deno.version.deno }));\n`,
+    `import "@swamp-club/buno/polyfill";\nconsole.log(JSON.stringify({ standalone: Deno.build.standalone, deno: typeof Deno.version.deno }));\n`,
   );
   const exe = join(project, `standalone${isWindows ? ".exe" : ""}`);
   const build = await run([process.execPath, "build", "--compile", "standalone.ts", "--outfile", exe]);

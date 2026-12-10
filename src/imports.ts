@@ -1,11 +1,11 @@
 /**
- * `buno/imports`: side-effect entry that registers the Deno import plugin for
+ * `@swamp-club/buno/imports`: side-effect entry that registers the Deno import plugin for
  * this process. It exports nothing; the API (createDenoImportsPlugin,
- * prepareExtensionDeps, syncProject, prefetchRemote, …) is `buno/imports/api`,
+ * prepareExtensionDeps, syncProject, prefetchRemote, …) is `@swamp-club/buno/imports/api`,
  * which registers nothing.
  *
- * Use as `bun --preload buno/imports`. When the code also needs `Deno.*`,
- * preload this first: `bun --preload buno/imports --preload buno/polyfill`.
+ * Use as `bun --preload @swamp-club/buno/imports`. When the code also needs `Deno.*`,
+ * preload this first: `bun --preload @swamp-club/buno/imports --preload @swamp-club/buno/polyfill`.
  * The polyfill's `load` event timer imports `Bun.main`, which can start
  * loading the entry before a later preload has registered the plugin.
  * Under `bun test` (no `load` timer) the order does not matter.

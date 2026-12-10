@@ -1,8 +1,8 @@
 /**
  * buno — a `Deno.*` compatibility shim for Bun.
  *
- * `import { Deno } from "buno"` gives the namespace without touching
- * globals; `import "buno/polyfill"` (or `bun --preload buno/polyfill`)
+ * `import { Deno } from "@swamp-club/buno"` gives the namespace without touching
+ * globals; `import "@swamp-club/buno/polyfill"` (or `bun --preload @swamp-club/buno/polyfill`)
  * installs it on `globalThis`.
  */
 

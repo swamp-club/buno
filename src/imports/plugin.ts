@@ -288,7 +288,7 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     let importer: string | undefined = args.importer || undefined;
     if (cache && importer && REMOTE_URL.test(importer)) {
       const entry = cache.lookup(importer);
-      if (!entry) throw new Error(`buno/imports: remote module ${importer} is missing from ${cache.dir}`);
+      if (!entry) throw new Error(`@swamp-club/buno/imports: remote module ${importer} is missing from ${cache.dir}`);
       importer = entry.path;
     }
     return then(resolver.resolveMaybeAsync(args.path, importer), (r) => {

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "buno",
+      "name": "@swamp-club/buno",
       "devDependencies": {
         "@std/assert": "npm:@jsr/std__assert@1.0.19",
         "@std/async": "npm:@jsr/std__async@1.2.0",

@@ -5,7 +5,7 @@
  *   buno sync [options]               deno.json → package.json / bunfig.toml / tsconfig.json
  *   buno prepare <entry...> [options] install an extension's npm:/jsr: packages into a cache dir
  *
- * Nothing here is loaded by `buno` or `buno/polyfill`.
+ * Nothing here is loaded by `@swamp-club/buno` or `@swamp-club/buno/polyfill`.
  */
 
 import { relative } from "node:path";
@@ -42,7 +42,7 @@ const PREPARE_USAGE = `Usage: buno prepare <entry...> --cache-dir <dir> [options
 
 Scans the entries' local module graph for npm:/jsr: imports (and the deno.json
 import-map entries they use), installs each version under its own alias in
-<dir>, and writes <dir>/buno-aliases.json for the buno/imports plugin
+<dir>, and writes <dir>/buno-aliases.json for the @swamp-club/buno/imports plugin
 (BUNO_IMPORTS_CACHE_DIR=<dir>).
 
 Options:

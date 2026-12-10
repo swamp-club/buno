@@ -5,7 +5,7 @@ Deno 2.9.8 code on Bun 1.4.5+, verified directly against Deno itself. Zero
 runtime dependencies.
 
 - [Usage](#usage) — install, polyfill/explicit import, TypeScript types, and
-  `buno/imports`
+  `@swamp-club/buno/imports`
 - [What buno supports](#what-buno-supports) — member-by-member compatibility
   matrix, import resolution, and runtime differences
 - [Verification](#verification) — how buno is tested against Deno and its
@@ -16,42 +16,42 @@ runtime dependencies.
 ### Install
 
 ```bash
-bun add buno
+bun add @swamp-club/buno
 ```
 
 Requires Bun **1.4.5 or newer** (`engines.bun`). buno has no runtime
 dependencies and ships its TypeScript sources directly for Bun to execute.
 
-| Entry point        | What it provides                                                                                   |
-| ------------------ | -------------------------------------------------------------------------------------------------- |
-| `buno`             | `Deno`, `installDenoGlobal`, `uninstallDenoGlobal`, `createDenoNamespace` (no global side effects) |
-| `buno/polyfill`    | Side effect: installs `globalThis.Deno` and loads global `Deno` types                              |
-| `buno/types`       | Types only: global `Deno` namespace declarations (see [TypeScript](#typescript))                   |
-| `buno/imports`     | Side-effect preload: registers Deno import resolution (`bun --preload buno/imports`)               |
-| `buno/imports/api` | Programmatic API for import resolution, syncing, and bundling (no side effects)                    |
-| `buno` (CLI)       | `buno sync` and `buno prepare`                                                                     |
+| Entry point                    | What it provides                                                                                               |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `@swamp-club/buno`             | `Deno`, `installDenoGlobal`, `uninstallDenoGlobal`, `createDenoNamespace` (no global side effects)             |
+| `@swamp-club/buno/polyfill`    | Side effect: installs `globalThis.Deno` and loads global `Deno` types                                          |
+| `@swamp-club/buno/types`       | Types only: global `Deno` namespace declarations (see [TypeScript](#typescript))                               |
+| `@swamp-club/buno/imports`     | Side-effect preload: registers Deno import resolution (`bun --preload @swamp-club/buno/imports`)               |
+| `@swamp-club/buno/imports/api` | Programmatic API for import resolution, syncing, and bundling (no side effects)                                |
+| `buno` (CLI)                   | `buno sync` and `buno prepare`                                                                                 |
 
 ### Using `Deno.*`
 
 **Global polyfill** — import for side effects or preload with Bun:
 
 ```ts
-import "buno/polyfill";
+import "@swamp-club/buno/polyfill";
 
 console.log(Deno.cwd());
 ```
 
 ```bash
-bun --preload buno/polyfill ./your-script.ts
+bun --preload @swamp-club/buno/polyfill ./your-script.ts
 ```
 
 For custom setup (such as an in-memory permission policy or `workerPreload`),
-call `installDenoGlobal(options)` from `"buno"` instead.
+call `installDenoGlobal(options)` from `"@swamp-club/buno"` instead.
 
 **Explicit import** — use `Deno` without modifying `globalThis`:
 
 ```ts
-import { Deno } from "buno";
+import { Deno } from "@swamp-club/buno";
 
 console.log(Deno.cwd());
 console.log(Deno.env.get("HOME"));
@@ -62,33 +62,33 @@ under `bun test` and plain `bun`, as it is outside `deno bench`; the package
 does not ship a `deno bench` equivalent.
 
 ```bash
-bun test --isolate --preload buno/polyfill
+bun test --isolate --preload @swamp-club/buno/polyfill
 ```
 
 ### TypeScript
 
-`buno/types` declares the global `Deno` namespace (extracted from Deno 2.9.8's
-`deno types`) plus Deno's web API additions (`WebSocketOptions`,
+`@swamp-club/buno/types` declares the global `Deno` namespace (extracted from
+Deno 2.9.8's `deno types`) plus Deno's web API additions (`WebSocketOptions`,
 `fetch(input, { client })`, and `WorkerOptions.deno`). Enable it in any one of
 three ways:
 
-1. `import "buno/polyfill"` — brings both `globalThis.Deno` and its global
-   types.
-2. Add `"buno/types"` to `tsconfig.json`:
+1. `import "@swamp-club/buno/polyfill"` — brings both `globalThis.Deno` and its
+   global types.
+2. Add `"@swamp-club/buno/types"` to `tsconfig.json`:
 
    ```jsonc
    {
      "compilerOptions": {
-       "types": ["bun", "buno/types"]
+       "types": ["bun", "@swamp-club/buno/types"]
      }
    }
    ```
 
-3. Add `/// <reference types="buno/types" />` in one file.
+3. Add `/// <reference types="@swamp-club/buno/types" />` in one file.
 
-`buno/types` is types only (importing it at runtime fails).
-`import { Deno } from "buno"` is typed automatically without adding a global
-`Deno` type.
+`@swamp-club/buno/types` is types only (importing it at runtime fails).
+`import { Deno } from "@swamp-club/buno"` is typed automatically without adding
+a global `Deno` type.
 
 **Compiler requirements:**
 - Install `@types/bun` (`bun add -d @types/bun`).
@@ -99,9 +99,9 @@ three ways:
   works, including `skipLibCheck: false` and `noImplicitOverride`).
 
 **Type caveats:**
-- `buno/types` declares the full Deno 2.9.8 namespace, including unimplemented
-  Phase 4 APIs — check the [Compatibility matrix](#compatibility-matrix) for
-  runtime availability.
+- `@swamp-club/buno/types` declares the full Deno 2.9.8 namespace, including
+  unimplemented Phase 4 APIs — check the
+  [Compatibility matrix](#compatibility-matrix) for runtime availability.
 - `new WebSocket(url, { client })` with an inline object literal fails excess
   property checking against `Bun.WebSocketOptions`; pass a variable typed as
   `WebSocketOptions` or spread it (`{ ...(client ? { client } : {}) }`).
@@ -110,17 +110,18 @@ three ways:
 
 ### Deno imports (opt-in)
 
-`buno/imports` lets Bun run and bundle unmodified Deno code without a `deno`
-binary. `buno` and `buno/polyfill` never load it unless you opt in.
+`@swamp-club/buno/imports` lets Bun run and bundle unmodified Deno code without
+a `deno` binary. `@swamp-club/buno` and `@swamp-club/buno/polyfill` never load
+it unless you opt in.
 
 #### Runtime and tests
 
 ```bash
-# Scripts: preload buno/imports before buno/polyfill
-bun --preload buno/imports --preload buno/polyfill ./main.ts
+# Scripts: preload @swamp-club/buno/imports before @swamp-club/buno/polyfill
+bun --preload @swamp-club/buno/imports --preload @swamp-club/buno/polyfill ./main.ts
 
 # Tests: preload order does not matter under bun test
-bun test --isolate --preload buno/polyfill --preload buno/imports
+bun test --isolate --preload @swamp-club/buno/polyfill --preload @swamp-club/buno/imports
 ```
 
 Config discovery walks up to the nearest `deno.json` / `deno.jsonc` from the
@@ -151,7 +152,7 @@ Additional flags: `--root <dir>`, `--config <path>`, `--members` (also write
 workspace member `package.json` files), `--tsconfig` (write `tsconfig.json`
 `paths` and JSX settings), and `--scan <entry>` (repeatable; include inline
 `npm:`/`jsr:` imports from a module graph). Programmatic API:
-`syncProject(options)` from `"buno/imports/api"`.
+`syncProject(options)` from `"@swamp-club/buno/imports/api"`.
 
 #### Bundling with `Bun.build`
 
@@ -164,7 +165,7 @@ inside `Bun.build` (or `Bun.plugin`):
 import {
   createDenoImportsPlugin,
   prepareExtensionDeps,
-} from "buno/imports/api";
+} from "@swamp-club/buno/imports/api";
 
 const entry = "/path/to/extension.ts";
 const deps = await prepareExtensionDeps(entry, {
@@ -209,7 +210,7 @@ accept:
 `allowRemote: true` (or `BUNO_ALLOW_REMOTE=1`) to fetch and cache modules on
 disk, or `allowRemote: "cache-only"` (`BUNO_ALLOW_REMOTE=cache-only`) for
 offline/CI builds. Use `prefetchRemote(urls, { remoteCacheDir })` from
-`"buno/imports/api"` to warm the remote cache and collect transitive
+`"@swamp-club/buno/imports/api"` to warm the remote cache and collect transitive
 `npm:`/`jsr:` specifiers (`remote.packages`) to pass into
 `prepareExtensionDeps(..., { specifiers: remote.packages })`.
 
@@ -219,7 +220,7 @@ offline/CI builds. Use `prefetchRemote(urls, { remoteCacheDir })` from
 
 <!-- BEGIN GENERATED: compat-matrix (bun run docs:readme; do not edit) -->
 
-Deno 2.9.8 exposes 136 members on its namespace with every `--unstable-*` flag. buno implements 111 of them: 97 as Deno does, 13 with a documented difference, and the `internal` key (Deno's runtime internals, not public API). 25 are not implemented yet (Phase 4: unstable and legacy APIs); `buno/types` still declares them, as types only.
+Deno 2.9.8 exposes 136 members on its namespace with every `--unstable-*` flag. buno implements 111 of them: 97 as Deno does, 13 with a documented difference, and the `internal` key (Deno's runtime internals, not public API). 25 are not implemented yet (Phase 4: unstable and legacy APIs); `@swamp-club/buno/types` still declares them, as types only.
 
 Status and shape are measured by `bun run audit:surface` against Deno on every CI platform; the area and notes come from `scripts/lib/compat-areas.ts`.
 
@@ -377,7 +378,7 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 | KV and cron | `openKv` | function | Phase 4 | — | unstable (`--unstable-kv`) |
 | WebGPU | `UnsafeWindowSurface` | class | Phase 4 | — | unstable (`--unstable-webgpu`) |
 | WebGPU | `webgpu` | object | Phase 4 | — | unstable (`--unstable-webgpu`) |
-| Tooling and telemetry | `bundle` | function | Phase 4 | — | unstable (`--unstable-bundle`); use `Bun.build` with `buno/imports` |
+| Tooling and telemetry | `bundle` | function | Phase 4 | — | unstable (`--unstable-bundle`); use `Bun.build` with `@swamp-club/buno/imports` |
 | Tooling and telemetry | `jupyter` | unknown | Phase 4 | — | `deno jupyter` only |
 | Tooling and telemetry | `telemetry` | object | Phase 4 | — | OpenTelemetry API |
 | Internal | `internal` | symbol | internal | exact | the key exists; the object behind it is Deno's runtime internals |
@@ -387,7 +388,7 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 
 ### Opt-in Deno imports
 
-`buno/imports` supports:
+`@swamp-club/buno/imports` supports:
 - `deno.json` / `deno.jsonc` `imports` and `scopes` (including Deno's implicit
   subpath mapping for `npm:`/`jsr:` entries)
 - Deno `workspace` members resolved by name through their `exports`
@@ -395,7 +396,7 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 - Optional on-disk cached `http(s)://` modules (following redirects, blocking
   remote-to-`file:` and `https:`-to-`http:` imports)
 
-Known limits of `buno/imports`:
+Known limits of `@swamp-club/buno/imports`:
 - At runtime, `require("npm:...")`, `import.meta.resolve("npm:...")`, and
   auto-injected JSX runtime imports are not rewritten (all are handled in
   `Bun.build`).
@@ -441,7 +442,7 @@ These are inherent differences between running on Bun vs. Deno's runtime:
   content-addressed filename instead.
 - **Workers in bundles and `--compile` binaries.** Pass
   `installDenoGlobal({ force: true, workerPreload: "<on-disk polyfill>" })` or
-  have the Worker `import "buno/polyfill"` directly. `import.meta.main` is
+  have the Worker `import "@swamp-club/buno/polyfill"` directly. `import.meta.main` is
   `false` inside Bun Workers (Deno reports `true`), and `node:worker_threads`
   threads do not auto-install `Deno`.
 - **Exit behavior.** `Deno.exit()` can drop still-queued asynchronous
@@ -456,7 +457,7 @@ These are inherent differences between running on Bun vs. Deno's runtime:
   `Deno.run`/`Deno.Process`, `Deno.serveHttp`, `Deno.listenDatagram`,
   `Deno.resolveDns`, QUIC, WebTransport, WebGPU, `Deno.telemetry`, and
   `Deno.jupyter` are not implemented at runtime (declared as types only in
-  `buno/types`).
+  `@swamp-club/buno/types`).
 
 ## Verification
 
@@ -472,7 +473,7 @@ audit entry, or known-difference entry) that fails CI if it goes stale.
 | Namespace surface audit   | `bun run audit:surface`                                                            | Compares `Deno` member names, order, descriptors, `typeof`, `length`, prototypes, and nested shapes against Deno     |
 | Unit & standalone tests   | `bun test`                                                                         | Tests internals, `Deno.test`/`Deno.bench` failures, `bun build --compile` binaries, type guards, and README tooling  |
 | Types & package consumer  | `bun run typecheck`, `bun run types:check`, `bun run test:package`                 | Checks `deno.d.ts` against `deno types` and `@types/bun`; installs the packed tarball in a fresh project (6 `tsc` configs, zero deps, `--compile`) |
-| Real-world & bundling     | `bun run test:swamp-compat`, `bun run test:swamp-deps`, `bun run test:extension-bundling` | Checks real-world app contracts, ecosystem packages sniffing `Deno`, and Deno-free `Bun.build` + `buno/imports`      |
+| Real-world & bundling     | `bun run test:swamp-compat`, `bun run test:swamp-deps`, `bun run test:extension-bundling` | Checks real-world app contracts, ecosystem packages sniffing `Deno`, and Deno-free `Bun.build` + `@swamp-club/buno/imports` |
 | Startup budget            | `bun run bench:startup --check`                                                    | Gates static/runtime lazy-loading module counts and, under `CI=true` or `--check-timing`, preload timing overhead (budget 29 ms Linux/macOS, 44 ms Windows; recorded ~8 ms and ~14.5 ms) |
 | Bun assumption probes     | `bun run spike`                                                                    | Tracks underlying Bun runtime assumptions across Linux (x64, arm64, Alpine musl), macOS, and Windows                 |
 | Generated README checks   | `bun run docs:readme:check`                                                        | Ensures the compatibility matrix (all platforms) and Linux x64 conformance scorecard match the latest verified runs  |

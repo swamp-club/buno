@@ -5,8 +5,8 @@
  * exports, runtime and tsc checks) and scripts/run-extension-bundling.ts
  * step 5 (the `buno/imports` consumer).
  *
- * The consumer depends on nothing but `"buno": "file:./<tgz>"`, so after
- * `bun install` its node_modules must hold exactly `buno`: that is the
+ * The consumer depends on nothing but `"@swamp-club/buno": "file:./<tgz>"`, so after
+ * `bun install` its node_modules must hold exactly `@swamp-club/buno`: that is the
  * zero-runtime-dependency check. `bun install` reaches the npm registry (or
  * Bun's cache) only for what the consumer itself adds.
  */
@@ -60,7 +60,7 @@ export interface PackOptions {
   project: string;
   check: Check;
   run?: Runner;
-  /** Extra fields for the consumer's package.json (its dependencies stay `buno` only). */
+  /** Extra fields for the consumer's package.json (its dependencies stay `@swamp-club/buno` only). */
   packageJson?: Record<string, unknown>;
   /** Files (relative path → content) written into the project before `bun install`. */
   files?: Record<string, string>;
@@ -68,7 +68,7 @@ export interface PackOptions {
 
 /**
  * Packs `repo` into `project`, writes a consumer package.json depending on
- * the tarball, installs it and checks that node_modules holds only `buno`.
+ * the tarball, installs it and checks that node_modules holds only `@swamp-club/buno`.
  * Returns the tarball's file name, or undefined after a failed step (the
  * failure is reported through `check`).
  */
@@ -87,7 +87,7 @@ export async function packAndInstall(opts: PackOptions): Promise<string | undefi
         private: true,
         type: "module",
         ...opts.packageJson,
-        dependencies: { buno: `file:./${tarball}` },
+        dependencies: { "@swamp-club/buno": `file:./${tarball}` },
       },
       null,
       2,
@@ -97,7 +97,7 @@ export async function packAndInstall(opts: PackOptions): Promise<string | undefi
   const install = await run([process.execPath, "install", "--no-progress"], project);
   if (!check("bun install", install.code === 0, outputTail(install))) return undefined;
   const modules = nodeModules(project);
-  check(`zero runtime dependencies: node_modules holds ${modules.join(", ")}`, JSON.stringify(modules) === '["buno"]');
+  check(`zero runtime dependencies: node_modules holds ${modules.join(", ")}`, JSON.stringify(modules) === '["@swamp-club/buno"]');
   return tarball;
 }
 

@@ -287,7 +287,7 @@ function compiledBundleHarness(): Promise<string | undefined> {
 async function runSwampBundle(label: string, out: string, mode: Mode): Promise<void> {
   const exe = await compiledBundleHarness();
   const runners: [string, string[]][] = [
-    ["bun", [process.execPath, "--preload", "buno/polyfill", "test/swamp-compat/run_bundle.ts", out, mode]],
+    ["bun", [process.execPath, "--preload", "@swamp-club/buno/polyfill", "test/swamp-compat/run_bundle.ts", out, mode]],
   ];
   if (exe) runners.push(["compiled", [exe, out, mode]]);
   const signatures: string[] = [];
@@ -814,21 +814,24 @@ async function consumer(): Promise<void> {
   });
   if (!tarball) return;
   const resolved = (spec: string) => resolveFrom(project, spec);
-  check(`buno/imports → ${resolved("buno/imports")}`, resolved("buno/imports") === "node_modules/buno/src/imports.ts");
   check(
-    `buno/imports/api → ${resolved("buno/imports/api")}`,
-    resolved("buno/imports/api") === "node_modules/buno/src/imports/mod.ts",
+    `@swamp-club/buno/imports → ${resolved("@swamp-club/buno/imports")}`,
+    resolved("@swamp-club/buno/imports") === "node_modules/@swamp-club/buno/src/imports.ts",
   );
   check(
-    `buno/polyfill → ${resolved("buno/polyfill")}`,
-    resolved("buno/polyfill") === "node_modules/buno/src/polyfill.ts",
+    `@swamp-club/buno/imports/api → ${resolved("@swamp-club/buno/imports/api")}`,
+    resolved("@swamp-club/buno/imports/api") === "node_modules/@swamp-club/buno/src/imports/mod.ts",
+  );
+  check(
+    `@swamp-club/buno/polyfill → ${resolved("@swamp-club/buno/polyfill")}`,
+    resolved("@swamp-club/buno/polyfill") === "node_modules/@swamp-club/buno/src/polyfill.ts",
   );
 
   cpSync(join(fixtures, "inline", "extension.ts"), join(project, "ext", "extension.ts"));
   writeFileSync(
     join(project, "build.ts"),
     [
-      `import { createDenoImportsPlugin, prefetchRemote, prepareExtensionDeps, syncProject } from "buno/imports/api";`,
+      `import { createDenoImportsPlugin, prefetchRemote, prepareExtensionDeps, syncProject } from "@swamp-club/buno/imports/api";`,
       `const deps = await prepareExtensionDeps(["./ext/extension.ts"], { cacheDir: ".buno-cache" });`,
       `const result = await Bun.build({`,
       `  entrypoints: ["./ext/extension.ts"],`,
@@ -844,7 +847,7 @@ async function consumer(): Promise<void> {
   );
   const built = await run([process.execPath, "--no-install", "build.ts"], project);
   check(
-    "consumer: prepareExtensionDeps() + Bun.build() through buno/imports/api",
+    "consumer: prepareExtensionDeps() + Bun.build() through @swamp-club/buno/imports/api",
     JSON.stringify(lastJson(built.stdout)) ===
       JSON.stringify({
         specifiers: ["jsr:@std/path@^1.1.4", "jsr:@std/text@1", "npm:zod@4"],
@@ -855,19 +858,19 @@ async function consumer(): Promise<void> {
   );
   // Importing the API registers nothing: an npm: import still fails afterwards,
   // although BUNO_IMPORTS_CACHE_DIR would let a registered plugin resolve it
-  // (the control, importing buno/imports instead, shows that it does).
+  // (the control, importing @swamp-club/buno/imports instead, shows that it does).
   const probe = (module: string) =>
     `import ${
       JSON.stringify(module)
     };\ntry {\n  await import("./ext/extension.ts");\n  console.log("registered");\n} ` +
     `catch {\n  console.log("not registered");\n}\n`;
-  writeFileSync(join(project, "api_only.ts"), probe("buno/imports/api"));
-  writeFileSync(join(project, "api_control.ts"), probe("buno/imports"));
+  writeFileSync(join(project, "api_only.ts"), probe("@swamp-club/buno/imports/api"));
+  writeFileSync(join(project, "api_control.ts"), probe("@swamp-club/buno/imports"));
   const cacheEnv = { BUNO_IMPORTS_CACHE_DIR: join(project, ".buno-cache") };
   const apiOnly = await run([process.execPath, "--no-install", "api_only.ts"], project, cacheEnv);
   const apiControl = await run([process.execPath, "--no-install", "api_control.ts"], project, cacheEnv);
   check(
-    "consumer: importing buno/imports/api registers no runtime plugin (importing buno/imports does)",
+    "consumer: importing @swamp-club/buno/imports/api registers no runtime plugin (importing @swamp-club/buno/imports does)",
     apiOnly.stdout.trim() === "not registered" && apiControl.stdout.trim() === "registered",
     `api: ${tail(apiOnly)}\ncontrol: ${tail(apiControl)}`,
   );
@@ -876,12 +879,20 @@ async function consumer(): Promise<void> {
     `import { model } from "./ext/extension.ts";\nconsole.log(JSON.stringify({ type: model.type, deno: typeof Deno.version.deno }));\n`,
   );
   const preloaded = await run(
-    [process.execPath, "--no-install", "--preload", "buno/imports", "--preload", "buno/polyfill", "main.ts"],
+    [
+      process.execPath,
+      "--no-install",
+      "--preload",
+      "@swamp-club/buno/imports",
+      "--preload",
+      "@swamp-club/buno/polyfill",
+      "main.ts",
+    ],
     project,
     { BUNO_IMPORTS_CACHE_DIR: join(project, ".buno-cache") },
   );
   check(
-    "consumer: bun --preload buno/imports --preload buno/polyfill",
+    "consumer: bun --preload @swamp-club/buno/imports --preload @swamp-club/buno/polyfill",
     JSON.stringify(lastJson(preloaded.stdout)) === JSON.stringify({ type: "@test/inline-deps", deno: "string" }),
     tail(preloaded),
   );
@@ -900,7 +911,7 @@ async function consumer(): Promise<void> {
   check(
     `buno sync: package.json dependencies ${JSON.stringify(pkg.dependencies)}`,
     pkg.dependencies?.zod === "^4.1.0" && pkg.dependencies["@std/path"] === "npm:@jsr/std__path@^1.1.4" &&
-      pkg.dependencies.buno === `file:./${tarball}`,
+      pkg.dependencies["@swamp-club/buno"] === `file:./${tarball}`,
   );
   check(
     "buno sync: bunfig.toml has the @jsr scope",

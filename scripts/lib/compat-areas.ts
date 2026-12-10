@@ -228,7 +228,7 @@ export const MEMBERS: Readonly<Record<string, MemberEntry>> = {
   UnsafeWindowSurface: phase4("WebGPU", "unstable (`--unstable-webgpu`)"),
 
   // Tooling and telemetry
-  bundle: phase4("Tooling and telemetry", "unstable (`--unstable-bundle`); use `Bun.build` with `buno/imports`"),
+  bundle: phase4("Tooling and telemetry", "unstable (`--unstable-bundle`); use `Bun.build` with `@swamp-club/buno/imports`"),
   telemetry: phase4("Tooling and telemetry", "OpenTelemetry API"),
   jupyter: phase4("Tooling and telemetry", "`deno jupyter` only"),
 

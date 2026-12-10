@@ -1,11 +1,11 @@
 /**
- * `buno/imports/api` — opt-in Deno import resolution for Bun: deno.json /
+ * `@swamp-club/buno/imports/api` — opt-in Deno import resolution for Bun: deno.json /
  * deno.jsonc `imports`, `scopes` and `workspace` exports, and inline
- * `npm:` / `jsr:` specifiers, at runtime (`bun --preload buno/imports`) and
+ * `npm:` / `jsr:` specifiers, at runtime (`bun --preload @swamp-club/buno/imports`) and
  * in `Bun.build({ plugins: [createDenoImportsPlugin()] })`. Importing this
  * module has no side effects (no plugin is registered).
  *
- * Nothing here is loaded by `buno` or `buno/polyfill`.
+ * Nothing here is loaded by `@swamp-club/buno` or `@swamp-club/buno/polyfill`.
  */
 
 export { discoverWorkspace, findDenoConfig, loadWorkspace, readDenoConfig } from "./config.ts";

@@ -1,8 +1,27 @@
 {
-  "name": "buno",
+  "name": "@swamp-club/buno",
   "version": "0.1.0",
   "description": "A Deno.* compatibility shim for Bun",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/swamp-club/buno.git"
+  },
+  "homepage": "https://github.com/swamp-club/buno#readme",
+  "bugs": {
+    "url": "https://github.com/swamp-club/buno/issues"
+  },
+  "keywords": [
+    "deno",
+    "bun",
+    "polyfill",
+    "compatibility",
+    "shim",
+    "jsr"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./src/index.ts",
   "module": "./src/index.ts",

@@ -174,7 +174,7 @@ export function renderMatrix({ audit, members, denoVersion }: MatrixInput): stri
     `Deno ${denoVersion} exposes ${names.length} members on its namespace with every \`--unstable-*\` flag. ` +
       `buno implements ${audit.present} of them: ${yes} as Deno does, ${partial} with a documented difference, ` +
       `and ${internal === 1 ? "the `internal` key" : `${internal} internal keys`} (Deno's runtime internals, not public API). ` +
-      `${phase4} are not implemented yet (Phase 4: unstable and legacy APIs); \`buno/types\` still declares them, as types only.`,
+      `${phase4} are not implemented yet (Phase 4: unstable and legacy APIs); \`@swamp-club/buno/types\` still declares them, as types only.`,
     "",
     "Status and shape are measured by `bun run audit:surface` against Deno on every CI platform; " +
       "the area and notes come from `scripts/lib/compat-areas.ts`.",

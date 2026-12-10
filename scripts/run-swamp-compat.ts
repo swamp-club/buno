@@ -455,13 +455,13 @@ function compiledHarness(): string | undefined {
 
 /**
  * Runs one bundle under each runtime: bun with the polyfill preloaded (as
- * consumers load `buno/polyfill`, resolved here by self-reference), the
+ * consumers load `@swamp-club/buno/polyfill`, resolved here by self-reference), the
  * compiled harness, and Deno. Every run must pass, with the same check names
  * and outcomes as the bun run.
  */
 function runBundle(label: string, out: string, mode: "external" | "self-contained"): void {
   const runners: [string, string[]][] = [
-    ["bun", [process.execPath, "--preload", "buno/polyfill", "test/swamp-compat/run_bundle.ts", out, mode]],
+    ["bun", [process.execPath, "--preload", "@swamp-club/buno/polyfill", "test/swamp-compat/run_bundle.ts", out, mode]],
   ];
   const exe = compiledHarness();
   if (exe) runners.push(["compiled", [exe, out, mode]]);
