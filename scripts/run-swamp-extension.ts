@@ -28,10 +28,12 @@ import {
   bundleAndLoadExtensions,
   type DiscoveredEntry,
   discoverFromPath,
+  type DiscoveryProblem,
   isRegistrySpecifier,
   type LoadedEntry,
   MethodRunError,
   type MethodRunResult,
+  normalizeModelType,
   parseKeyValuePairs,
   runModelMethod,
   safeStringify,
@@ -144,7 +146,7 @@ function selectModelToRun(loaded: readonly LoadedEntry[], typeFilter: string | u
     throw new Error(`--run ${method} requested, but no model/behavior extensions were loaded`);
   }
   if (typeFilter) {
-    const exact = models.find((m) => m.exportedType === typeFilter);
+    const exact = models.find((m) => normalizeModelType(m.exportedType) === normalizeModelType(typeFilter));
     if (!exact) {
       throw new Error(
         `No loaded model matches --type "${typeFilter}". Available: ${models.map((m) => m.exportedType).join(", ")}`,
@@ -193,8 +195,8 @@ function describeFailure(stage: Stage, err: unknown): ReportError {
  * prints while it is imported or run (console.*, process.stdout.write,
  * Deno.stdout) goes to stderr instead; the returned function writes the report
  * to the real stdout and resolves once it is flushed (a pipe takes it in
- * chunks, and `process.exit` drops what is still queued). Raw
- * `fs.writeSync(1, …)` is the one path not covered.
+ * chunks, and `process.exit` drops what is still queued). Not covered: raw
+ * `fs.writeSync(1, …)` and subprocesses spawned with inherited stdout.
  */
 function reserveStdout(): (text: string) => Promise<void> {
   const stdoutWrite = process.stdout.write.bind(process.stdout);
@@ -206,6 +208,16 @@ function reserveStdout(): (text: string) => Promise<void> {
       ? (data: unknown) => console.error(data)
       : toStderr;
   }
+  // Bun's console.count writes to fd 1 itself, past the overrides above.
+  const counts = new Map<string, number>();
+  console.count = (label: unknown = "default") => {
+    const n = (counts.get(String(label)) ?? 0) + 1;
+    counts.set(String(label), n);
+    console.error(`${String(label)}: ${n}`);
+  };
+  console.countReset = (label: unknown = "default") => {
+    counts.delete(String(label));
+  };
   process.stdout.write = ((chunk: unknown, ...rest: unknown[]) =>
     (process.stderr.write as (...a: unknown[]) => boolean)(chunk, ...rest)) as typeof process.stdout.write;
   const denoStdout = Deno.stdout as unknown as Record<string, unknown>;
@@ -300,20 +312,31 @@ async function main(): Promise<number> {
     log(`Runtime: Bun ${Bun.version} | isBuno=${isBuno} | bunoVersion=${bunoVersion} | Deno.version.deno=${Deno.version.deno}`);
 
     const entries: DiscoveredEntry[] = [];
+    // Installed or nested manifests that could not be read: reported like bundle failures.
+    const skipped: DiscoveryProblem[] = [];
     if (registryTargets.length > 0) {
       stage = "pull";
       log(`Pulling ${registryTargets.length} extension(s) from Swamp registry (${channel}): ${registryTargets.join(", ")}`);
       pullRegistryExtensions(registryTargets, scratchRepo, channel);
       stage = "discover";
-      entries.push(...discoverFromPath(scratchRepo));
+      entries.push(...discoverFromPath(scratchRepo, skipped));
     }
     stage = "discover";
     for (const local of localTargets) {
-      entries.push(...discoverFromPath(local));
+      entries.push(...discoverFromPath(local, skipped));
     }
+    const discoveryFailures = skipped.map((p) => ({
+      label: p.manifestPath,
+      extensionName: "",
+      entryPath: p.manifestPath,
+      stage: "discover",
+      error: p.error,
+    }));
+    report.failures = discoveryFailures;
 
     if (entries.length === 0) {
-      throw new Error(`No Swamp extension entrypoints found for: ${positionals.join(", ")}`);
+      const why = skipped.map((p) => `\n  ${p.manifestPath}: ${p.error}`).join("");
+      throw new Error(`No Swamp extension entrypoints found for: ${positionals.join(", ")}${why}`);
     }
 
     // Activate deno trap only after `swamp extension pull` finishes (in case the
@@ -337,7 +360,8 @@ async function main(): Promise<number> {
       selfContained,
       env: bundleEnv,
     });
-    bundleFailed = result.failures.length > 0;
+    const failures = [...discoveryFailures, ...result.failures];
+    bundleFailed = failures.length > 0;
     Object.assign(report, {
       prepMs: Math.round(result.prepMs),
       specifiers: result.specifiers,
@@ -355,7 +379,7 @@ async function main(): Promise<number> {
         ...(l.mergedInto ? { mergedInto: l.mergedInto } : {}),
         ...(l.augmentedBy ? { augmentedBy: l.augmentedBy } : {}),
       })),
-      failures: result.failures,
+      failures,
     });
 
     log(`Prepared dependencies in ${result.prepMs.toFixed(0)}ms: ${result.specifiers.join(", ") || "(none beyond host zod)"}\n`);
@@ -366,7 +390,7 @@ async function main(): Promise<number> {
           `(${(item.bundleBytes / 1024).toFixed(1)}KB, build ${item.buildMs.toFixed(0)}ms, load ${item.loadMs.toFixed(0)}ms) — ${item.details}`,
       );
     }
-    for (const fail of result.failures) {
+    for (const fail of failures) {
       log(`FAIL [${fail.stage}] ${fail.label}\n     ${fail.error}`);
     }
 
@@ -418,7 +442,7 @@ async function main(): Promise<number> {
     if (writeReport) {
       await writeReport(safeStringify(report, 2));
     } else {
-      log(`\nSummary: ${result.loaded.length}/${entries.length} passed (${result.failures.length} failed).`);
+      log(`\nSummary: ${result.loaded.length}/${entries.length} passed (${failures.length} failed).`);
       if (keep) log(`Kept working directory: ${tempDir}`);
     }
     return report.ok ? 0 : 1;

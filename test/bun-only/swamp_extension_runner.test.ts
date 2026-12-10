@@ -15,6 +15,7 @@ import {
   type DiscoveredEntry,
   discoverFromManifest,
   discoverFromPath,
+  type DiscoveryProblem,
   isRegistrySpecifier,
   type LoadedEntry,
   MethodRunError,
@@ -201,7 +202,9 @@ export const model = {
         const afterVersioned = { latest: await read(), v3: await read(3), v2: await read(2), viaFind: (await repo.findByName(ctx.modelType, ctx.modelId, "x"))?.version };
         await repo.delete(ctx.modelType, ctx.modelId, "x");
         const afterAll = { latest: await read(), v1: await read(1), v2: await read(2), resource: await ctx.readResource("x") };
-        return { afterVersioned, afterAll };
+        // Deleted version numbers are never given to new content.
+        const rewritten = (await ctx.writeResource("entry", "x", { n: 4 })).version;
+        return { afterVersioned, afterAll, rewritten };
       },
     },
   },
@@ -210,6 +213,9 @@ export const model = {
 
 const SECRET_TOKEN = "tok-SECRET-1234";
 const SECRET_BLOB = "blob-SECRET-5678";
+const SECRET_ENV = "env-SECRET-9012";
+/** Escaped in JSON text, as logged props are. */
+const SECRET_QUOTED = 'quo"ted\\SECRET-3456';
 const SENSITIVE_MODEL = `import { z } from "npm:zod@4";
 
 export const model = {
@@ -223,6 +229,7 @@ export const model = {
       garbageCollection: 5,
     },
     blob: { schema: z.object({ key: z.string() }), sensitiveOutput: true, lifetime: "infinite", garbageCollection: 5 },
+    env: { schema: z.record(z.string(), z.string().meta({ sensitive: true })), lifetime: "infinite", garbageCollection: 5 },
   },
   methods: {
     leak: {
@@ -231,19 +238,25 @@ export const model = {
       async execute(_a: unknown, ctx: any) {
         const creds = await ctx.writeResource("creds", "main", { user: "alice", token: "${SECRET_TOKEN}" });
         const blob = await ctx.writeResource("blob", "b", { key: "${SECRET_BLOB}" });
+        const env = await ctx.writeResource("env", "e", { API_KEY: "${SECRET_ENV}", OTHER: ${JSON.stringify(SECRET_QUOTED)} });
         const back = await ctx.readResource("main");
         const backBlob = await ctx.readResource("b");
+        const backEnv = await ctx.readResource("e");
         ctx.logger.info("token is " + back.token);
+        ctx.logger.info("env", { other: backEnv.OTHER });
         return {
-          dataHandles: [creds, blob],
-          roundTrip: back.token === "${SECRET_TOKEN}" && backBlob.key === "${SECRET_BLOB}",
+          dataHandles: [creds, blob, env],
+          roundTrip: back.token === "${SECRET_TOKEN}" && backBlob.key === "${SECRET_BLOB}" &&
+            backEnv.API_KEY === "${SECRET_ENV}" && backEnv.OTHER === ${JSON.stringify(SECRET_QUOTED)},
           echoed: back.token,
+          keyed: { [back.token]: "as a key" },
         };
       },
     },
   },
 };
 `;
+const SECRET_FORMS = [SECRET_TOKEN, SECRET_BLOB, SECRET_ENV, SECRET_QUOTED, JSON.stringify(SECRET_QUOTED).slice(1, -1)];
 
 /** Prints on stdout during import and execution, through every common path. */
 const NOISY_MODEL = `import { z } from "npm:zod@4";
@@ -259,6 +272,7 @@ export const model = {
       async execute(args: { n: number }) {
         console.log("noise in execute");
         console.info({ also: "noise" });
+        console.count("count noise");
         process.stdout.write("raw stdout noise\\n");
         Deno.stdout.writeSync(new TextEncoder().encode("deno stdout noise\\n"));
         await Deno.stdout.write(new TextEncoder().encode("deno async noise\\n"));
@@ -322,6 +336,11 @@ describe("swamp-extension-runner helpers", () => {
     expect(parseZodSpecifier("npm:zod@4/v4/core")).toMatchObject({ major: 4, subpath: "/v4/core", hostCompatible: true });
     expect(parseZodSpecifier("npm:zod@3")).toMatchObject({ major: 3, hostCompatible: false });
     expect(parseZodSpecifier("npm:zod@~3.24.0")).toMatchObject({ major: 3, hostCompatible: false });
+    // Ranges are judged by what they admit, not by the first number they name.
+    expect(parseZodSpecifier("npm:zod@<4")).toMatchObject({ hostCompatible: false });
+    expect(parseZodSpecifier("npm:zod@>=3.25.0")).toMatchObject({ hostCompatible: true });
+    expect(parseZodSpecifier("npm:zod@^3 || ^4")).toMatchObject({ hostCompatible: true });
+    expect(parseZodSpecifier("npm:zod@4.0.0-beta.1")).toMatchObject({ hostCompatible: true });
     expect(parseZodSpecifier("npm:zod-to-json-schema")).toBeUndefined();
   });
 
@@ -361,6 +380,12 @@ describe("swamp-extension-runner helpers", () => {
     expect(validateContract("model", modelMod).exportedType).toBe("@a/b");
     expect(validateContract("auto", modelMod).kind).toBe("model");
 
+    // Types are compared as Swamp normalizes them: `::` and `.` separate segments.
+    expect(validateContract("model", { model: { ...modelMod.model, type: "aws::ec2::instance" } }).exportedType).toBe(
+      "aws::ec2::instance",
+    );
+    expect(() => validateContract("model", { model: { ...modelMod.model, type: "single" } })).toThrow(/two segments/);
+
     const behaviorMod = { behavior: { type: "@a/beh", version: "2026.12.10.1", methods: { go: method } } };
     expect(validateContract("model", behaviorMod).exportKey).toBe("behavior");
 
@@ -376,7 +401,9 @@ describe("swamp-extension-runner helpers", () => {
     const method = { description: "d", arguments: zod.z.object({}), execute: () => ({}) };
     const model = (methods: unknown) => ({ model: { type: "@a/b", version: "2026.12.10.1", methods } });
     expect(() => validateContract("model", {})).toThrow(/Expected export model\/behavior\/extension/);
-    expect(() => validateContract("model", model({}))).toThrow(/defines no methods/);
+    // An empty methods record is valid, as in Swamp's UserModelSchema; a missing one is not.
+    expect(validateContract("model", model({})).methods).toEqual([]);
+    expect(() => validateContract("model", model(undefined))).toThrow(/methods must be an object/);
     expect(() => validateContract("model", model({ run: {} }))).toThrow(/run.*execute is not a function/s);
     expect(() => validateContract("model", model({ run: { ...method, arguments: undefined } }))).toThrow(/arguments is not a zod schema/);
     expect(() => validateContract("model", model({ run: { ...method, description: undefined } }))).toThrow(/missing \.description/);
@@ -432,6 +459,18 @@ describe("swamp-extension-runner helpers", () => {
     });
     expect(sensitiveFieldPaths(schema)).toEqual([["token"], ["maybe"], ["nested", "key"], ["list"]]);
     expect(sensitiveFieldPaths(z.object({ a: z.string() }).meta({ sensitive: true }))).toEqual([]);
+    // At the root, each union option's and intersection side's fields count.
+    const secret = z.string().meta({ sensitive: true });
+    expect(
+      sensitiveFieldPaths(
+        z.discriminatedUnion("k", [z.object({ k: z.literal("a"), token: secret }), z.object({ k: z.literal("b"), key: secret })]),
+      ),
+    ).toEqual([["token"], ["key"]]);
+    expect(sensitiveFieldPaths(z.object({ a: z.string() }).and(z.object({ token: secret })))).toEqual([["token"]]);
+    // Below the root, a sensitive catchall or tuple rest protects its whole field.
+    expect(sensitiveFieldPaths(z.object({ env: z.object({ a: z.string() }).catchall(secret) }))).toEqual([["env"]]);
+    expect(sensitiveFieldPaths(z.object({ t: z.tuple([z.string()], secret) }))).toEqual([["t"]]);
+    expect(sensitiveFieldPaths(z.object({ open: z.object({ a: z.string() }).passthrough() }))).toEqual([]);
   });
 });
 
@@ -481,6 +520,21 @@ describe("discovery", () => {
     });
     const found = discoverFromPath(repo).map((e) => e.entryPath).sort();
     expect(found).toEqual([join(repo, "extensions", "behaviors", "b.ts"), join(repo, "extensions", "models", "m.ts")]);
+  });
+
+  test("an installed manifest that cannot be resolved is skipped and reported, not fatal", () => {
+    const repo = writeTree(tempDir("badpulled"), {
+      ".swamp.yaml": "swampVersion: 20261210.0.0\n",
+      ".swamp/pulled-extensions/@t/good/manifest.yaml": "name: '@t/good'\nversion: 2026.12.10.1\nmodels:\n  - g.ts\n",
+      ".swamp/pulled-extensions/@t/good/models/g.ts": modelSource("@t/good"),
+      ".swamp/pulled-extensions/@t/broken/manifest.yaml": "name: '@t/broken'\nversion: 2026.12.10.1\nmodels:\n  - gone.ts\n",
+    });
+    expect(() => discoverFromPath(repo)).toThrow(/Missing model file "gone.ts"/);
+    const problems: DiscoveryProblem[] = [];
+    expect(discoverFromPath(repo, problems).map((e) => e.extensionName)).toEqual(["@t/good"]);
+    expect(problems.map((p) => [p.manifestPath, p.error])).toEqual([
+      [join(repo, ".swamp", "pulled-extensions", "@t", "broken", "manifest.yaml"), expect.stringContaining("gone.ts")],
+    ]);
   });
 
   test("managed-config repos discover installed extensions next to local ones", () => {
@@ -575,6 +629,18 @@ describe("bundling", () => {
     expect(run.returnValue).toEqual({ body: "bundled asset body" });
   });
 
+  test("an entry that does not parse fails alone; the others still load", async () => {
+    const dir = writeTree(tempDir("unparsable"), {
+      ".swamp.yaml": "swampVersion: 20261210.0.0\n",
+      "extensions/models/good.ts": modelSource("@t/good"),
+      "extensions/models/bad.ts": "export const model = { type: '@t/bad', methods: { run: { execute: () => ({ ok: 1 } } } };\n",
+    });
+    const res = await load(discoverFromPath(dir));
+    expect(res.loaded.map((l) => l.exportedType)).toEqual(["@t/good"]);
+    expect(res.failures.map((f) => [f.stage, f.label])).toEqual([["bundle", expect.stringContaining("bad.ts")]]);
+    expect(res.failures[0]!.error).toContain("bad.ts");
+  });
+
   test("augmentation modules load and merge into their base model", async () => {
     const dir = writeTree(tempDir("aug"), {
       ".swamp.yaml": "swampVersion: 20261210.0.0\n",
@@ -582,7 +648,7 @@ describe("bundling", () => {
       "extensions/models/more.ts": [
         'import { z } from "npm:zod@4";',
         "export const extension = {",
-        '  type: "@t/base",',
+        '  type: "@T/Base",',
         '  methods: [{ extra: { description: "x", arguments: z.object({}), execute: async () => ({ extra: true }) } }],',
         "};",
         "",
@@ -698,6 +764,7 @@ describe("method execution", () => {
     expect(run.returnValue).toEqual({
       afterVersioned: { latest: 2, v3: null, v2: 2, viaFind: 2 },
       afterAll: { latest: null, v1: null, v2: null, resource: null },
+      rewritten: 4,
     });
   });
 
@@ -705,13 +772,14 @@ describe("method execution", () => {
     const entry = await loadOne(tempDir("secret"), "secret.ts", SENSITIVE_MODEL);
     const run = await runModelMethod(entry, "leak");
     const text = JSON.stringify(run);
-    expect(text).not.toContain(SECRET_TOKEN);
-    expect(text).not.toContain(SECRET_BLOB);
+    for (const secret of SECRET_FORMS) expect(text).not.toContain(secret);
     expect((run.returnValue as { roundTrip: boolean }).roundTrip).toBe(true);
     expect((run.returnValue as { echoed: string }).echoed).toBe("***");
+    expect((run.returnValue as { keyed: unknown }).keyed).toEqual({ "***": "as a key" });
     expect(run.resources.map((r) => [r.specName, r.sensitive, r.sensitiveFields])).toEqual([
       ["creds", true, ["token"]],
       ["blob", true, ["key"]],
+      ["env", true, ["API_KEY", "OTHER"]],
     ]);
     expect(run.resources[0]!.data.user).toBe("alice");
     expect(String(run.resources[0]!.data.token)).toMatch(/^\$\{\{ vault\.get\('buno-runner', '.+'\) \}\}$/);
@@ -757,8 +825,7 @@ describe("CLI", () => {
     for (const extra of [[], ["--json"]]) {
       const { code, stdout, stderr } = runCli([join(dir, "secret.ts"), "--run", "leak", ...extra]);
       expect(code).toBe(0);
-      expect(stdout + stderr).not.toContain(SECRET_TOKEN);
-      expect(stdout + stderr).not.toContain(SECRET_BLOB);
+      for (const secret of SECRET_FORMS) expect(stdout + stderr).not.toContain(secret);
     }
   });
 
@@ -769,7 +836,7 @@ describe("CLI", () => {
     const out = JSON.parse(stdout) as { ok: boolean; run: { returnValue: { n: number } } };
     expect(out.ok).toBe(true);
     expect(out.run.returnValue).toEqual({ n: 2 });
-    for (const noise of ["noise at import", "noise in execute", "raw stdout noise", "deno stdout noise", "deno async noise"]) {
+    for (const noise of ["noise at import", "noise in execute", "count noise: 1", "raw stdout noise", "deno stdout noise", "deno async noise"]) {
       expect(stderr).toContain(noise);
     }
   });

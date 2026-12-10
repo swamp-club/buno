@@ -25,7 +25,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { pathToFileURL } from "node:url";
 import type { BunPlugin } from "bun";
 import * as hostZod from "zod";
-import { createDenoImportsPlugin, prepareExtensionDeps } from "../../src/imports/mod.ts";
+import { createDenoImportsPlugin, type PreparedExtensionDeps, prepareExtensionDeps } from "../../src/imports/mod.ts";
 
 export type Kind = "model" | "vault" | "datastore" | "report" | "webhook";
 export type DiscoveredKind = Kind | "auto";
@@ -53,8 +53,35 @@ export interface ZodSpecifier {
   subpath: string;
   /** The major the range names; undefined when unversioned, `*` or `latest`; NaN when unreadable. */
   major?: number;
-  /** True when the host's Zod (major {@link HOST_ZOD_MAJOR}) satisfies it. */
+  /** True when the range admits some Zod {@link HOST_ZOD_MAJOR} release, which the host's Zod then stands in for. */
   hostCompatible: boolean;
+}
+
+/**
+ * Whether the npm range admits some `<major>.x.y` release. It is tried at the
+ * versions where its bounds can start or end: the major's first and last
+ * releases and, for each version the range names in that major, the version
+ * itself and its neighbours.
+ */
+function rangeAdmitsMajor(range: string, major: number): boolean {
+  const probes = new Set([`${major}.0.0`, `${major}.999999.999999`]);
+  for (const m of range.matchAll(/(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(-[0-9A-Za-z.-]+)?/g)) {
+    if (Number(m[1]) !== major) continue;
+    const minor = /^\d+$/.test(m[2] ?? "") ? Number(m[2]) : 0;
+    const patch = /^\d+$/.test(m[3] ?? "") ? Number(m[3]) : 0;
+    probes.add(`${major}.${minor}.${patch}${m[4] ?? ""}`);
+    probes.add(`${major}.${minor}.${patch + 1}`);
+    probes.add(`${major}.${minor + 1}.0`);
+    if (patch > 0) probes.add(`${major}.${minor}.${patch - 1}`);
+    if (minor > 0) probes.add(`${major}.${minor - 1}.999999`);
+  }
+  return [...probes].some((v) => {
+    try {
+      return Bun.semver.satisfies(v, range);
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** Parses a `zod` / `npm:zod@<range>[/subpath]` import specifier; undefined for anything else. */
@@ -68,7 +95,10 @@ export function parseZodSpecifier(specifier: string): ZodSpecifier | undefined {
     const d = /^[\^~=v<>\s]*(\d+)/.exec(range);
     major = d ? Number(d[1]) : Number.NaN;
   }
-  return { range, subpath, major, hostCompatible: major === undefined || major === HOST_ZOD_MAJOR };
+  // `<4` names 4 but admits only Zod 3; `>=3.25` and `^3 || ^4` admit Zod 4.
+  const hostCompatible = major === undefined ||
+    (!Number.isNaN(major) && rangeAdmitsMajor(range!, HOST_ZOD_MAJOR));
+  return { range, subpath, major, hostCompatible };
 }
 
 /** Absolute path of `zod<subpath>` in the host's own Zod package, or undefined when it has no such export. */
@@ -123,7 +153,9 @@ export function createHostZodPlugin(): BunPlugin {
         const spec = parseZodSpecifier(args.path);
         if (!spec) return undefined;
         if (!spec.hostCompatible) {
-          const which = Number.isNaN(spec.major) ? `range "${spec.range}"` : `Zod ${spec.major}`;
+          const which = Number.isNaN(spec.major) || spec.major === HOST_ZOD_MAJOR
+            ? `range "${spec.range}"`
+            : `Zod ${spec.major}`;
           throw new Error(
             `Unsupported Zod import "${args.path}" (${which}): Swamp supplies only Zod ${HOST_ZOD_MAJOR} to ` +
               `extensions. Port the extension to Zod ${HOST_ZOD_MAJOR}, or pass --self-contained to bundle its own copy.`,
@@ -372,6 +404,12 @@ function walkKindDir(dir: string, kind: Kind): string[] {
   return out.sort();
 }
 
+/** A manifest {@link discoverFromPath} skipped. */
+export interface DiscoveryProblem {
+  manifestPath: string;
+  error: string;
+}
+
 /**
  * Discovers extension entrypoints from a local path:
  * - a `manifest.yaml` file
@@ -382,8 +420,22 @@ function walkKindDir(dir: string, kind: Kind): string[] {
  *   `.swamp/config/pulled-extensions/`) plus its own `extensions/<kind>/`
  * - a directory containing `models/`, `behaviors/`, `vaults/`, `datastores/`, `reports/`, `webhooks/`
  * - otherwise, any nested `manifest.yaml` (a multi-extension checkout)
+ *
+ * Given `problems`, an installed or nested manifest that cannot be read, or
+ * that declares a missing file, is recorded there and skipped, so it does not
+ * hide the other extensions; without it, the error is thrown. A manifest that
+ * is the target itself always throws.
  */
-export function discoverFromPath(targetPath: string): DiscoveredEntry[] {
+export function discoverFromPath(targetPath: string, problems?: DiscoveryProblem[]): DiscoveredEntry[] {
+  const fromNested = (manifestPath: string, repoDir?: string): DiscoveredEntry[] => {
+    if (!problems) return discoverFromManifest(manifestPath, repoDir);
+    try {
+      return discoverFromManifest(manifestPath, repoDir);
+    } catch (err) {
+      problems.push({ manifestPath, error: String((err as Error)?.message ?? err) });
+      return [];
+    }
+  };
   const abs = resolve(targetPath);
   if (!existsSync(abs)) {
     throw new Error(`Path does not exist: ${targetPath}`);
@@ -423,7 +475,7 @@ export function discoverFromPath(targetPath: string): DiscoveredEntry[] {
   // Installed extensions in the repo's active pulled root.
   if (isRepo) {
     for (const m of findManifests(activePulledRoot(abs))) {
-      entries.push(...discoverFromManifest(m, abs));
+      entries.push(...fromNested(m, abs));
     }
   }
 
@@ -456,7 +508,7 @@ export function discoverFromPath(targetPath: string): DiscoveredEntry[] {
   if (!isRepo && localCount === 0 && entries.length === 0) {
     // A multi-extension checkout: nested manifest.yaml files.
     for (const m of findManifests(abs)) {
-      entries.push(...discoverFromManifest(m));
+      entries.push(...fromNested(m));
     }
   }
 
@@ -520,6 +572,16 @@ function isZodLike(v: unknown): v is ZodLike {
 }
 
 const TYPE_PATTERN = /^@?[a-z0-9_-]+\/[a-z0-9_-]+$/;
+
+/**
+ * A model type as Swamp compares it (model_type.ts ModelType.normalize):
+ * lowercase, with `::`, whitespace, and `.` as `/` separators.
+ */
+export function normalizeModelType(raw: string): string {
+  return raw.trim().toLowerCase().replace(/::/g, "/").replace(/\s+/g, "/").replace(/\./g, "/").replace(/\/+/g, "/")
+    .replace(/^\/|\/$/g, "");
+}
+
 const REPORT_NAME_PATTERN = /^@?[a-z0-9_-]+\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/;
 const CALVER_PATTERN = /^\d{4}\.\d{2}\.\d{2}\.\d+$/;
 const METHOD_KINDS = ["create", "read", "update", "delete", "list", "action"];
@@ -618,7 +680,9 @@ export function validateContract(expectedKind: DiscoveredKind, mod: Record<strin
   if (kind === "model") {
     const type = typeof primary.type === "string" ? primary.type : "";
     if (!type) problems.push(".type must be a non-empty string");
-    else if (type.split("/").filter(Boolean).length < 2) problems.push(`.type "${type}" needs at least two segments (@collective/name)`);
+    else if (normalizeModelType(type).replace(/^@/, "").split("/").filter(Boolean).length < 2) {
+      problems.push(`.type "${type}" needs at least two segments (@collective/name)`);
+    }
     if (typeof primary.version !== "string" || !CALVER_PATTERN.test(primary.version)) {
       problems.push(`.version "${String(primary.version)}" must be CalVer YYYY.MM.DD.MICRO`);
     }
@@ -636,7 +700,6 @@ export function validateContract(expectedKind: DiscoveredKind, mod: Record<strin
         problems.push(...p);
         if (p.length === 0) methodDefs[name] = m as MethodDef;
       }
-      if (Object.keys(primary.methods).length === 0) problems.push("defines no methods");
     }
     if (primary.checks !== undefined) {
       if (!isRecord(primary.checks)) problems.push(".checks must be an object");
@@ -797,7 +860,10 @@ function buildErrorMessage(err: unknown): string {
  */
 function mergeAugmentations(loaded: LoadedEntry[]): void {
   for (const aug of loaded.filter((l) => l.augmentation)) {
-    const baseEntry = loaded.find((l) => l.resolvedKind === "model" && !l.augmentation && l.exportedType === aug.exportedType);
+    const augType = normalizeModelType(aug.exportedType);
+    const baseEntry = loaded.find((l) =>
+      l.resolvedKind === "model" && !l.augmentation && normalizeModelType(l.exportedType) === augType
+    );
     if (!baseEntry) continue;
     for (const [name, def] of Object.entries(aug.methodDefs)) {
       if (name in baseEntry.methodDefs) continue;
@@ -824,16 +890,26 @@ export async function bundleAndLoadExtensions(
   mkdirSync(options.outDir, { recursive: true });
 
   const external = options.selfContained ? [] : [...HOST_ZOD_EXTERNAL];
+  const prepare = (paths: string[]) =>
+    prepareExtensionDeps(paths, { cacheDir: options.cacheDir, external, env: options.env });
   const prepStart = performance.now();
-  const deps = await prepareExtensionDeps(
-    entries.map((e) => e.entryPath),
-    {
-      cacheDir: options.cacheDir,
-      external,
-      env: options.env,
-    },
-  );
+  // Prepared once for all entries; when that fails (an entry that does not
+  // parse, a package that does not install), per entry, so one broken entry
+  // is reported as its own failure instead of sinking the rest.
+  let depsOf: (PreparedExtensionDeps | Error)[];
+  try {
+    const shared = await prepare(entries.map((e) => e.entryPath));
+    depsOf = entries.map(() => shared);
+  } catch {
+    depsOf = [];
+    for (const entry of entries) {
+      depsOf.push(await prepare([entry.entryPath]).catch((err: unknown) => new Error(buildErrorMessage(err))));
+    }
+  }
   const prepMs = performance.now() - prepStart;
+  const specifiers = [
+    ...new Set(depsOf.flatMap((d) => (d instanceof Error ? [] : d.specifiers))),
+  ].sort();
 
   const loaded: LoadedEntry[] = [];
   const failures: LoadFailure[] = [];
@@ -841,6 +917,17 @@ export async function bundleAndLoadExtensions(
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
+    const deps = depsOf[i]!;
+    if (deps instanceof Error) {
+      failures.push({
+        label: entry.relLabel,
+        extensionName: entry.extensionName,
+        entryPath: entry.entryPath,
+        stage: "bundle",
+        error: `dependency preparation failed: ${deps.message}`,
+      });
+      continue;
+    }
     const safeName = `${i}_${entry.relLabel.replace(/[^a-zA-Z0-9._-]+/g, "_")}`;
     // One directory per entry: companion assets are written beside its entry
     // point at the relative paths the bundle refers to them by.
@@ -928,7 +1015,7 @@ export async function bundleAndLoadExtensions(
   }
 
   mergeAugmentations(loaded);
-  return { specifiers: deps.specifiers, prepMs, loaded, failures };
+  return { specifiers, prepMs, loaded, failures };
 }
 
 /**
@@ -1019,10 +1106,10 @@ function containsSensitive(schema: unknown, depth = 0): boolean {
   const def = defOf(inner);
   if (!def) return false;
   const children: unknown[] = [];
-  if (def.type === "object" && isRecord(def.shape)) children.push(...Object.values(def.shape));
+  if (def.type === "object" && isRecord(def.shape)) children.push(...Object.values(def.shape), def.catchall);
   if (def.type === "array" || def.type === "set") children.push(def.element ?? def.valueType);
   if (def.type === "record" || def.type === "map") children.push(def.valueType);
-  if (def.type === "tuple" && Array.isArray(def.items)) children.push(...def.items);
+  if (def.type === "tuple" && Array.isArray(def.items)) children.push(...def.items, def.rest);
   if (def.type === "union" && Array.isArray(def.options)) children.push(...def.options);
   if (def.type === "intersection") children.push(def.left, def.right);
   return children.some((c) => c !== undefined && containsSensitive(c, depth + 1));
@@ -1031,7 +1118,8 @@ function containsSensitive(schema: unknown, depth = 0): boolean {
 /**
  * Paths (key arrays) of the sensitive fields a resource schema declares. A
  * marked field inside an array, record, tuple, or union protects the whole
- * containing field. Root metadata does not count, as in Swamp.
+ * containing field. At the root, the fields of every union option and
+ * intersection side count. Root metadata does not count, as in Swamp.
  */
 export function sensitiveFieldPaths(schema: unknown, prefix: string[] = [], depth = 0): string[][] {
   if (depth > 16) return [];
@@ -1039,6 +1127,9 @@ export function sensitiveFieldPaths(schema: unknown, prefix: string[] = [], dept
   const def = defOf(inner);
   if (!def) return [];
   if (def.type === "object" && isRecord(def.shape)) {
+    // A sensitive catchall names no keys: below the root it protects the whole
+    // field (at the root, sensitiveDynamicKeys protects the keys the data has).
+    if (prefix.length > 0 && def.catchall !== undefined && containsSensitive(def.catchall, 1)) return [prefix];
     const out: string[][] = [];
     for (const [key, field] of Object.entries(def.shape)) {
       const path = [...prefix, key];
@@ -1048,8 +1139,38 @@ export function sensitiveFieldPaths(schema: unknown, prefix: string[] = [], dept
     }
     return out;
   }
-  if (prefix.length > 0 && containsSensitive(inner, 1)) return [prefix];
-  return [];
+  if (prefix.length > 0) return containsSensitive(inner, 1) ? [prefix] : [];
+  const parts = def.type === "union" && Array.isArray(def.options)
+    ? def.options
+    : def.type === "intersection"
+    ? [def.left, def.right]
+    : [];
+  const seen = new Set<string>();
+  return parts
+    .flatMap((p) => sensitiveFieldPaths(p, prefix, depth + 1))
+    .filter((p) => !seen.has(p.join("\0")) && seen.add(p.join("\0")));
+}
+
+/**
+ * Top-level keys of `data` that a root record of sensitive values, or a root
+ * object's sensitive catchall, protects: keys the schema cannot name.
+ */
+function sensitiveDynamicKeys(schema: unknown, data: Record<string, unknown>, depth = 0): string[] {
+  if (depth > 16) return [];
+  const def = defOf(unwrap(schema).inner);
+  if (!def) return [];
+  if (def.type === "record") return containsSensitive(def.valueType, 1) ? Object.keys(data) : [];
+  if (def.type === "object") {
+    if (def.catchall === undefined || !containsSensitive(def.catchall, 1)) return [];
+    const named = isRecord(def.shape) ? def.shape : {};
+    return Object.keys(data).filter((k) => !Object.hasOwn(named, k));
+  }
+  const parts = def.type === "union" && Array.isArray(def.options)
+    ? def.options
+    : def.type === "intersection"
+    ? [def.left, def.right]
+    : [];
+  return [...new Set(parts.flatMap((p) => sensitiveDynamicKeys(p, data, depth + 1)))];
 }
 
 function sanitizeVaultKey(key: string): string {
@@ -1076,9 +1197,13 @@ function protectSensitive(
   // other values structuredClone refuses are dropped, dates become strings.
   const copy = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
   if (!spec) return { data: copy, protectedPaths: [] };
-  const paths: string[][] = spec.sensitiveOutput === true
+  const seen = new Set<string>();
+  const paths: string[][] = (spec.sensitiveOutput === true
     ? Object.keys(copy).filter((k) => copy[k] !== null && copy[k] !== undefined).map((k) => [k])
-    : sensitiveFieldPaths(spec.schema);
+    : [...sensitiveFieldPaths(spec.schema), ...sensitiveDynamicKeys(spec.schema, copy).map((k) => [k])])
+    .filter((p) => !seen.has(p.join("\0")) && seen.add(p.join("\0")))
+    // Shorter first: a protected field's own sensitive fields are then skipped, not vaulted twice.
+    .sort((a, b) => a.length - b.length);
   const protectedPaths: string[] = [];
   for (const path of paths) {
     let parent: Record<string, unknown> | undefined = copy;
@@ -1110,7 +1235,7 @@ function revealSensitive(value: unknown, vault: RunnerVault): unknown {
 
 /**
  * Replaces every occurrence of a secret (string values of 4+ characters) with
- * `***`. Objects reached more than once (shared or circular) map to the same
+ * `***`, in strings and property names. Objects reached more than once (shared or circular) map to the same
  * scrubbed copy, so no reference escapes unscrubbed; dates, regexps, and
  * binary data are kept, maps, sets, and errors are rebuilt scrubbed.
  */
@@ -1148,7 +1273,8 @@ function scrubSecrets<T>(value: T, secrets: readonly string[]): T {
       }) as unknown as Record<string, unknown>)
       : {};
     memo.set(v, out);
-    for (const [k, x] of Object.entries(v)) out[k] = scrub(x);
+    // Property names too: a secret used as a key is still the secret.
+    for (const [k, x] of Object.entries(v)) out[scrubString(k)] = scrub(x);
     return out;
   };
   return scrub(value) as T;
@@ -1182,7 +1308,11 @@ function secretsOf(vault: RunnerVault): string[] {
   const out = new Set<string>();
   const add = (v: unknown) => {
     if (typeof v === "string") {
-      if (v.length >= 4) out.add(v);
+      if (v.length < 4) return;
+      out.add(v);
+      // As it appears in JSON text (logged props, a stringified value): quotes,
+      // backslashes, and control characters escaped.
+      out.add(JSON.stringify(v).slice(1, -1));
     } else if (Array.isArray(v)) v.forEach(add);
     else if (isRecord(v)) Object.values(v).forEach(add);
   };
@@ -1333,6 +1463,8 @@ const decoder = new TextDecoder();
 /** In-memory versioned store for one model instance's data (unified_data_repository.ts semantics). */
 class VersionedStore {
   readonly #items = new Map<string, { versions: Map<number, Uint8Array>; latest: number }>();
+  /** The highest version each name has used: deleting never frees a number for new content (Swamp's version floor). */
+  readonly #floors = new Map<string, number>();
 
   put(name: string, bytes: Uint8Array): number {
     let item = this.#items.get(name);
@@ -1340,7 +1472,8 @@ class VersionedStore {
       item = { versions: new Map(), latest: 0 };
       this.#items.set(name, item);
     }
-    const version = Math.max(0, ...item.versions.keys()) + 1;
+    const version = (this.#floors.get(name) ?? 0) + 1;
+    this.#floors.set(name, version);
     item.versions.set(version, bytes);
     item.latest = version;
     return version;
@@ -1486,7 +1619,8 @@ export async function runModelMethod(
   const declaredFiles = Object.keys(entry.fileSpecs);
   const sameModel = (t: unknown, id: string) => {
     const typeName = typeof t === "string" ? t : String((t as { normalized?: unknown })?.normalized ?? t);
-    return typeName.replace(/^@/, "") === type.replace(/^@/, "") && (id === modelId || id === definition.name);
+    return normalizeModelType(typeName).replace(/^@/, "") === normalizeModelType(type).replace(/^@/, "") &&
+      (id === modelId || id === definition.name);
   };
 
   const readResource = async (name: string, version?: number): Promise<Record<string, unknown> | null> => {
