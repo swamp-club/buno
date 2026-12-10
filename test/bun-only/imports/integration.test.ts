@@ -3,7 +3,8 @@
 // `buno sync` under their own name, and Bun.build's deno.json discovery
 // starting at the entry point (as prepareExtensionDeps does). Also what the
 // plugin must leave as Bun has it: stylesheet references under Bun.build, and
-// at runtime CommonJS modules and scripts imported as text or files.
+// at runtime CommonJS modules and scripts imported as text or files. And
+// `.wasm` imports under Bun.build, which are WebAssembly modules as in Deno.
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -22,14 +23,14 @@ afterAll(() => {
   for (const t of temps) rmSync(t, { recursive: true, force: true });
 });
 
-/** A temporary tree from `{ relativePath: content }` (objects are written as JSON). */
-function tree(files: Record<string, string | object>): string {
+/** A temporary tree from `{ relativePath: content }` (objects other than bytes are written as JSON). */
+function tree(files: Record<string, string | Uint8Array | object>): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "buno-imports-int-")));
   temps.push(dir);
   for (const [rel, content] of Object.entries(files)) {
     const path = join(dir, rel);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
+    writeFileSync(path, typeof content === "string" || content instanceof Uint8Array ? content : JSON.stringify(content));
   }
   return dir;
 }
@@ -39,7 +40,7 @@ const fakePackage = (name: string, marker: string) => ({
   [`index.js`]: `export const marker = "${marker}";`,
   [`sub.js`]: `export const marker = "${marker}/sub";`,
 });
-const under = (dir: string, files: Record<string, string | object>) =>
+const under = (dir: string, files: Record<string, string | Uint8Array | object>) =>
   Object.fromEntries(Object.entries(files).map(([k, v]) => [`${dir}/${k}`, v]));
 
 describe("import-map entries for whole packages", () => {
@@ -291,6 +292,109 @@ describe("scripts imported as something else (Bun.build)", () => {
     const ran = await run([join(d, "out/main.js")], d);
     expect(ran.stderr).toBe("");
     expect(JSON.parse(ran.stdout)).toEqual([snippet, { json: true }, { json: true }]);
+  });
+});
+
+/**
+ * A WebAssembly binary shaped like wasm-bindgen's output: it imports `hello`
+ * from `./glue.internal.js`, exports `memory`, a `__wbindgen_start` that calls
+ * `hello`, and `add(i32, i32)`, also as `add-alias` (not an identifier).
+ */
+function wasmBindgenLike(): Uint8Array {
+  const enc = new TextEncoder();
+  const str = (s: string) => [enc.encode(s).length, ...enc.encode(s)]; // Every length here is < 128.
+  const vec = (items: number[][]) => [items.length, ...items.flat()];
+  const section = (id: number, body: number[]) => [id, body.length, ...body];
+  return new Uint8Array([
+    ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+    ...section(1, vec([[0x60, 0, 0], [0x60, 2, 0x7f, 0x7f, 1, 0x7f]])), // () -> (), (i32, i32) -> i32
+    ...section(2, vec([[...str("./glue.internal.js"), ...str("hello"), 0x00, 0]])),
+    ...section(3, vec([[0], [1]])),
+    ...section(5, vec([[0x00, 1]])), // One page of memory.
+    ...section(7, vec([
+      [...str("__wbindgen_start"), 0x00, 1],
+      [...str("add"), 0x00, 2],
+      [...str("add-alias"), 0x00, 2],
+      [...str("memory"), 0x02, 0],
+    ])),
+    ...section(10, vec([
+      [4, 0x00, 0x10, 0, 0x0b], // call hello
+      [7, 0x00, 0x20, 0, 0x20, 1, 0x6a, 0x0b], // local.get 0, local.get 1, i32.add
+    ])),
+  ]);
+}
+
+/** wasmbuild's glue for a Deno target, around `wasmBindgenLike()`. */
+const wasmPackage = (name: string) => ({
+  "package.json": { name, version: "1.0.0", type: "module", exports: { ".": "./glue.js" } },
+  "glue.js": [
+    `import * as wasm from "./mod.wasm";`,
+    `export * from "./glue.internal.js";`,
+    `import { __wbg_set_wasm } from "./glue.internal.js";`,
+    `__wbg_set_wasm(wasm);`,
+    `wasm.__wbindgen_start();`,
+  ].join("\n"),
+  "glue.internal.js": [
+    `let wasm;`,
+    `export function __wbg_set_wasm(v) { wasm = v; }`,
+    `export function hello() { globalThis.started = (globalThis.started ?? 0) + 1; }`,
+    `export function add(a, b) { return wasm.add(a, b); }`,
+    `export function alias(a, b) { return wasm["add-alias"](a, b); }`,
+    `export function hasMemory() { return wasm.memory instanceof WebAssembly.Memory; }`,
+  ].join("\n"),
+  "mod.wasm": wasmBindgenLike(),
+});
+
+describe(".wasm imports (Bun.build)", () => {
+  const dir = tree({
+    "deno.json": { imports: { graph: "npm:fake-graph@1" } },
+    ...under("local", wasmPackage("local")),
+    ...under("node_modules/fake-graph", wasmPackage("fake-graph")),
+    "bad.wasm": "not wasm",
+    "main.ts": [
+      `import { basename } from "node:path";`,
+      `import * as local from "./local/glue.js";`,
+      `import * as graph from "graph";`,
+      `import file from "./local/mod.wasm" with { type: "file" };`,
+      `console.log(JSON.stringify({`,
+      `  local: [local.add(2, 3), local.alias(4, 5), local.hasMemory()],`,
+      `  graph: [graph.add(1, 1), graph.alias(2, 2), graph.hasMemory()],`,
+      `  started: (globalThis as { started?: number }).started,`,
+      `  file: /^mod-.*\\.wasm$/.test(basename(file)),`,
+      `}));`,
+    ].join("\n"),
+    "broken.ts": `import * as w from "./bad.wasm";\nconsole.log(w);\n`,
+  });
+
+  test("are WebAssembly modules linked to their imports, as in Deno (wasm-bindgen's Deno glue)", async () => {
+    const r = await Bun.build({
+      entrypoints: [join(dir, "main.ts")],
+      target: "bun",
+      throw: false,
+      outdir: join(dir, "out"),
+      plugins: [createDenoImportsPlugin()],
+    });
+    expect(r.logs.map(String)).toEqual([]);
+    // Run from elsewhere: the binary is read from beside the bundle.
+    const ran = await run([join(dir, "out/main.js")], tmpdir());
+    expect(ran.stderr).toBe("");
+    expect(JSON.parse(ran.stdout)).toEqual({
+      local: [5, 9, true],
+      graph: [2, 4, true],
+      started: 2, // Once per package.
+      file: true, // With a `type`, an import is still what that type gives.
+    });
+  });
+
+  test("of a file that is not WebAssembly fail the build, naming it", async () => {
+    const r = await Bun.build({
+      entrypoints: [join(dir, "broken.ts")],
+      target: "bun",
+      throw: false,
+      plugins: [createDenoImportsPlugin()],
+    });
+    expect(r.success).toBe(false);
+    expect(r.logs.map(String).join("\n")).toContain(`${join(dir, "bad.wasm")} is not a valid WebAssembly module`);
   });
 });
 

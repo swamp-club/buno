@@ -35,6 +35,12 @@
  * there the import's `type` is read from the importing module, and the file
  * goes to a namespace whose onLoad names that loader (see `BUILD_TYPES`).
  *
+ * Under Bun.build, a `.wasm` import without a `type` attribute is a
+ * WebAssembly module, as in Deno 2.1+ (wasm-bindgen's glue for Deno does
+ * `import * as wasm from "./x.wasm"`), where Bun would give the file's path:
+ * see `wasmModuleSource`. At runtime such imports are still Bun's: a runtime
+ * onLoad is never told an import's `type`, and node_modules is not rewritten.
+ *
  * Source a runtime plugin supplies only runs as an ES module. A CommonJS
  * `.js` module is therefore evaluated here (see `loadCommonJs`), and any
  * other module Bun would compile as CommonJS is kept an ES module (see
@@ -75,6 +81,17 @@ export const REMOTE_NAMESPACE = "buno-http";
  */
 const BUILD_TYPES = ["text", "file", "json", "jsonc", "toml", "yaml"] as const;
 const typedNamespace = (type: string) => `buno-typed-${type}`;
+/**
+ * Bun.build namespace of `.wasm` files imported as modules: see
+ * `wasmModuleSource`. The path is the file's plus `WASM_MODULE_QUERY`, since
+ * Bun (1.4) takes two namespaces' modules of one path for the same module,
+ * and the binary is also bundled, as an asset, under its own path.
+ */
+export const WASM_NAMESPACE = "buno-wasm";
+const WASM_MODULE_QUERY = "?buno-wasm-module";
+/** Marks a wasm module's import of its own binary, which Bun emits as an asset. */
+const WASM_ASSET_QUERY = "?buno-wasm-asset";
+const WASM_IMPORT = /\.wasm(?:\?buno-wasm-asset)?$/i;
 
 /** buno's `src/` directory: its modules never need rewriting. */
 const BUNO_SRC = resolve(import.meta.dir, "..");
@@ -276,6 +293,28 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
   /** The loader a script or JSON file gets by itself: an import's `type` is only seen to when it asks for another. */
   const ownLoader = (path: string): string | undefined =>
     cache?.entryForPath(path)?.loader ?? loaderFor(path) ?? (/\.json$/i.test(path) ? "json" : undefined);
+  // A `.wasm` import without a `type` attribute is a WebAssembly module, as in Deno.
+  // Registered first: without remote modules the hook below never sees relative specifiers.
+  build.onResolve({ filter: WASM_IMPORT }, (args) => {
+    if (args.path.endsWith(WASM_ASSET_QUERY)) {
+      return { path: args.path.slice(0, -WASM_ASSET_QUERY.length), namespace: typedNamespace("file") };
+    }
+    if (args.kind !== "import-statement" && args.kind !== "dynamic-import") return undefined;
+    if (args.namespace !== "file" && args.namespace !== "") return undefined;
+    const importer = args.importer;
+    if (!importer || REMOTE_URL.test(importer) || HTML_FILE.test(importer)) return undefined;
+    if (typeOf(args.path, importer) !== undefined) return undefined;
+    const asModule = (path: string) => ({ path: path + WASM_MODULE_QUERY, namespace: WASM_NAMESPACE });
+    if (/^\.\.?[\\/]/.test(args.path) || isAbsolute(args.path)) return asModule(resolve(dirname(importer), args.path));
+    return then(
+      resolver.resolveMaybeAsync(args.path, importer),
+      (r) => (r && !r.external && /\.wasm$/i.test(r.path) ? asModule(r.path) : undefined),
+    );
+  });
+  build.onLoad(
+    { filter: /.*/, namespace: WASM_NAMESPACE },
+    (args) => ({ contents: wasmModuleSource(args.path.slice(0, -WASM_MODULE_QUERY.length)), loader: "js" }),
+  );
   // Without remote modules, relative imports never need the resolver.
   const filter = remote ? /.*/ : /^(?!\.\.?\/)/;
   build.onResolve({ filter }, (args) => {
@@ -315,6 +354,42 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
       (args) => then(cache.load(args.path), (e) => ({ contents: readFileSync(e.path, "utf8"), loader: e.loader })),
     );
   }
+}
+
+/**
+ * The module Bun.build is given for a `.wasm` file imported as a module, as
+ * Deno (2.1+) loads one: the binary is compiled and instantiated (top-level
+ * await), each of its imports' modules is imported to satisfy them, and its
+ * instance exports are the module's exports. The export and import names are
+ * read from the binary now, so the exports can be declared statically. The
+ * binary itself becomes an asset, read from beside the bundle when it runs.
+ * Relative import modules (wasm-bindgen's `./x.internal.js`) are resolved
+ * against the binary's directory, bare ones are left to the import map.
+ */
+function wasmModuleSource(path: string): string {
+  let module: WebAssembly.Module;
+  try {
+    module = new WebAssembly.Module(readFileSync(path));
+  } catch (e) {
+    throw new Error(`@swamp-club/buno/imports: ${path} is not a valid WebAssembly module: ${(e as Error).message}`);
+  }
+  const q = JSON.stringify;
+  const lines: string[] = [`import __buno_wasm_path from ${q(path + WASM_ASSET_QUERY)};`];
+  const importModules = [...new Set(WebAssembly.Module.imports(module).map((i) => i.module))];
+  importModules.forEach((name, i) => {
+    const spec = /^\.\.?\//.test(name) ? resolve(dirname(path), name) : name;
+    lines.push(`import * as __buno_wasm_i${i} from ${q(spec)};`);
+  });
+  lines.push(
+    `const __buno_wasm_url = /^(?:[a-z][a-z\\d+.-]*:|\\/)/i.test(__buno_wasm_path) ? __buno_wasm_path : new URL(__buno_wasm_path, import.meta.url);`,
+    `const { instance: __buno_wasm_instance } = await WebAssembly.instantiate(await Bun.file(__buno_wasm_url).bytes(), {`,
+    ...importModules.map((name, i) => `  ${q(name)}: __buno_wasm_i${i},`),
+    `});`,
+  );
+  const exports = WebAssembly.Module.exports(module);
+  exports.forEach((e, i) => lines.push(`const __buno_wasm_e${i} = __buno_wasm_instance.exports[${q(e.name)}];`));
+  if (exports.length > 0) lines.push(`export { ${exports.map((e, i) => `__buno_wasm_e${i} as ${q(e.name)}`).join(", ")} };`);
+  return `${lines.join("\n")}\n`;
 }
 
 function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
