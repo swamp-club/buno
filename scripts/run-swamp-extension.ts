@@ -34,6 +34,7 @@ import {
   type MethodRunResult,
   parseKeyValuePairs,
   runModelMethod,
+  safeStringify,
 } from "./lib/swamp-extension-runner.ts";
 
 // Install buno's global `Deno` namespace and Swamp's shared Zod host instance.
@@ -191,9 +192,11 @@ function describeFailure(stage: Stage, err: unknown): ReportError {
  * In `--json` mode stdout carries only the report. Everything an extension
  * prints while it is imported or run (console.*, process.stdout.write,
  * Deno.stdout) goes to stderr instead; the returned function writes the report
- * to the real stdout. Raw `fs.writeSync(1, …)` is the one path not covered.
+ * to the real stdout and resolves once it is flushed (a pipe takes it in
+ * chunks, and `process.exit` drops what is still queued). Raw
+ * `fs.writeSync(1, …)` is the one path not covered.
  */
-function reserveStdout(): (text: string) => void {
+function reserveStdout(): (text: string) => Promise<void> {
   const stdoutWrite = process.stdout.write.bind(process.stdout);
   const toStderr = (...args: unknown[]) => console.error(...args);
   for (const name of ["log", "info", "debug", "trace", "dir", "dirxml", "table", "group", "groupCollapsed"] as const) {
@@ -212,9 +215,10 @@ function reserveStdout(): (text: string) => void {
   };
   denoStdout.write = (p: Uint8Array) => denoStderr.write(p);
   denoStdout.writeSync = (p: Uint8Array) => denoStderr.writeSync(p);
-  return (text: string) => {
-    stdoutWrite(text.endsWith("\n") ? text : `${text}\n`);
-  };
+  return (text: string) =>
+    new Promise<void>((done) => {
+      stdoutWrite(text.endsWith("\n") ? text : `${text}\n`, () => done());
+    });
 }
 
 async function main(): Promise<number> {
@@ -396,7 +400,7 @@ async function main(): Promise<number> {
         log(`Resources written (${runResult.resources.length}):`);
         for (const r of runResult.resources) {
           log(`  - [${r.specName}] ${r.name} (v${r.version})${r.sensitive ? " [sensitive]" : ""}`);
-          log(JSON.stringify(r.data, null, 2).split("\n").map((l) => `    ${l}`).join("\n"));
+          log(safeStringify(r.data, 2).split("\n").map((l) => `    ${l}`).join("\n"));
         }
       }
       if (runResult.files.length > 0) {
@@ -406,13 +410,13 @@ async function main(): Promise<number> {
         }
       }
       if (runResult.returnValue !== undefined) {
-        log(`Return value:\n${JSON.stringify(runResult.returnValue, null, 2)}`);
+        log(`Return value:\n${safeStringify(runResult.returnValue, 2)}`);
       }
     }
 
     report.ok = !bundleFailed;
     if (writeReport) {
-      writeReport(JSON.stringify(report, null, 2));
+      await writeReport(safeStringify(report, 2));
     } else {
       log(`\nSummary: ${result.loaded.length}/${entries.length} passed (${result.failures.length} failed).`);
       if (keep) log(`Kept working directory: ${tempDir}`);
@@ -422,7 +426,7 @@ async function main(): Promise<number> {
     report.ok = false;
     report.error = describeFailure(stage, err);
     if (writeReport) {
-      writeReport(JSON.stringify(report, null, 2));
+      await writeReport(safeStringify(report, 2));
     } else {
       console.error(`Error [${stage}]: ${(err as Error)?.stack ?? String(err)}`);
       if (keep && tempDir) console.error(`Kept working directory: ${tempDir}`);

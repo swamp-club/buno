@@ -147,7 +147,8 @@ export function createHostZodPlugin(): BunPlugin {
 // ---------------------------------------------------------------------------
 // Discovery
 
-const REGISTRY_SPEC_RE = /^@[a-z0-9_-]+\/[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*$/i;
+/** `@collective/name[/more]`, optionally pinned as `@collective/name@<version>` (extension pull parseExtensionRef). */
+const REGISTRY_SPEC_RE = /^@[a-z0-9_-]+\/[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*(?:@[a-z0-9_.+-]+)?$/i;
 
 /** Manifest keys / extension directories and the kind each holds. `behaviors` is the behavior spelling of `models`. */
 const KIND_DIRS: readonly [string, Kind][] = [
@@ -997,7 +998,13 @@ function unwrap(schema: unknown): { inner: unknown; sensitive: boolean } {
     const def = defOf(s);
     if (!def) break;
     if (def.type && WRAPPERS.has(def.type)) s = def.innerType;
-    else if (def.type === "pipe") s = def.out ?? def.in;
+    else if (def.type === "pipe") {
+      // `.transform()` puts the marked schema on the input side: check it, and
+      // keep walking it when the output is only the transform.
+      if (def.in !== undefined && unwrap(def.in).sensitive) sensitive = true;
+      const outType = defOf(def.out)?.type;
+      s = def.out !== undefined && outType !== "transform" ? def.out : def.in;
+    }
     else if (def.type === "lazy" && typeof def.getter === "function") s = (def.getter as () => unknown)();
     else break;
   }
@@ -1046,7 +1053,9 @@ export function sensitiveFieldPaths(schema: unknown, prefix: string[] = [], dept
 }
 
 function sanitizeVaultKey(key: string): string {
-  return key.replace(/@/g, "").replace(/[\\/]/g, "-").replace(/\.\.+/g, ".").replace(/\0/g, "");
+  // A quote would end the key early in the `vault.get('…', '…')` reference,
+  // which readResource could then no longer resolve.
+  return key.replace(/@/g, "").replace(/[\\/]/g, "-").replace(/\.\.+/g, ".").replace(/\0/g, "").replace(/'/g, "%27");
 }
 
 /** Secret cleartext values kept for `readResource()`, keyed by vault key. */
@@ -1063,7 +1072,9 @@ function protectSensitive(
   keyPrefix: string,
   vault: RunnerVault,
 ): { data: Record<string, unknown>; protectedPaths: string[] } {
-  const copy = structuredClone(data);
+  // The JSON shape, as Swamp persists it (data_writer.ts): functions and
+  // other values structuredClone refuses are dropped, dates become strings.
+  const copy = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
   if (!spec) return { data: copy, protectedPaths: [] };
   const paths: string[][] = spec.sensitiveOutput === true
     ? Object.keys(copy).filter((k) => copy[k] !== null && copy[k] !== undefined).map((k) => [k])
@@ -1097,18 +1108,74 @@ function revealSensitive(value: unknown, vault: RunnerVault): unknown {
   return value;
 }
 
-/** Replaces every occurrence of a secret (string values of 4+ characters) with `***`. */
+/**
+ * Replaces every occurrence of a secret (string values of 4+ characters) with
+ * `***`. Objects reached more than once (shared or circular) map to the same
+ * scrubbed copy, so no reference escapes unscrubbed; dates, regexps, and
+ * binary data are kept, maps, sets, and errors are rebuilt scrubbed.
+ */
 function scrubSecrets<T>(value: T, secrets: readonly string[]): T {
   if (secrets.length === 0) return value;
-  const scrub = (v: unknown, seen: WeakSet<object>): unknown => {
-    if (typeof v === "string") return secrets.reduce((s, secret) => s.split(secret).join("***"), v);
-    if (typeof v !== "object" || v === null || seen.has(v)) return v;
-    seen.add(v);
-    if (Array.isArray(v)) return v.map((x) => scrub(x, seen));
-    if (v instanceof Uint8Array) return v;
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x, seen)]));
+  const memo = new Map<object, unknown>();
+  const scrubString = (s: string) => secrets.reduce((acc, secret) => acc.split(secret).join("***"), s);
+  const scrub = (v: unknown): unknown => {
+    if (typeof v === "string") return scrubString(v);
+    if (typeof v !== "object" || v === null) return v;
+    if (memo.has(v)) return memo.get(v);
+    if (v instanceof Date || v instanceof RegExp || v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return v;
+    if (Array.isArray(v)) {
+      const out: unknown[] = [];
+      memo.set(v, out);
+      for (const x of v) out.push(scrub(x));
+      return out;
+    }
+    if (v instanceof Map) {
+      const out = new Map<unknown, unknown>();
+      memo.set(v, out);
+      for (const [k, x] of v) out.set(scrub(k), scrub(x));
+      return out;
+    }
+    if (v instanceof Set) {
+      const out = new Set<unknown>();
+      memo.set(v, out);
+      for (const x of v) out.add(scrub(x));
+      return out;
+    }
+    const out: Record<string, unknown> = v instanceof Error
+      ? (Object.assign(new Error(scrubString(v.message)), {
+        name: v.name,
+        stack: scrubString(v.stack ?? ""),
+      }) as unknown as Record<string, unknown>)
+      : {};
+    memo.set(v, out);
+    for (const [k, x] of Object.entries(v)) out[k] = scrub(x);
+    return out;
   };
-  return scrub(value, new WeakSet()) as T;
+  return scrub(value) as T;
+}
+
+/**
+ * `JSON.stringify` that never throws on extension values: bigints become
+ * strings, circular references `"[Circular]"`, and errors carry their name
+ * and message.
+ */
+export function safeStringify(value: unknown, space?: number): string {
+  const ancestors: unknown[] = [];
+  const json = JSON.stringify(
+    value,
+    function (this: unknown, _key: string, v: unknown) {
+      if (typeof v === "bigint") return v.toString();
+      if (typeof v !== "object" || v === null) return v;
+      while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) ancestors.pop();
+      if (ancestors.includes(v)) return "[Circular]";
+      const out = v instanceof Error ? { ...v, name: v.name, message: v.message } : v;
+      if (out !== v) ancestors.push(v);
+      ancestors.push(out);
+      return out;
+    },
+    space,
+  );
+  return json ?? "undefined";
 }
 
 function secretsOf(vault: RunnerVault): string[] {
@@ -1198,7 +1265,7 @@ export class MethodRunError extends Error {
 
 function makeLogger(prefix: string, logs: string[]) {
   const emit = (level: string) => (msg: string, props?: unknown) => {
-    logs.push(`[${level}] ${prefix}: ${msg}${props !== undefined ? " " + JSON.stringify(props) : ""}`);
+    logs.push(`[${level}] ${prefix}: ${msg}${props !== undefined ? " " + safeStringify(props) : ""}`);
   };
   const logger = {
     trace: emit("trace"),
@@ -1209,7 +1276,7 @@ function makeLogger(prefix: string, logs: string[]) {
     error: emit("error"),
     fatal: emit("fatal"),
     child: (bindings?: Record<string, unknown>) =>
-      makeLogger(bindings ? `${prefix}(${JSON.stringify(bindings)})` : prefix, logs),
+      makeLogger(bindings ? `${prefix}(${safeStringify(bindings)})` : prefix, logs),
   };
   return logger;
 }
@@ -1431,7 +1498,6 @@ export async function runModelMethod(
   };
 
   let tempFileDir: string | undefined;
-  const fileVersions = new Map<string, number>();
 
   const ctx = {
     signal: options.signal ?? new AbortController().signal,
@@ -1505,8 +1571,9 @@ export async function runModelMethod(
       };
       const complete = (bytes: Uint8Array): DataHandle => {
         finalized = true;
-        const version = (fileVersions.get(name) ?? 0) + 1;
-        fileVersions.set(name, version);
+        // Files share the model's data store with resources, so
+        // dataRepository reads them back and versions are per data name.
+        const version = store.put(name, bytes);
         const handle = handleFor("file", specName, name, version, bytes, spec, overrides?.tags, contentType);
         handles.push(handle);
         let text: string | undefined;
