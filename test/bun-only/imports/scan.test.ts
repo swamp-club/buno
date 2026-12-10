@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scanExtensionGraph } from "../../../src/imports/mod.ts";
-import { fixtures, project } from "./_fixtures.ts";
+import { fixtures, project, wasmBindgenLike } from "./_fixtures.ts";
 
 const scan = join(fixtures, "scan");
 const rel = (files: string[]) => files.map((f) => f.slice(fixtures.length + 1).replaceAll("\\", "/"));
@@ -15,13 +15,16 @@ afterAll(() => {
   for (const t of temps) rmSync(t, { recursive: true, force: true });
 });
 
-/** A temporary project: `files` maps relative paths to contents (objects are written as JSON). */
-function tempProject(files: Record<string, string | object>): string {
+/** A temporary project: `files` maps relative paths to contents (objects other than bytes are written as JSON). */
+function tempProject(files: Record<string, string | Uint8Array | object>): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "buno-scan-")));
   temps.push(dir);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(dir, path, ".."), { recursive: true });
-    writeFileSync(join(dir, path), typeof content === "string" ? content : JSON.stringify(content));
+    writeFileSync(
+      join(dir, path),
+      typeof content === "string" || content instanceof Uint8Array ? content : JSON.stringify(content),
+    );
   }
   return dir;
 }
@@ -208,6 +211,32 @@ describe("scanExtensionGraph", () => {
     // A package imported as data is still a package to install.
     expect(g.specifiers).toEqual(["npm:both-dep@2", "npm:data-pkg@1"]);
     expect(g.missing).toEqual([{ specifier: "./gone.ts", importer: join(dir, "ext.ts") }]);
+  });
+
+  test("a .wasm module's imports are followed, as in Deno; a .wasm imported as a file is data", () => {
+    const dir = tempProject({
+      "deno.json": { imports: { mapped: "npm:mapped-dep@2" } },
+      "ext.ts": [
+        'import * as wasm from "./lib/mod.wasm";',
+        'import asset from "./lib/data.wasm" with { type: "file" };',
+      ].join("\n"),
+      "lib/mod.wasm": wasmBindgenLike([["./snippet.js", "a"], ["mapped", "b"], ["npm:inline-dep@3", "c"], ["./snippet.js", "d"]]),
+      // Imported by nothing but the binary, like a wasm-bindgen snippet.
+      "lib/snippet.js": 'import "npm:snippet-dep@1";\nexport function a() {}\nexport function d() {}\n',
+      "lib/data.wasm": wasmBindgenLike([["./never.js", "x"]]),
+      "lib/never.js": 'import "npm:never-dep@1";\n',
+    });
+    const g = scanExtensionGraph(join(dir, "ext.ts"));
+    expect(g.files).toEqual([join(dir, "ext.ts"), join(dir, "lib/mod.wasm"), join(dir, "lib/snippet.js")]);
+    expect(g.specifiers).toEqual(["npm:inline-dep@3", "npm:mapped-dep@2", "npm:snippet-dep@1"]);
+    expect(g.missing).toEqual([]);
+  });
+
+  test("a .wasm module that is not WebAssembly throws, naming it", () => {
+    const dir = tempProject({ "ext.ts": 'import * as w from "./bad.wasm";\n', "bad.wasm": "not wasm" });
+    expect(() => scanExtensionGraph(join(dir, "ext.ts"))).toThrow(
+      `scanExtensionGraph: ${join(dir, "bad.wasm")} is not a valid WebAssembly module`,
+    );
   });
 
   test("a #! line is not a parse error", () => {

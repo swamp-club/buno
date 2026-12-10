@@ -59,6 +59,7 @@ import {
   type DenoResolverOptions,
   type MaybePromise,
 } from "./resolver.ts";
+import { compileWasmFile, wasmImportModules } from "./files.ts";
 import { createRemoteCache, REMOTE_URL, RemoteModuleCache } from "./remote.ts";
 import {
   findDynamicImportCalls,
@@ -369,13 +370,13 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
 function wasmModuleSource(path: string): string {
   let module: WebAssembly.Module;
   try {
-    module = new WebAssembly.Module(readFileSync(path));
+    module = compileWasmFile(path);
   } catch (e) {
-    throw new Error(`@swamp-club/buno/imports: ${path} is not a valid WebAssembly module: ${(e as Error).message}`);
+    throw new Error(`@swamp-club/buno/imports: ${(e as Error).message}`);
   }
   const q = JSON.stringify;
   const lines: string[] = [`import __buno_wasm_path from ${q(path + WASM_ASSET_QUERY)};`];
-  const importModules = [...new Set(WebAssembly.Module.imports(module).map((i) => i.module))];
+  const importModules = wasmImportModules(module);
   importModules.forEach((name, i) => {
     const spec = /^\.\.?\//.test(name) ? resolve(dirname(path), name) : name;
     lines.push(`import * as __buno_wasm_i${i} from ${q(spec)};`);

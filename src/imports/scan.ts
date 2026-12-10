@@ -26,6 +26,10 @@
  *   (`import src from "./worker.ts" with { type: "text" }`) is data: it is
  *   neither parsed nor followed. Packages and http(s) modules imported that
  *   way are still collected.
+ * - A local `.wasm` file imported without a `type` is a WebAssembly module,
+ *   as in Deno and the plugin: the modules its import section names are
+ *   followed like the imports of a script (relative ones against its
+ *   directory, bare ones through the import map).
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -39,6 +43,7 @@ import {
   loadWorkspace,
   type SpecifierMap,
 } from "./config.ts";
+import { compileWasmFile, wasmImportModules } from "./files.ts";
 import { importMapPrefixes } from "./resolver.ts";
 import { importTypeAttributes, loaderFor, NON_SCRIPT_TYPES, scanImportedSpecifiers } from "./rewrite.ts";
 import { canonicalKey, externalMatcher, type PackageSpecifier, parsePackageSpecifier } from "./specifiers.ts";
@@ -174,8 +179,11 @@ function jsxRuntime(cfg: DenoConfigFile | undefined): string | undefined {
 /** The imports Bun's transpiler reports for any module with JSX (whatever the source imports). */
 const BUN_JSX_IMPORTS = new Set(["react", "react/jsx-runtime", "react/jsx-dev-runtime"]);
 
-function scriptFile(path: string): boolean {
-  if (loaderFor(path) === undefined) return false;
+const WASM_FILE = /\.wasm$/i;
+
+/** A script, or a `.wasm` file (a module when imported without a `type`). */
+function moduleFile(path: string): boolean {
+  if (loaderFor(path) === undefined && !WASM_FILE.test(path)) return false;
   try {
     return statSync(path).isFile();
   } catch {
@@ -223,7 +231,7 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
   let data = false;
 
   const enqueue = (file: string, ctx: Context, specifier: string, importer: string) => {
-    if (data || !scriptFile(file)) {
+    if (data || !moduleFile(file)) {
       if (!existsSync(file)) missing.push({ specifier, importer });
       return;
     }
@@ -329,11 +337,23 @@ export function scanExtensionGraph(entries: string | string[], options: ScanOpti
 
   for (const entry of list) {
     const ctx = fixed ?? contextFor(discoverWorkspace(dirname(entry)));
-    if (!scriptFile(entry)) throw new Error(`scanExtensionGraph: entry ${entry} is not a script file`);
+    if (!moduleFile(entry) || WASM_FILE.test(entry)) {
+      throw new Error(`scanExtensionGraph: entry ${entry} is not a script file`);
+    }
     enqueue(entry, ctx, entry, entry);
   }
   for (let next = queue.shift(); next; next = queue.shift()) {
     const [file, ctx] = next;
+    if (WASM_FILE.test(file)) {
+      let module: WebAssembly.Module;
+      try {
+        module = compileWasmFile(file);
+      } catch (e) {
+        throw new Error(`scanExtensionGraph: ${(e as Error).message}`);
+      }
+      for (const spec of wasmImportModules(module)) handle(spec, file, ctx);
+      continue;
+    }
     let specs: Set<string>;
     const source = readFileSync(file, "utf8");
     const loader = loaderFor(file)!;

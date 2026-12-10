@@ -1,11 +1,26 @@
 /**
  * Small file helpers shared by the installer and `buno sync`: atomic
  * writes, stable JSON, and spawning `bun` (also from a `bun build --compile`
- * binary).
+ * binary). Also reading a WebAssembly binary's imports, shared by the
+ * plugin and the scanner.
  */
 
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+
+/** The WebAssembly module in the binary at `path`; throws, naming it, when it is not one. */
+export function compileWasmFile(path: string): WebAssembly.Module {
+  try {
+    return new WebAssembly.Module(readFileSync(path));
+  } catch (e) {
+    throw new Error(`${path} is not a valid WebAssembly module: ${(e as Error).message}`);
+  }
+}
+
+/** The distinct module names `module` imports from, in order (a module imported as JS, as in Deno). */
+export function wasmImportModules(module: WebAssembly.Module): string[] {
+  return [...new Set(WebAssembly.Module.imports(module).map((i) => i.module))];
+}
 
 /** The file's text, or undefined when it does not exist. */
 export function readTextIfExists(path: string): string | undefined {

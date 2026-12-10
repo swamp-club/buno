@@ -16,7 +16,7 @@ import {
   DenoResolveError,
   scanExtensionGraph,
 } from "../../../src/imports/mod.ts";
-import { repo, run } from "./_fixtures.ts";
+import { repo, run, wasmBindgenLike } from "./_fixtures.ts";
 
 const temps: string[] = [];
 afterAll(() => {
@@ -295,35 +295,6 @@ describe("scripts imported as something else (Bun.build)", () => {
   });
 });
 
-/**
- * A WebAssembly binary shaped like wasm-bindgen's output: it imports `hello`
- * from `./glue.internal.js`, exports `memory`, a `__wbindgen_start` that calls
- * `hello`, and `add(i32, i32)`, also as `add-alias` (not an identifier).
- */
-function wasmBindgenLike(): Uint8Array {
-  const enc = new TextEncoder();
-  const str = (s: string) => [enc.encode(s).length, ...enc.encode(s)]; // Every length here is < 128.
-  const vec = (items: number[][]) => [items.length, ...items.flat()];
-  const section = (id: number, body: number[]) => [id, body.length, ...body];
-  return new Uint8Array([
-    ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
-    ...section(1, vec([[0x60, 0, 0], [0x60, 2, 0x7f, 0x7f, 1, 0x7f]])), // () -> (), (i32, i32) -> i32
-    ...section(2, vec([[...str("./glue.internal.js"), ...str("hello"), 0x00, 0]])),
-    ...section(3, vec([[0], [1]])),
-    ...section(5, vec([[0x00, 1]])), // One page of memory.
-    ...section(7, vec([
-      [...str("__wbindgen_start"), 0x00, 1],
-      [...str("add"), 0x00, 2],
-      [...str("add-alias"), 0x00, 2],
-      [...str("memory"), 0x02, 0],
-    ])),
-    ...section(10, vec([
-      [4, 0x00, 0x10, 0, 0x0b], // call hello
-      [7, 0x00, 0x20, 0, 0x20, 1, 0x6a, 0x0b], // local.get 0, local.get 1, i32.add
-    ])),
-  ]);
-}
-
 /** wasmbuild's glue for a Deno target, around `wasmBindgenLike()`. */
 const wasmPackage = (name: string) => ({
   "package.json": { name, version: "1.0.0", type: "module", exports: { ".": "./glue.js" } },
@@ -342,7 +313,9 @@ const wasmPackage = (name: string) => ({
     `export function alias(a, b) { return wasm["add-alias"](a, b); }`,
     `export function hasMemory() { return wasm.memory instanceof WebAssembly.Memory; }`,
   ].join("\n"),
-  "mod.wasm": wasmBindgenLike(),
+  // `./snippet.js` is imported by nothing but the binary, like a wasm-bindgen snippet.
+  "mod.wasm": wasmBindgenLike([["./glue.internal.js", "hello"], ["./snippet.js", "snip"]]),
+  "snippet.js": `globalThis.snippets = (globalThis.snippets ?? 0) + 1;\nexport function snip() {}\n`,
 });
 
 describe(".wasm imports (Bun.build)", () => {
@@ -360,6 +333,7 @@ describe(".wasm imports (Bun.build)", () => {
       `  local: [local.add(2, 3), local.alias(4, 5), local.hasMemory()],`,
       `  graph: [graph.add(1, 1), graph.alias(2, 2), graph.hasMemory()],`,
       `  started: (globalThis as { started?: number }).started,`,
+      `  snippets: (globalThis as { snippets?: number }).snippets,`,
       `  file: /^mod-.*\\.wasm$/.test(basename(file)),`,
       `}));`,
     ].join("\n"),
@@ -382,6 +356,7 @@ describe(".wasm imports (Bun.build)", () => {
       local: [5, 9, true],
       graph: [2, 4, true],
       started: 2, // Once per package.
+      snippets: 2, // Modules only the binary imports are loaded too.
       file: true, // With a `type`, an import is still what that type gives.
     });
   });
