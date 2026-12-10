@@ -30,6 +30,7 @@ import {
   discoverFromPath,
   isRegistrySpecifier,
   type LoadedEntry,
+  MethodRunError,
   type MethodRunResult,
   parseKeyValuePairs,
   runModelMethod,
@@ -136,7 +137,8 @@ function pullRegistryExtensions(
 }
 
 function selectModelToRun(loaded: readonly LoadedEntry[], typeFilter: string | undefined, method: string): LoadedEntry {
-  const models = loaded.filter((e) => e.resolvedKind === "model");
+  // An augmentation whose base model is loaded runs through that base model.
+  const models = loaded.filter((e) => e.resolvedKind === "model" && e.mergedInto === undefined);
   if (models.length === 0) {
     throw new Error(`--run ${method} requested, but no model/behavior extensions were loaded`);
   }
@@ -154,6 +156,65 @@ function selectModelToRun(loaded: readonly LoadedEntry[], typeFilter: string | u
   if (withMethod.length === 1) return withMethod[0]!;
   const list = (withMethod.length > 0 ? withMethod : models).map((m) => m.exportedType).join(", ");
   throw new Error(`Multiple models loaded; pass --type <modelType> to choose one (${list})`);
+}
+
+/** Where a run stopped, as reported in the `--json` document's `error.stage`. */
+type Stage =
+  | "arguments"
+  | "pull"
+  | "discover"
+  | "bundle"
+  | "select"
+  | "global-arguments"
+  | "inputs"
+  | "execute";
+
+interface ReportError {
+  stage: Stage;
+  message: string;
+  /** Zod issues, for an argument validation failure. */
+  issues?: unknown;
+  stack?: string;
+}
+
+function describeFailure(stage: Stage, err: unknown): ReportError {
+  const e = err as { message?: unknown; stack?: unknown; issues?: unknown } | undefined;
+  return {
+    stage,
+    message: String(e?.message ?? err),
+    ...(Array.isArray(e?.issues) ? { issues: e.issues } : {}),
+    ...(typeof e?.stack === "string" ? { stack: e.stack } : {}),
+  };
+}
+
+/**
+ * In `--json` mode stdout carries only the report. Everything an extension
+ * prints while it is imported or run (console.*, process.stdout.write,
+ * Deno.stdout) goes to stderr instead; the returned function writes the report
+ * to the real stdout. Raw `fs.writeSync(1, …)` is the one path not covered.
+ */
+function reserveStdout(): (text: string) => void {
+  const stdoutWrite = process.stdout.write.bind(process.stdout);
+  const toStderr = (...args: unknown[]) => console.error(...args);
+  for (const name of ["log", "info", "debug", "trace", "dir", "dirxml", "table", "group", "groupCollapsed"] as const) {
+    (console as unknown as Record<string, unknown>)[name] = name === "trace"
+      ? (...args: unknown[]) => console.error(new Error(args.map(String).join(" ")).stack?.replace(/^Error/, "Trace"))
+      : name === "table" || name === "dir" || name === "dirxml"
+      ? (data: unknown) => console.error(data)
+      : toStderr;
+  }
+  process.stdout.write = ((chunk: unknown, ...rest: unknown[]) =>
+    (process.stderr.write as (...a: unknown[]) => boolean)(chunk, ...rest)) as typeof process.stdout.write;
+  const denoStdout = Deno.stdout as unknown as Record<string, unknown>;
+  const denoStderr = Deno.stderr as unknown as {
+    write(p: Uint8Array): Promise<number>;
+    writeSync(p: Uint8Array): number;
+  };
+  denoStdout.write = (p: Uint8Array) => denoStderr.write(p);
+  denoStdout.writeSync = (p: Uint8Array) => denoStderr.writeSync(p);
+  return (text: string) => {
+    stdoutWrite(text.endsWith("\n") ? text : `${text}\n`);
+  };
 }
 
 async function main(): Promise<number> {
@@ -199,24 +260,35 @@ async function main(): Promise<number> {
   const runMethod = typeof values.run === "string" ? values.run : undefined;
   const typeFilter = typeof values.type === "string" ? values.type : undefined;
 
-  const globalArgs: Record<string, unknown> = {
-    ...(typeof values["global-args"] === "string" ? parseJsonObject(values["global-args"], "--global-args") : {}),
-    ...parseKeyValuePairs((values["global-arg"] as string[] | undefined) ?? []),
-  };
-  const inputs: Record<string, unknown> = {
-    ...(typeof values.inputs === "string" ? parseJsonObject(values.inputs, "--inputs") : {}),
-    ...parseKeyValuePairs((values.input as string[] | undefined) ?? []),
-  };
-
-  const tempDir = mkdtempSync(join(tmpdir(), "buno-swamp-ext-"));
-  const outDir = join(tempDir, "bundles");
-  const scratchRepo = join(tempDir, "swamp-repo");
-
+  const writeReport = jsonMode ? reserveStdout() : undefined;
   const log = (msg: string) => {
     if (!jsonMode) console.log(msg);
   };
 
+  // Filled in as the run goes, so a failure at any stage still reports what was collected.
+  const report: Record<string, unknown> & { ok: boolean } = {
+    ok: false,
+    runtime: { bun: Bun.version, isBuno, bunoVersion, deno: Deno.version.deno },
+    targets: positionals,
+  };
+  let stage: Stage = "arguments";
+  let bundleFailed = false;
+  let tempDir: string | undefined;
+
   try {
+    const globalArgs: Record<string, unknown> = {
+      ...(typeof values["global-args"] === "string" ? parseJsonObject(values["global-args"], "--global-args") : {}),
+      ...parseKeyValuePairs((values["global-arg"] as string[] | undefined) ?? []),
+    };
+    const inputs: Record<string, unknown> = {
+      ...(typeof values.inputs === "string" ? parseJsonObject(values.inputs, "--inputs") : {}),
+      ...parseKeyValuePairs((values.input as string[] | undefined) ?? []),
+    };
+
+    tempDir = mkdtempSync(join(tmpdir(), "buno-swamp-ext-"));
+    const outDir = join(tempDir, "bundles");
+    const scratchRepo = join(tempDir, "swamp-repo");
+
     const registryTargets = positionals.filter((t) => isRegistrySpecifier(t));
     const localTargets = positionals.filter((t) => !isRegistrySpecifier(t));
 
@@ -225,10 +297,13 @@ async function main(): Promise<number> {
 
     const entries: DiscoveredEntry[] = [];
     if (registryTargets.length > 0) {
+      stage = "pull";
       log(`Pulling ${registryTargets.length} extension(s) from Swamp registry (${channel}): ${registryTargets.join(", ")}`);
       pullRegistryExtensions(registryTargets, scratchRepo, channel);
+      stage = "discover";
       entries.push(...discoverFromPath(scratchRepo));
     }
+    stage = "discover";
     for (const local of localTargets) {
       entries.push(...discoverFromPath(local));
     }
@@ -239,6 +314,7 @@ async function main(): Promise<number> {
 
     // Activate deno trap only after `swamp extension pull` finishes (in case the
     // swamp CLI itself is separate from Bun bundling/execution).
+    stage = "bundle";
     const origPath = process.env.PATH ?? "";
     let bundleEnv: Record<string, string | undefined> | undefined;
     if (trapDeno) {
@@ -257,6 +333,26 @@ async function main(): Promise<number> {
       selfContained,
       env: bundleEnv,
     });
+    bundleFailed = result.failures.length > 0;
+    Object.assign(report, {
+      prepMs: Math.round(result.prepMs),
+      specifiers: result.specifiers,
+      loaded: result.loaded.map((l) => ({
+        extensionName: l.extensionName,
+        extensionVersion: l.extensionVersion,
+        kind: l.resolvedKind,
+        exportKey: l.exportKey,
+        exportedType: l.exportedType,
+        methods: l.methods,
+        bundleBytes: l.bundleBytes,
+        buildMs: Math.round(l.buildMs),
+        loadMs: Math.round(l.loadMs),
+        ...(l.augmentation ? { augmentation: true } : {}),
+        ...(l.mergedInto ? { mergedInto: l.mergedInto } : {}),
+        ...(l.augmentedBy ? { augmentedBy: l.augmentedBy } : {}),
+      })),
+      failures: result.failures,
+    });
 
     log(`Prepared dependencies in ${result.prepMs.toFixed(0)}ms: ${result.specifiers.join(", ") || "(none beyond host zod)"}\n`);
     log("=== Bundle + Load + Contract Validation ===");
@@ -270,15 +366,27 @@ async function main(): Promise<number> {
       log(`FAIL [${fail.stage}] ${fail.label}\n     ${fail.error}`);
     }
 
-    let runResult: MethodRunResult | undefined;
     if (runMethod) {
+      stage = "select";
       const targetModel = selectModelToRun(result.loaded, typeFilter, runMethod);
       log(`\n=== Running ${targetModel.exportedType}.${runMethod}() ===`);
-      runResult = await runModelMethod(targetModel, runMethod, {
-        globalArgs,
-        inputs,
-        repoDir: registryTargets.length > 0 ? scratchRepo : targetModel.extensionDir,
-      });
+      let runResult: MethodRunResult;
+      try {
+        runResult = await runModelMethod(targetModel, runMethod, {
+          globalArgs,
+          inputs,
+          repoDir: targetModel.repoDir,
+        });
+      } catch (err) {
+        if (err instanceof MethodRunError) {
+          stage = err.stage;
+          if (err.partial) report.run = err.partial;
+          throw err.cause ?? err;
+        }
+        stage = "execute";
+        throw err;
+      }
+      report.run = runResult;
       log(`Completed in ${runResult.durationMs.toFixed(0)}ms`);
       if (runResult.logs.length > 0) {
         log(`Logs (${runResult.logs.length}):`);
@@ -287,14 +395,14 @@ async function main(): Promise<number> {
       if (runResult.resources.length > 0) {
         log(`Resources written (${runResult.resources.length}):`);
         for (const r of runResult.resources) {
-          log(`  - [${r.specName}] ${r.instanceName} (v${r.version})`);
+          log(`  - [${r.specName}] ${r.name} (v${r.version})${r.sensitive ? " [sensitive]" : ""}`);
           log(JSON.stringify(r.data, null, 2).split("\n").map((l) => `    ${l}`).join("\n"));
         }
       }
       if (runResult.files.length > 0) {
         log(`Files written (${runResult.files.length}):`);
         for (const f of runResult.files) {
-          log(`  - [${f.fileSpec}] ${f.label} (${f.content.length} chars)`);
+          log(`  - [${f.specName}] ${f.name} (v${f.version}, ${f.size} bytes${f.binary ? ", binary" : ""})`);
         }
       }
       if (runResult.returnValue !== undefined) {
@@ -302,41 +410,26 @@ async function main(): Promise<number> {
       }
     }
 
-    const ok = result.failures.length === 0;
-    if (jsonMode) {
-      console.log(
-        JSON.stringify(
-          {
-            ok,
-            runtime: { bun: Bun.version, isBuno, bunoVersion, deno: Deno.version.deno },
-            targets: positionals,
-            prepMs: Math.round(result.prepMs),
-            specifiers: result.specifiers,
-            loaded: result.loaded.map((l) => ({
-              extensionName: l.extensionName,
-              extensionVersion: l.extensionVersion,
-              kind: l.resolvedKind,
-              exportedType: l.exportedType,
-              methods: l.methods,
-              bundleBytes: l.bundleBytes,
-              buildMs: Math.round(l.buildMs),
-              loadMs: Math.round(l.loadMs),
-            })),
-            failures: result.failures,
-            ...(runResult ? { run: runResult } : {}),
-          },
-          null,
-          2,
-        ),
-      );
+    report.ok = !bundleFailed;
+    if (writeReport) {
+      writeReport(JSON.stringify(report, null, 2));
     } else {
       log(`\nSummary: ${result.loaded.length}/${entries.length} passed (${result.failures.length} failed).`);
       if (keep) log(`Kept working directory: ${tempDir}`);
     }
-
-    return ok ? 0 : 1;
+    return report.ok ? 0 : 1;
+  } catch (err) {
+    report.ok = false;
+    report.error = describeFailure(stage, err);
+    if (writeReport) {
+      writeReport(JSON.stringify(report, null, 2));
+    } else {
+      console.error(`Error [${stage}]: ${(err as Error)?.stack ?? String(err)}`);
+      if (keep && tempDir) console.error(`Kept working directory: ${tempDir}`);
+    }
+    return stage === "arguments" ? 2 : 1;
   } finally {
-    if (!keep) removeBestEffort(tempDir);
+    if (!keep && tempDir) removeBestEffort(tempDir);
   }
 }
 
