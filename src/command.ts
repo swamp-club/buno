@@ -203,7 +203,9 @@ function prepare(command: string | URL, options: CommandOptions | undefined): Pr
   const cmd: string[] = [resolved];
   for (let i = 0; i < rawArgs.length; i++) cmd[cmd.length] = String(rawArgs[i]);
   const p: Prepared = { cmd, cwd, env, original, options: o };
-  if (isOwnExecutable(resolved)) translateDenoChild(p);
+  // Only a path (as `Deno.execPath()` is): a bare `bun` found on PATH is the
+  // same file, but `bun run <script>` there means bun's own `run`.
+  if (/[\\/]/.test(original) && isOwnExecutable(resolved)) translateDenoChild(p);
   return p;
 }
 
@@ -245,6 +247,9 @@ function translateDenoChild(p: Prepared): void {
     // Our relative cache directories are relative to our working directory, not the child's.
     p.env[key] = key === "BUNO_ALLOW_REMOTE" ? ours : resolvePath(ours);
   }
+  // Our config is not the child's: Deno finds the child's from its own
+  // flags and working directory, so an inherited one is dropped.
+  if (!Object.hasOwn(given, "BUNO_DENO_CONFIG")) delete p.env.BUNO_DENO_CONFIG;
   const envKeys = Object.keys(t.env);
   for (let i = 0; i < envKeys.length; i++) p.env[envKeys[i]!] = t.env[envKeys[i]!]!;
   const cmd: string[] = [p.cmd[0]!];

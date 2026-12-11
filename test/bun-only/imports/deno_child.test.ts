@@ -3,7 +3,9 @@
 // as Deno's children do. Same fixtures as runtime.test.ts.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { relative } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { Command } from "../../../src/command.ts";
 import { cache, project, projectOutput, versions, versionsOutput } from "./_fixtures.ts";
 
@@ -14,10 +16,13 @@ function denoChild(args: string[], options: ConstructorParameters<typeof Command
   return { code: out.code, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
 }
 
-const saved = process.env.BUNO_IMPORTS_CACHE_DIR;
+const SAVED_KEYS = ["BUNO_IMPORTS_CACHE_DIR", "BUNO_DENO_CONFIG"] as const;
+const saved = SAVED_KEYS.map((k) => process.env[k]);
 afterEach(() => {
-  if (saved === undefined) delete process.env.BUNO_IMPORTS_CACHE_DIR;
-  else process.env.BUNO_IMPORTS_CACHE_DIR = saved;
+  SAVED_KEYS.forEach((k, i) => {
+    if (saved[i] === undefined) delete process.env[k];
+    else process.env[k] = saved[i];
+  });
 });
 
 describe("Deno.execPath() children resolve Deno imports", () => {
@@ -43,6 +48,26 @@ describe("Deno.execPath() children resolve Deno imports", () => {
     expect(r.stderr).toBe("");
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual(versionsOutput);
+  });
+
+  test("our BUNO_DENO_CONFIG is not the child's: it finds its own deno.jsonc", () => {
+    process.env.BUNO_DENO_CONFIG = "none";
+    const r = denoChild(["run", "-A", "src/main.ts"], { cwd: project });
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toEqual(projectOutput);
+  });
+
+  test("a bare `bun` found on PATH keeps bun's own `run`", () => {
+    if (Bun.which("bun") === null) return;
+    const dir = mkdtempSync(join(tmpdir(), "buno-bare-bun-"));
+    try {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { hi: "echo from-the-script" } }));
+      const out = new Command("bun", { args: ["run", "--silent", "hi"], cwd: dir }).outputSync();
+      expect(dec.decode(out.stdout).trim()).toBe("from-the-script");
+      expect(out.code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("an explicit env value wins over ours", () => {
