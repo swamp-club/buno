@@ -71,14 +71,14 @@ describe("config discovery", () => {
       join(dir, "deno.json"),
       JSON.stringify({ imports: { "https://deno.land/std/": "./vendor/std/", "npm:old@1": "./shim.ts" } }),
     );
-    const r = createDenoResolver({ root: dir });
+    const r = createDenoResolver({ root: dir, allowRemote: false });
     expect(r.resolve("https://deno.land/std/path/mod.ts", join(dir, "main.ts"))?.path).toBe(
       join(dir, "vendor/std/path/mod.ts"),
     );
     expect(r.resolve("npm:old@1", join(dir, "main.ts"))?.path).toBe(join(dir, "shim.ts"));
-    // An unmapped URL needs remote support, which is off by default.
+    // An unmapped URL needs remote support, turned off here.
     expect(() => r.resolve("https://deno.land/x/other.ts", join(dir, "main.ts"))).toThrow(
-      "remote imports are not enabled",
+      "remote imports are turned off",
     );
   });
 });
@@ -165,13 +165,15 @@ describe("imports and scopes", () => {
     expect(r.resolve("greet")?.path).toBe(join(project, "src/greet/root.ts"));
   });
 
-  test("a mapped remote target without remote support is an error", () => {
-    expect(() => r.resolve("url-in-string", main)).toThrow("remote imports are not enabled");
+  const offline = createDenoResolver({ root: project, allowRemote: false });
+
+  test("a mapped remote target with remote imports turned off is an error", () => {
+    expect(() => offline.resolve("url-in-string", main)).toThrow("remote imports are turned off");
   });
 
-  test("an http(s) specifier without remote support is an error naming the options", () => {
-    expect(() => r.resolve("https://example.com/x.ts", main)).toThrow(
-      /"https:\/\/example\.com\/x\.ts": remote imports are not enabled \(set the allowRemote or remoteCacheDir/,
+  test("an http(s) specifier with remote imports turned off is an error naming the settings", () => {
+    expect(() => offline.resolve("https://example.com/x.ts", main)).toThrow(
+      /"https:\/\/example\.com\/x\.ts": remote imports are turned off \(allowRemote: false; .*BUNO_ALLOW_REMOTE=0\)/,
     );
   });
 

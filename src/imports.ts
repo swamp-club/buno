@@ -15,9 +15,10 @@
  * nearest deno.json / deno.jsonc. Environment:
  * - `BUNO_DENO_CONFIG`: a config path, or `none` to use no config
  * - `BUNO_IMPORTS_CACHE_DIR`: the installer's cache directory (alias map)
- * - `BUNO_REMOTE_CACHE_DIR`: the remote module cache directory
- * - `BUNO_ALLOW_REMOTE`: `1` / `true` to fetch http(s) imports, `cache-only`,
- *   or `0` / `false` to forbid them even with a cache directory
+ * - `BUNO_REMOTE_CACHE_DIR`: the remote module cache directory (default: a
+ *   per-user cache, `buno/remote` under the OS cache directory)
+ * - `BUNO_ALLOW_REMOTE`: http(s) imports are fetched by default, as in Deno;
+ *   `cache-only` serves only cached modules, `0` / `false` forbids them
  */
 
 import { optionsFromEnv, registerDenoImportsPlugin } from "./imports/mod.ts";

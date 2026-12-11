@@ -24,10 +24,10 @@ const env = (extra: Record<string, string> = {}) => ({
 });
 
 describe("bun --preload buno/imports with remote modules", () => {
-  test("without remote support the import fails with a clear error", async () => {
-    const r = await run(["--preload", preload, "main.ts"], project, { BUNO_IMPORTS_CACHE_DIR: aliasCache });
+  test("BUNO_ALLOW_REMOTE=0 turns remote imports off, with a clear error", async () => {
+    const r = await run(["--preload", preload, "main.ts"], project, env({ BUNO_ALLOW_REMOTE: "0" }));
     expect(r.code).not.toBe(0);
-    expect(r.stderr).toContain(`Cannot resolve "${server.base}/mod.ts": remote imports are not enabled`);
+    expect(r.stderr).toContain(`Cannot resolve "${server.base}/mod.ts": remote imports are turned off`);
     expect(server.total()).toBe(0);
   });
 
@@ -61,6 +61,33 @@ describe("bun --preload buno/imports with remote modules", () => {
     const miss = await run(["--preload", preload, "uncached.ts"], project, env({ BUNO_ALLOW_REMOTE: "cache-only" }));
     expect(miss.code).not.toBe(0);
     expect(miss.stderr).toContain(`Cannot load ${server.base}/plain.ts: it is not in the remote module cache`);
+  });
+});
+
+describe("remote modules are on by default", () => {
+  test("with no remote settings, the preload fetches into the per-user cache", async () => {
+    const served = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response('export const v = "remote";\n', { headers: { "content-type": "application/typescript" } }),
+    });
+    const dir = tempDir("buno-default-remote-");
+    try {
+      writeFileSync(join(dir, "main.ts"), `import { v } from "${served.url.origin}/mod.ts";\nconsole.log(JSON.stringify(v));\n`);
+      const r = await run(["--no-install", "--preload", preload, "main.ts"], dir, {
+        XDG_CACHE_HOME: join(dir, "xdg"),
+        BUNO_REMOTE_CACHE_DIR: undefined,
+        BUNO_ALLOW_REMOTE: undefined,
+      });
+      expect(r.stderr).toBe("");
+      expect(JSON.parse(r.stdout)).toBe("remote");
+      if (process.platform === "linux") {
+        expect(readdirSync(join(dir, "xdg/buno/remote")).some((f) => f.endsWith(".meta.json"))).toBe(true);
+      }
+    } finally {
+      await served.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

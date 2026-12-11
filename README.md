@@ -133,8 +133,8 @@ cache directory. Configure the preload via environment variables:
 | ------------------------ | --------------------------------------------------------------------------------- |
 | `BUNO_DENO_CONFIG`       | Explicit `deno.json(c)` path, or `none` to disable config discovery               |
 | `BUNO_IMPORTS_CACHE_DIR` | Cache directory created by `prepareExtensionDeps()` / `buno prepare`              |
-| `BUNO_REMOTE_CACHE_DIR`  | On-disk cache directory for `http(s)://` modules (setting it enables remote load) |
-| `BUNO_ALLOW_REMOTE`      | `1`/`true` to fetch remote modules, `cache-only` for offline use, or `0`/`false`  |
+| `BUNO_REMOTE_CACHE_DIR`  | On-disk cache directory for `http(s)://` modules (default: OS cache `buno/remote`) |
+| `BUNO_ALLOW_REMOTE`      | Unset or `1`/`true` fetches remote modules, `cache-only` for offline use, `0`/`false` off |
 
 #### Syncing a dual-runtime project (`buno sync`)
 
@@ -203,16 +203,19 @@ accept:
 | `external`       | `Bun.build` only: specifiers kept as written and marked external                                                              |
 | `cacheDir`       | Cache directory from `prepareExtensionDeps()` / `buno prepare`                                                                |
 | `aliases`        | Alias map override (default: reads `<cacheDir>/buno-aliases.json`)                                                            |
-| `allowRemote`    | `true` to fetch `http(s)` modules, `"cache-only"` for offline mode, or `false` (default; `true` when `remoteCacheDir` is set) |
+| `allowRemote`    | `true` to fetch `http(s)` modules (default, as in Deno), `"cache-only"` for offline mode, or `false` to turn them off          |
 | `remoteCacheDir` | Remote module cache directory (default: OS cache dir under `buno/remote`)                                                     |
 | `fetchTimeoutMs` | Per-request timeout for remote fetches (default: `30000`)                                                                     |
 
 #### Remote modules
 
-`http(s)://` imports are disabled by default. Enable them with
-`allowRemote: true` (or `BUNO_ALLOW_REMOTE=1`) to fetch and cache modules on
-disk, or `allowRemote: "cache-only"` (`BUNO_ALLOW_REMOTE=cache-only`) for
-offline/CI builds. Use `prefetchRemote(urls, { remoteCacheDir })` from
+`http(s)://` imports are fetched and cached on disk by default, as in Deno
+(the cache is `buno/remote` under the OS cache directory unless
+`remoteCacheDir` / `BUNO_REMOTE_CACHE_DIR` names one). Use
+`allowRemote: "cache-only"` (`BUNO_ALLOW_REMOTE=cache-only`) for offline/CI
+builds, or `allowRemote: false` (`BUNO_ALLOW_REMOTE=0`) to turn them off. A
+`deno run` child of `Deno.execPath()` started with `--cached-only` or
+`--no-remote` gets `cache-only` or off. Use `prefetchRemote(urls, { remoteCacheDir })` from
 `"@swamp-club/buno/imports/api"` to warm the remote cache and collect transitive
 `npm:`/`jsr:` specifiers (`remote.packages`) to pass into
 `prepareExtensionDeps(..., { specifiers: remote.packages })`.

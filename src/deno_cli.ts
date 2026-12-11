@@ -81,8 +81,6 @@ const IGNORED = new Set([
   "--no-prompt",
   "--no-check",
   "--check",
-  "--cached-only",
-  "--no-remote",
   "--no-npm",
   "--no-lock",
   "--lock",
@@ -185,6 +183,16 @@ export function translateDenoCli(
     }
     if (arg === "--no-config") {
       env.BUNO_DENO_CONFIG = "none";
+      continue;
+    }
+    // Remote modules are on by default (as in Deno); these keep the child's
+    // own choice. `--no-remote` wins over `--cached-only`, in either order.
+    if (arg === "--no-remote") {
+      env.BUNO_ALLOW_REMOTE = "0";
+      continue;
+    }
+    if (arg === "--cached-only") {
+      if (env.BUNO_ALLOW_REMOTE !== "0") env.BUNO_ALLOW_REMOTE = "cache-only";
       continue;
     }
     if (arg === "--env-file" || arg.startsWith("--env-file=")) {

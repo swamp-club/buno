@@ -77,14 +77,14 @@ export interface DenoImportsOptions {
   aliases?: Record<string, string>;
   /**
    * Remote module cache directory for http(s) imports (relative to `root`).
-   * Setting it enables remote modules unless `allowRemote` is false.
-   * Default (when enabled by `allowRemote`): a per-user cache directory.
+   * Default: a per-user cache directory (`defaultRemoteCacheDir()`, like
+   * DENO_DIR). Ignored when `allowRemote` is false.
    */
   remoteCacheDir?: string;
   /**
    * Whether http(s) imports are supported: true fetches cache misses,
-   * `"cache-only"` serves only cached modules (a miss is an error). Default
-   * false, or true when `remoteCacheDir` is set.
+   * `"cache-only"` serves only cached modules (a miss is an error), false
+   * turns them off. Default true, as in Deno.
    */
   allowRemote?: boolean | "cache-only";
   /** Remote fetch timeout per request. Default 30 000 ms. */
@@ -108,7 +108,7 @@ export interface DenoResolverOptions extends DenoImportsOptions {
   /**
    * The remote module handler. Default: a `RemoteModuleCache` built from
    * `remoteCacheDir` / `allowRemote` / `fetchTimeoutMs`, or none when remote
-   * modules are disabled.
+   * modules are turned off (`allowRemote: false`).
    */
   remote?: RemoteModuleHandler;
 }
@@ -586,8 +586,8 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
   function remoteUnavailable(o: UrlOutcome, specifier: string): never {
     const what = o.mapped ? `"${specifier}": it maps to the remote URL ${o.url}, and` : `"${specifier}":`;
     throw new DenoResolveError(
-      `Cannot resolve ${what} remote imports are not enabled (set the allowRemote or remoteCacheDir option; ` +
-        `for the @swamp-club/buno/imports preload, BUNO_ALLOW_REMOTE=1 or BUNO_REMOTE_CACHE_DIR)`,
+      `Cannot resolve ${what} remote imports are turned off (allowRemote: false; ` +
+        `for the @swamp-club/buno/imports preload, BUNO_ALLOW_REMOTE=0)`,
     );
   }
 

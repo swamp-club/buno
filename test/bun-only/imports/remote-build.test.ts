@@ -41,11 +41,11 @@ async function bundleAndRun(name: string, options: DenoImportsOptions): Promise<
 }
 
 describe("Bun.build with remote modules", () => {
-  test("remote imports are an error unless enabled", async () => {
-    const result = await build("main.ts", {});
+  test("remote imports are an error with allowRemote: false", async () => {
+    const result = await build("main.ts", { allowRemote: false, remoteCacheDir });
     expect(result.success).toBe(false);
     expect(result.logs.map(String).join("\n")).toContain(
-      `Cannot resolve "${server.base}/mod.ts": remote imports are not enabled`,
+      `Cannot resolve "${server.base}/mod.ts": remote imports are turned off`,
     );
     expect(server.total()).toBe(0);
   });

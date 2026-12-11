@@ -65,10 +65,13 @@ Options:
   --inputs <json>         Method input arguments as a JSON object
   --self-contained        Bundle Zod inside each extension instead of host Zod injection
   --cache-dir <dir>       Shared npm:/jsr: cache directory (default: .cache/swamp-extension-runner/deps)
+  --remote-cache-dir <dir>
+                          http(s) module cache directory (default: <cache-dir>/remote)
   --channel <name>        Swamp registry channel for pulls: stable, rc, beta (default: stable)
   --trap-deno             Put a failing \`deno\` trap on PATH during bundling and execution
-  --prepare-only          Pull, discover and install dependencies, then stop: no bundling or import, so
-                          no extension code runs (a later run on the same --cache-dir is offline)
+  --prepare-only          Pull, discover and install dependencies (and fetch http(s) modules), then stop:
+                          no bundling or import, so no extension code runs (a later run on the same
+                          --cache-dir and --remote-cache-dir is offline)
   --work-dir <dir>        Use <dir> as the working directory (pulled repo in <dir>/swamp-repo) and keep it
   --keep                  Keep the temporary working directory and print its path
   --json                  Emit structured JSON output
@@ -251,6 +254,7 @@ async function main(): Promise<number> {
         inputs: { type: "string" },
         "self-contained": { type: "boolean", default: false },
         "cache-dir": { type: "string" },
+        "remote-cache-dir": { type: "string" },
         channel: { type: "string", default: "stable" },
         "trap-deno": { type: "boolean", default: false },
         keep: { type: "boolean", default: false },
@@ -280,6 +284,7 @@ async function main(): Promise<number> {
   const selfContained = Boolean(values["self-contained"]);
   const trapDeno = Boolean(values["trap-deno"]);
   const cacheDir = resolve(String(values["cache-dir"] ?? DEFAULT_CACHE_DIR));
+  const remoteCacheDir = typeof values["remote-cache-dir"] === "string" ? resolve(values["remote-cache-dir"]) : undefined;
   const channel = String(values.channel ?? "stable");
   const runMethod = typeof values.run === "string" ? values.run : undefined;
   const typeFilter = typeof values.type === "string" ? values.type : undefined;
@@ -350,7 +355,7 @@ async function main(): Promise<number> {
 
     if (prepareOnly) {
       stage = "bundle";
-      const { depsOf, prepMs } = await prepareEntryDeps(entries, { cacheDir, selfContained });
+      const { depsOf, prepMs } = await prepareEntryDeps(entries, { cacheDir, remoteCacheDir, selfContained });
       const prepFailures = entries.flatMap((e, i) => {
         const d = depsOf[i];
         return d instanceof Error
@@ -389,6 +394,7 @@ async function main(): Promise<number> {
 
     const result = await bundleAndLoadExtensions(entries, {
       cacheDir,
+      remoteCacheDir,
       outDir,
       selfContained,
       env: bundleEnv,

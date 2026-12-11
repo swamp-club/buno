@@ -4,8 +4,8 @@
  * and records each result as swamp data.
  *
  * - `list` pages through `swamp extension search` and writes the `catalog`.
- * - `check` pulls one extension and installs its dependencies (no extension
- *   code runs), then bundles, loads and validates it on Bun inside a
+ * - `check` pulls one extension, installs its dependencies and fetches its
+ *   http(s) modules (no extension code runs), then bundles, loads and validates it on Bun inside a
  *   bubblewrap sandbox with no network and no home directory
  *   (scripts/lib/sandbox.ts; never a method run), writes its `result`, and
  *   removes everything it pulled and installed.

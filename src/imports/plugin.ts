@@ -682,8 +682,8 @@ function loadCommonJs(path: string, source: string, asType: NativeTypeSpecifier)
 /**
  * Plugin options from `BUNO_DENO_CONFIG`, `BUNO_IMPORTS_CACHE_DIR`,
  * `BUNO_REMOTE_CACHE_DIR` and `BUNO_ALLOW_REMOTE` (`1`/`true`/`yes`/`on`,
- * `0`/`false`/`no`/`off` (no remote modules even with a cache directory), or
- * `cache-only`; anything else is an error).
+ * `0`/`false`/`no`/`off` (no remote modules), or `cache-only`; anything else
+ * is an error). Unset, remote modules are fetched as in Deno.
  */
 export function optionsFromEnv(env: Record<string, string | undefined> = process.env): DenoImportsOptions {
   const options: DenoImportsOptions = {};

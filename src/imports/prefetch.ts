@@ -39,7 +39,7 @@ export interface PrefetchRemoteResult {
  * http(s) imports, and import-map entries that point at URLs. Type-only
  * imports are skipped, as Bun skips them.
  *
- * Remote modules are enabled by default here (`allowRemote: true`); pass
+ * Misses are fetched unless `allowRemote` says otherwise; pass
  * `allowRemote: "cache-only"` to check that the cache already holds the whole
  * graph. A fetch failure or cache miss rejects with a `RemoteModuleError`.
  * Accepts the `remote` list of `scanExtensionGraph()` directly.
@@ -50,7 +50,7 @@ export async function prefetchRemote(
 ): Promise<PrefetchRemoteResult> {
   const fetched: string[] = [];
   const cache = options.cache ??
-    createRemoteCache({ ...options, allowRemote: options.allowRemote ?? true }, undefined, {
+    createRemoteCache(options, undefined, {
       onFetch: (e) => fetched.push(e.url),
     });
   if (!cache) throw new DenoResolveError("prefetchRemote: remote imports are disabled (allowRemote: false)");

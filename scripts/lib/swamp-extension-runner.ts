@@ -29,6 +29,7 @@ import {
   createDenoImportsPlugin,
   createDenoResolver,
   type DenoResolver,
+  prefetchRemote,
   type PreparedExtensionDeps,
   prepareExtensionDeps,
 } from "../../src/imports/mod.ts";
@@ -166,6 +167,7 @@ export function createHostZodPlugin(): BunPlugin {
       let resolver: DenoResolver | undefined;
       const importMapTarget = (specifier: string, importer: string): string | undefined => {
         if (typeof first !== "string") return undefined;
+        // Only import-map targets are read here: nothing is fetched.
         resolver ??= createDenoResolver({ root: dirname(resolve(first)), allowRemote: false });
         return resolver.importMapTarget(specifier, isAbsolute(importer) ? importer : undefined);
       };
@@ -864,6 +866,11 @@ export interface BundleAndLoadResult {
 
 export interface BundleAndLoadOptions {
   cacheDir: string;
+  /**
+   * The http(s) module cache. Default `<cacheDir>/remote`, so one directory
+   * holds everything a later offline run needs.
+   */
+  remoteCacheDir?: string;
   outDir: string;
   selfContained?: boolean;
   /** Optional `env` passed to `prepareExtensionDeps` (e.g. a PATH with a deno trap). */
@@ -901,21 +908,40 @@ function mergeAugmentations(loaded: LoadedEntry[]): void {
   }
 }
 
+/** `options.remoteCacheDir`, or `<cacheDir>/remote`. */
+export function remoteCacheDirOf(options: Pick<BundleAndLoadOptions, "cacheDir" | "remoteCacheDir">): string {
+  return resolve(options.remoteCacheDir ?? join(options.cacheDir, "remote"));
+}
+
 /**
- * The npm:/jsr: dependencies of `entries`, installed into `options.cacheDir`:
- * once for all entries, and when that fails (an entry that does not parse, a
- * package that does not install) per entry, so one broken entry is reported
- * as its own failure instead of sinking the rest. Calling it again with the
- * same entries and cache is a cache hit (no network), which lets a sandboxed
- * run without network bundle what an earlier run prepared.
+ * The dependencies of `entries`: npm:/jsr: packages installed into
+ * `options.cacheDir`, and http(s) modules (with the packages they import)
+ * fetched into the remote cache (`remoteCacheDirOf`). Done once for all
+ * entries, and when that fails (an entry that does not parse, a package that
+ * does not install, a module that does not download) per entry, so one broken
+ * entry is reported as its own failure instead of sinking the rest. Calling it
+ * again with the same entries and caches is a cache hit (no network), which
+ * lets a sandboxed run without network bundle what an earlier run prepared.
  */
 export async function prepareEntryDeps(
   entries: readonly DiscoveredEntry[],
-  options: Pick<BundleAndLoadOptions, "cacheDir" | "selfContained" | "env">,
+  options: Pick<BundleAndLoadOptions, "cacheDir" | "remoteCacheDir" | "selfContained" | "env">,
 ): Promise<{ depsOf: (PreparedExtensionDeps | Error)[]; prepMs: number }> {
   const provided = options.selfContained ? [] : [...HOST_PROVIDED_PACKAGES];
-  const prepare = (paths: string[]) =>
-    prepareExtensionDeps(paths, { cacheDir: options.cacheDir, provided, env: options.env });
+  const remoteCacheDir = remoteCacheDirOf(options);
+  const prepare = async (paths: string[]) => {
+    const install = (specifiers?: string[]) =>
+      prepareExtensionDeps(paths, { cacheDir: options.cacheDir, provided, env: options.env, specifiers });
+    const deps = await install();
+    if (deps.remote.length === 0) return deps;
+    // Remote modules can import packages the local scan cannot see: install those too.
+    const { packages } = await prefetchRemote(deps.remote, {
+      root: dirname(resolve(paths[0]!)),
+      cacheDir: options.cacheDir,
+      remoteCacheDir,
+    });
+    return packages.length === 0 ? deps : { ...(await install(packages)), remote: deps.remote };
+  };
   const prepStart = performance.now();
   let depsOf: (PreparedExtensionDeps | Error)[];
   try {
@@ -942,6 +968,7 @@ export async function bundleAndLoadExtensions(
 ): Promise<BundleAndLoadResult> {
   mkdirSync(options.cacheDir, { recursive: true });
   mkdirSync(options.outDir, { recursive: true });
+  const remoteCacheDir = remoteCacheDirOf(options);
 
   const { depsOf, prepMs } = await prepareEntryDeps(entries, options);
   const specifiers = [
@@ -983,6 +1010,7 @@ export async function bundleAndLoadExtensions(
           createDenoImportsPlugin({
             cacheDir: deps.cacheDir,
             aliases: deps.aliases,
+            remoteCacheDir,
           }),
         ],
       });

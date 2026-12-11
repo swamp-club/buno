@@ -21,6 +21,7 @@ import {
   MethodRunError,
   parseKeyValuePairs,
   parseZodSpecifier,
+  prepareEntryDeps,
   resolveExtensionFile,
   runModelMethod,
   sensitiveFieldPaths,
@@ -678,6 +679,72 @@ describe("bundling", () => {
     );
     const run = await runModelMethod(entry, "run");
     expect(run.returnValue).toEqual({ shimmed: true, host: true });
+  });
+
+  test("http(s) modules are fetched while preparing; bundling then needs no network", async () => {
+    const hits: string[] = [];
+    const ts = { "content-type": "application/typescript" };
+    const bodies: Record<string, string> = {
+      "/lib/mod.ts": 'export { word } from "./word.ts";\n',
+      "/lib/word.ts": 'export const word = "remote";\n',
+    };
+    const served = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) => {
+        const path = new URL(req.url).pathname;
+        hits.push(path);
+        const body = bodies[path];
+        return body === undefined ? new Response("not found", { status: 404 }) : new Response(body, { headers: ts });
+      },
+    });
+    const origin = served.url.origin;
+    const dir = writeTree(tempDir("remote"), {
+      "remote.ts": [
+        'import { z } from "npm:zod@4";',
+        `import { word } from "${origin}/lib/mod.ts";`,
+        "export const model = {",
+        '  type: "@test/remote",',
+        '  version: "2026.12.10.1",',
+        "  globalArguments: z.object({}),",
+        '  methods: { run: { description: "run", arguments: z.object({}), execute: async () => ({ word }) } },',
+        "};",
+        "",
+      ].join("\n"),
+    });
+    const remoteCacheDir = join(work, "remote-cache");
+    const entries = discoverFromPath(join(dir, "remote.ts"));
+    try {
+      const { depsOf } = await prepareEntryDeps(entries, { cacheDir, remoteCacheDir });
+      expect(depsOf[0]).not.toBeInstanceOf(Error);
+      expect(hits.sort()).toEqual(["/lib/mod.ts", "/lib/word.ts"]);
+    } finally {
+      await served.stop(true);
+    }
+    // The server is gone: the build and load run from the cache alone.
+    const res = await bundleAndLoadExtensions(entries, { cacheDir, remoteCacheDir, outDir: join(work, `out${outCounter++}`) });
+    expect(res.failures).toEqual([]);
+    expect((await runModelMethod(res.loaded[0]!, "run")).returnValue).toEqual({ word: "remote" });
+    expect(hits).toHaveLength(2);
+  });
+
+  test("a remote module that cannot be fetched fails its entry's dependency preparation", async () => {
+    const served = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("gone", { status: 404 }) });
+    const dir = writeTree(tempDir("remote404"), {
+      "gone.ts": modelSource("@test/gone", "run", `import "${served.url.origin}/missing.ts";`),
+    });
+    try {
+      const res = await bundleAndLoadExtensions(discoverFromPath(join(dir, "gone.ts")), {
+        cacheDir,
+        remoteCacheDir: join(work, "remote-cache-404"),
+        outDir: join(work, `out${outCounter++}`),
+      });
+      expect(res.loaded).toEqual([]);
+      expect(res.failures).toHaveLength(1);
+      expect(res.failures[0]!.error).toMatch(/^dependency preparation failed: .*missing\.ts/);
+    } finally {
+      await served.stop(true);
+    }
   });
 
   test("companion assets emitted by Bun.build are written beside the bundle", async () => {

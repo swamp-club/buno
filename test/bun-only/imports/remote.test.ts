@@ -70,13 +70,15 @@ describe("remoteLoaderFor (Deno media types)", () => {
 });
 
 describe("options", () => {
-  test("remote modules are off unless allowRemote or remoteCacheDir says otherwise", () => {
-    expect(remoteModeFor({})).toBeUndefined();
+  test("remote modules are fetched by default (as in Deno) unless allowRemote says otherwise", () => {
+    expect(remoteModeFor({})).toBe("fetch");
+    expect(remoteModeFor({ allowRemote: false })).toBeUndefined();
     expect(remoteModeFor({ allowRemote: false, remoteCacheDir: "/r" })).toBeUndefined();
     expect(remoteModeFor({ remoteCacheDir: "/r" })).toBe("fetch");
     expect(remoteModeFor({ allowRemote: true })).toBe("fetch");
     expect(remoteModeFor({ allowRemote: "cache-only" })).toBe("cache-only");
-    expect(createRemoteCache({})).toBeUndefined();
+    expect(createRemoteCache({ allowRemote: false })).toBeUndefined();
+    expect(createRemoteCache({})?.dir).toBe(defaultRemoteCacheDir());
   });
 
   test("a relative remoteCacheDir is relative to root; the default is a per-user cache", () => {

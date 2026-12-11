@@ -59,7 +59,6 @@ describe("translateDenoCli", () => {
       "--unstable",
       "--no-check",
       "--check=all",
-      "--cached-only",
       "--no-lock",
       "--lock",
       "deno.lock",
@@ -99,6 +98,13 @@ describe("translateDenoCli", () => {
       "--preload",
       "/work/r.cjs",
     ]);
+  });
+
+  test("maps --cached-only and --no-remote to BUNO_ALLOW_REMOTE (--no-remote wins)", () => {
+    expect(t(["run", "--cached-only", "s.ts"])!.env).toEqual({ BUNO_ALLOW_REMOTE: "cache-only" });
+    expect(t(["run", "--no-remote", "s.ts"])!.env).toEqual({ BUNO_ALLOW_REMOTE: "0" });
+    expect(t(["run", "--no-remote", "--cached-only", "s.ts"])!.env).toEqual({ BUNO_ALLOW_REMOTE: "0" });
+    expect(t(["eval", "--cached-only", "--no-remote", "1"])!.env).toEqual({ BUNO_ALLOW_REMOTE: "0" });
   });
 
   test("-- ends the flags", () => {

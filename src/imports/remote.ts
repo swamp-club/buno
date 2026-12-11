@@ -97,15 +97,15 @@ export function defaultRemoteCacheDir(env: Record<string, string | undefined> = 
 }
 
 /**
- * Whether options enable remote modules: `allowRemote` true or
- * `"cache-only"`, or a `remoteCacheDir` without `allowRemote: false`.
+ * How options load remote modules: `"cache-only"` for `allowRemote:
+ * "cache-only"`, undefined (none) for `allowRemote: false`, and otherwise
+ * `"fetch"`. Remote modules are on by default, as in Deno.
  */
 export function remoteModeFor(options: DenoImportsOptions): RemoteMode | undefined {
   const allow = options.allowRemote;
   if (allow === "cache-only") return "cache-only";
-  if (allow === true) return "fetch";
   if (allow === false) return undefined;
-  return options.remoteCacheDir !== undefined ? "fetch" : undefined;
+  return "fetch";
 }
 
 /** The final path segment's extension(s), lowercased: `.ts`, `.d.ts`, or "". */
@@ -401,7 +401,7 @@ export class RemoteModuleCache implements RemoteModuleHandler {
 
 /**
  * The remote cache `options` ask for, or undefined when remote modules are
- * disabled (see `remoteModeFor`). A relative `remoteCacheDir` is resolved
+ * turned off (`allowRemote: false`, see `remoteModeFor`). A relative `remoteCacheDir` is resolved
  * against `baseDir` (default `options.root`, else the working directory).
  * `extra` adds cache options such as `onFetch`.
  */
