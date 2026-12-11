@@ -109,6 +109,65 @@ describe("bun --preload buno/imports", () => {
   });
 });
 
+const hasDeno = Bun.which("deno") !== null;
+
+/** A project whose main.ts imports a snapshot file as `@std/testing/snapshot` does, and data files without a `type`. */
+function snapshotProject(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "buno-snap-")));
+  mkdirSync(join(dir, "__snapshots__"));
+  writeFileSync(join(dir, "__snapshots__/a_test.ts.snap"), 'export const snapshot = {};\n\nsnapshot[`t 1`] = `"v"`;\n');
+  writeFileSync(
+    join(dir, "snap.ts"),
+    'import { pathToFileURL } from "node:url";\n' +
+      'const m = await import(pathToFileURL(import.meta.dirname + "/__snapshots__/a_test.ts.snap").href);\n' +
+      "console.log(JSON.stringify({ keys: Object.keys(m), snapshot: m.snapshot }));\n",
+  );
+  writeFileSync(join(dir, "data.json"), '{"a":1}\n');
+  writeFileSync(join(dir, "note.txt"), "hello\n");
+  writeFileSync(
+    join(dir, "main.ts"),
+    'import "./snap.ts";\n' +
+      'import raw from "./__snapshots__/a_test.ts.snap" with { type: "text" };\n' +
+      'import data from "./data.json";\n' +
+      'import note from "./note.txt";\n' +
+      "console.log(JSON.stringify({ raw, data, note }));\n",
+  );
+  return dir;
+}
+
+describe("files of other extensions", () => {
+  test("a .snap file is a JavaScript module; Bun's own loaders are unchanged", async () => {
+    const dir = snapshotProject();
+    try {
+      const r = await run(["--no-install", "--preload", preload, "main.ts"], dir, { BUNO_DENO_CONFIG: "none" });
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+      const [snap, rest] = r.stdout.trim().split("\n").map((l) => JSON.parse(l));
+      expect(snap).toEqual({ keys: ["snapshot"], snapshot: { "t 1": '"v"' } });
+      expect(rest).toEqual({
+        raw: readFileSync(join(dir, "__snapshots__/a_test.ts.snap"), "utf8"),
+        data: { a: 1 },
+        note: "hello\n",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(!hasDeno)("a .snap file imports as under deno run", async () => {
+    const dir = snapshotProject();
+    try {
+      const b = await run(["--no-install", "--preload", preload, "snap.ts"], dir, { BUNO_DENO_CONFIG: "none" });
+      const d = Bun.spawnSync(["deno", "run", "-A", "--no-config", "snap.ts"], { cwd: dir });
+      expect(d.stderr.toString()).toBe("");
+      expect(b.stderr).toBe("");
+      expect(b.stdout).toBe(d.stdout.toString());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("optionsFromEnv", () => {
   test("maps the BUNO_* variables", () => {
     expect(optionsFromEnv({})).toEqual({});
@@ -156,6 +215,24 @@ describe("runtimeLoadFilter", () => {
     expect(f.test("C:\\w\\node_modules\\p\\a.js")).toBe(false);
     expect(f.test(p("/opt/buno (x)/src/deno.ts"))).toBe(false);
     expect(f.test(p("/opt/buno (x)/srcx/deno.ts"))).toBe(true);
+  });
+
+  // Deno loads a local file of an unknown extension as JavaScript (@std/testing's `.snap` files).
+  test("matches other extensions, but not Bun's own loaders or assets", () => {
+    const p = (path: string) => resolve(path);
+    const f = runtimeLoadFilter([p("/opt/buno/src")]);
+    expect(f.test(p("/w/__snapshots__/a_test.ts.snap"))).toBe(true);
+    expect(f.test(p("/w/page.tmpl"))).toBe(true);
+    expect(f.test(p("/w/a.b.snap"))).toBe(true);
+    for (const ext of ["json", "JSON", "jsonc", "txt", "toml", "yaml", "wasm", "node", "css", "html", "png", "Png", "svelte", "scss"]) {
+      expect(f.test(p(`/w/a.${ext}`))).toBe(false);
+    }
+    expect(f.test(p("/w/a.snap?buno-typed-import"))).toBe(false);
+    expect(f.test(p("/w/a.ts?buno-typed-import"))).toBe(false);
+    expect(f.test(p("/w/LICENSE"))).toBe(false);
+    expect(f.test(p("/w.d/LICENSE"))).toBe(false);
+    expect(f.test(p("/w/node_modules/p/a.snap"))).toBe(false);
+    expect(f.test(p("/opt/buno/src/a.snap"))).toBe(false);
   });
 
   test.if(process.platform === "win32")("on Windows, an excluded directory matches in any case", () => {

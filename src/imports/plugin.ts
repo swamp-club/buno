@@ -41,6 +41,10 @@
  * see `wasmModuleSource`. At runtime such imports are still Bun's: a runtime
  * onLoad is never told an import's `type`, and node_modules is not rewritten.
  *
+ * At runtime a local file whose extension Bun has no script loader for, and
+ * which it does not load as data or an asset (`.snap`, `.tmpl`), is loaded as
+ * JavaScript, as Deno does: see `runtimeLoadFilter`.
+ *
  * Source a runtime plugin supplies only runs as an ES module. A CommonJS
  * `.js` module is therefore evaluated here (see `loadCommonJs`), and any
  * other module Bun would compile as CommonJS is kept an ES module (see
@@ -103,11 +107,43 @@ function escapeRegExp(s: string): string {
 }
 
 /**
- * Runtime onLoad filter: scripts outside node_modules and buno's sources,
- * plus scripts directly inside `includeDirs` (the remote module cache, which
+ * Extensions the runtime onLoad leaves to Bun: those Bun loads as something
+ * other than a script (its own loaders), common binary and asset types,
+ * types other Bun plugins load (buno's onLoad runs first and always answers,
+ * so it would serve a `.svelte` or `.scss` file as JavaScript before such a
+ * plugin saw it), and CommonJS (`.cjs`/`.cts`: plugin-supplied source is
+ * always evaluated as ESM, and CommonJS has no `npm:`/`jsr:` imports to
+ * rewrite). Matched in any case.
+ */
+export const NATIVE_EXTENSIONS: readonly string[] = [
+  // Bun's own loaders, and CommonJS.
+  "cjs", "cts", "json", "jsonc", "json5", "toml", "yaml", "yml", "txt", "text", "wasm", "node",
+  "css", "html", "htm", "md", "markdown", "xml", "sh", "sqlite", "sqlite3", "db",
+  // Binary and asset types.
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp", "tif", "tiff",
+  "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4", "m4a", "wav", "ogg", "flac", "aac", "webm", "mov",
+  "pdf", "zip", "gz", "tgz", "br", "zst", "tar", "bin", "map",
+  // Types other Bun plugins load.
+  "svelte", "vue", "astro", "mdx", "scss", "sass", "less", "styl", "stylus", "pcss", "postcss", "graphql", "gql",
+];
+
+/** `s` as a pattern that matches it in any case, without the `i` flag. */
+function anyCase(s: string): string {
+  const letter = (c: string) => `[${c.toLowerCase()}${c.toUpperCase()}]`;
+  return [...s].map((c) => (c.toLowerCase() === c.toUpperCase() ? escapeRegExp(c) : letter(c))).join("");
+}
+
+/**
+ * Runtime onLoad filter: modules outside node_modules and buno's sources,
+ * plus modules directly inside `includeDirs` (the remote module cache, which
  * may itself sit under a node_modules directory).
- * `.cjs`/`.cts` are excluded: plugin-supplied source is always evaluated as
- * ESM, and CommonJS has no `npm:`/`jsr:` imports to rewrite.
+ *
+ * A module is a script (`.ts`, `.tsx`, `.mts`, `.js`, `.jsx`, `.mjs`) or a
+ * file with any other extension not in `NATIVE_EXTENSIONS`: Deno loads a
+ * local file of an unknown extension as JavaScript, where Bun would give its
+ * path (`@std/testing/snapshot` imports `__snapshots__/*.snap` files as
+ * modules). The onLoad serves such a file with the `js` loader. Extensionless
+ * files, and paths with a query (see `TYPED_IMPORT_QUERY`), are left to Bun.
  */
 export function runtimeLoadFilter(
   excludeDirs: readonly string[] = [BUNO_SRC],
@@ -117,9 +153,12 @@ export function runtimeLoadFilter(
   const dirPattern = (d: string) => resolve(d).split(/[\\/]/).map(escapeRegExp).join(sep) + sep;
   const local = `(?!.*[\\\\/]node_modules[\\\\/])${excludeDirs.map((d) => `(?!${dirPattern(d)})`).join("")}.*`;
   const included = includeDirs.map((d) => `${dirPattern(d)}[^\\\\/]*`);
+  const scripts = "(?:ts|tsx|mts|js|jsx|mjs)$";
+  const native = `(?:${NATIVE_EXTENSIONS.map(anyCase).join("|")})$`;
+  const other = `(?!${native})[^.\\\\/?#]+$`;
   // Windows paths are case-insensitive: `c:\x` and `C:\X` name the same directory.
   return new RegExp(
-    `^(?:${[...included, local].join("|")})\\.(?:ts|tsx|mts|js|jsx|mjs)$`,
+    `^(?:${[...included, local].join("|")})\\.(?:${scripts}|${other})`,
     process.platform === "win32" ? "i" : "",
   );
 }

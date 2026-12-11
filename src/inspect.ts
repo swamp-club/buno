@@ -8,6 +8,8 @@
  * - Strings: Node's literal (single quotes, uppercase `\xNN`) is decoded in
  *   the `stylize` hook (with `colors`, which bypasses that hook, from the
  *   colored output) and re-quoted with Deno's rules (`quoteString`).
+ * - `trailingComma`, which Node lacks, is added to the output afterwards
+ *   (`addTrailingCommas`).
  * - `Symbol.for("Deno.customInspect")` is honored at any depth, called as
  *   `value[customInspect](inspect, options)`; `Symbol.for("nodejs.util.
  *   inspect.custom")` is honored natively.
@@ -108,8 +110,13 @@ function quoteString(str: string, quotes: readonly string[], escapeSequences: bo
       out += "\\x" + ch.charCodeAt(0).toString(16).padStart(2, "0");
     } else out += ch;
   }
-  return quote + out + quote;
+  const literal = quote + out + quote;
+  if (multilineLiterals && literal.includes("\n")) multilineLiterals.add(literal);
+  return literal;
 }
+
+/** While `format` adds trailing commas: each string literal printed with a raw newline (see `addTrailingCommas`). */
+let multilineLiterals: Set<string> | undefined;
 
 function makeStylize(o: InspectOptions): (s: string, style: string) => string {
   const quotes = Array.isArray(o.quotes) && o.quotes.length > 0 ? o.quotes.map(String) : DEFAULT_QUOTES;
@@ -150,8 +157,88 @@ function restyleColoredStrings(text: string, o: InspectOptions): string {
 }
 
 function format(value: unknown, o: InspectOptions, nodeOptions: Record<string, unknown>): string {
-  const text = util.inspect(value, nodeOptions);
-  return o.colors ? restyleColoredStrings(text, o) : text;
+  if (!o.trailingComma) {
+    const text = util.inspect(value, nodeOptions);
+    return o.colors ? restyleColoredStrings(text, o) : text;
+  }
+  const outer = multilineLiterals;
+  const literals = (multilineLiterals = new Set());
+  try {
+    const text = util.inspect(value, nodeOptions);
+    return addTrailingCommas(o.colors ? restyleColoredStrings(text, o) : text, literals);
+  } finally {
+    multilineLiterals = outer;
+  }
+}
+
+/** `line` without ANSI color codes (`ESC [ … m`). */
+function withoutAnsi(line: string): string {
+  if (!line.includes("\u001b")) return line;
+  let out = "";
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\u001b" && line[i + 1] === "[") {
+      const end = line.indexOf("m", i + 2);
+      if (end >= 0) {
+        i = end;
+        continue;
+      }
+    }
+    out += line[i];
+  }
+  return out;
+}
+
+function leadingSpaces(line: string): number {
+  let n = 0;
+  while (line[n] === " ") n++;
+  return n;
+}
+
+/**
+ * `trailingComma`, which `util.inspect` lacks: as Deno does, a comma after
+ * the last line of each multi-line object, array, Map, Set or error body
+ * (`@std/testing`'s snapshot `serialize` uses it). A body opens with a line
+ * ending in `{` or `[` and closes with a line holding only `}` or `]` (or
+ * `},` / `],`), indented as the opener is, or two spaces less than the first
+ * entry when that is less (an error's `{` ends its last stack line; Node
+ * pads grouped numbers). Openers are matched to closers by that indent, so a
+ * stray brace in other text is passed over. String literals printed with
+ * raw newlines (`escapeSequences: false`), `literals`, are set aside first,
+ * as single-line placeholders, so none of their lines is taken for one.
+ */
+function addTrailingCommas(text: string, literals: ReadonlySet<string>): string {
+  if (!text.includes("\n")) return text;
+  // A private-use character the text lacks marks the placeholders; longer literals go first, as one may hold another.
+  let mark = 0xe000;
+  while (text.includes(String.fromCharCode(mark))) mark++;
+  const m = String.fromCharCode(mark);
+  const hidden = [...literals].sort((a, b) => b.length - a.length);
+  hidden.forEach((lit, i) => (text = text.split(lit).join(`${m}${i}${m}`)));
+  const lines = text.split("\n");
+  const open: { indent: number; line: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const plain = withoutAnsi(lines[i]!);
+    const indent = leadingSpaces(plain);
+    const rest = plain.slice(indent);
+    if (rest === "}" || rest === "]" || rest === "}," || rest === "],") {
+      let k = open.length - 1;
+      while (k >= 0 && open[k]!.indent !== indent) k--;
+      if (k < 0) continue;
+      const opener = open[k]!.line;
+      open.length = k;
+      const last = i - 1;
+      if (last > opener && !withoutAnsi(lines[last]!).endsWith(",")) lines[last] += ",";
+      continue;
+    }
+    const end = plain.trimEnd();
+    if ((end.endsWith("{") || end.endsWith("[")) && i + 1 < lines.length) {
+      const first = leadingSpaces(withoutAnsi(lines[i + 1]!));
+      open.push({ indent: Math.min(indent, first - 2), line: i });
+    }
+  }
+  let out = lines.join("\n");
+  hidden.forEach((lit, i) => (out = out.split(`${m}${i}${m}`).join(lit)));
+  return out;
 }
 
 function toNodeOptions(o: InspectOptions): Record<string, unknown> {

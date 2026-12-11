@@ -835,16 +835,6 @@
           "tag": "inspect-format",
           "reason": "Node's formatter cannot show WeakSet/WeakMap entries (showHidden)"
         },
-        "inspectTrailingComma": {
-          "status": "expected-fail",
-          "tag": "inspect-format",
-          "reason": "Node's formatter has no trailingComma option"
-        },
-        "inspectDeepEmptyArray": {
-          "status": "expected-fail",
-          "tag": "inspect-format",
-          "reason": "Node's formatter has no trailingComma option"
-        },
         "inspectAggregateError": {
           "status": "expected-fail",
           "tag": "inspect-format",

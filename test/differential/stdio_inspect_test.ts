@@ -83,6 +83,37 @@ Deno.test("inspect: strings, objects, nesting", () => {
   assertStrictEquals(Deno.inspect(new Foo()), "Foo { x: 1 }");
 });
 
+// `trailingComma` with the options `@std/testing`'s snapshot `serialize` passes.
+Deno.test("inspect: trailingComma", () => {
+  const snap = {
+    depth: Infinity,
+    sorted: true,
+    trailingComma: true,
+    compact: false,
+    iterableLimit: Infinity,
+    strAbbreviateSize: Infinity,
+    breakLength: Infinity,
+    escapeSequences: false,
+  };
+  assertStrictEquals(
+    Deno.inspect({ a: { b: 1 }, e: {}, l: [1, 2], m: new Map([["k", { x: 1 }]]), s: new Set([1]) }, snap),
+    '{\n  a: {\n    b: 1,\n  },\n  e: {},\n  l: [\n    1,\n    2,\n  ],\n  m: Map(1) {\n    "k" => {\n      x: 1,\n    },\n  },' +
+      "\n  s: Set(1) {\n    1,\n  },\n}",
+  );
+  assertStrictEquals(Deno.inspect([1, 2, 3, 4, 5], { ...snap, iterableLimit: 2 }), "[\n  1,\n  2,\n  ... 3 more items,\n]");
+  assertStrictEquals(
+    Deno.inspect({ c: Array.from({ length: 27 }, (_, i) => i + 1) }, { trailingComma: true }),
+    "{\n  c: [\n     1,  2,  3,  4,  5,  6,  7,  8,\n     9, 10, 11, 12, 13, 14, 15, 16,\n" +
+      "    17, 18, 19, 20, 21, 22, 23, 24,\n    25, 26, 27,\n  ],\n}",
+  );
+  assertStrictEquals(Deno.inspect({ a: 1 }, { trailingComma: true }), "{ a: 1 }");
+  // Lines of strings printed with raw newlines are not taken for braces.
+  assertStrictEquals(
+    Deno.inspect({ a: { s: "x {\n  }\n]\n}", t: 1 }, z: "q [\n" }, snap),
+    '{\n  a: {\n    s: "x {\n  }\n]\n}",\n    t: 1,\n  },\n  z: "q [\n",\n}',
+  );
+});
+
 Deno.test("inspect: Deno.customInspect canary (Swamp secret redaction)", () => {
   class Secret {
     #value = "hunter2";
