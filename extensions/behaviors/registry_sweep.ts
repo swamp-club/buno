@@ -4,20 +4,28 @@
  * and records each result as swamp data.
  *
  * - `list` pages through `swamp extension search` and writes the `catalog`.
- * - `check` pulls one extension, bundles and loads it on Bun (load and
- *   contract validation only, never a method run) and writes its `result`.
+ * - `check` pulls one extension and installs its dependencies (no extension
+ *   code runs), then bundles, loads and validates it on Bun inside a
+ *   bubblewrap sandbox with no network and no home directory
+ *   (scripts/lib/sandbox.ts; never a method run), writes its `result`, and
+ *   removes everything it pulled and installed.
  * - `summarize` reads every `result` and writes the `summary`.
+ * - `cleanup` removes work directories that killed checks left behind.
  *
  * Driven by workflows/workflow-registry-sweep.yaml.
  */
 import { z } from "npm:zod@4";
+import { cleanup, codeTag, errorPattern, instanceName, runGroup, searchRegistry, truncate } from "./_lib/sweep.ts";
 
 const RUNNER = "scripts/run-swamp-extension.ts";
-const ERROR_LIMIT = 4000;
+const SANDBOX = "scripts/lib/sandbox.ts";
+const WORK_PREFIX = "registry-sweep-";
 
 const CatalogEntrySchema = z.object({
   name: z.string(),
   slug: z.string(),
+  /** The behavior instance its check runs on (one per extension: an instance's runs take turns on its lock). */
+  instance: z.string(),
   version: z.string(),
   contentTypes: z.array(z.string()),
 });
@@ -79,128 +87,34 @@ export function slugOf(name: string): string {
   return name.replace(/^@/, "").replace(/\//g, "--").replace(/[^A-Za-z0-9._-]/g, "_");
 }
 
-const truncate = (s: string, n = ERROR_LIMIT) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more chars)` : s);
-
-async function run(
-  cmd: string,
-  args: string[],
-  opts: { cwd: string; signal: AbortSignal; env?: Record<string, string> },
-): Promise<{ code: number | null; stdout: string; stderr: string; aborted: boolean }> {
-  try {
-    const out = await new Deno.Command(cmd, {
-      args,
-      cwd: opts.cwd,
-      stdout: "piped",
-      stderr: "piped",
-      signal: opts.signal,
-      env: opts.env,
-    }).output();
-    const dec = new TextDecoder();
-    return { code: out.code, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr), aborted: opts.signal.aborted };
-  } catch (err) {
-    if (opts.signal.aborted) return { code: null, stdout: "", stderr: String(err), aborted: true };
-    throw err;
-  }
-}
-
-/**
- * `cmd` in its own process group (via setsid, where there is one). When
- * `signal` aborts, and again once `cmd` exits, the whole group is killed: the
- * runner's children (`swamp extension pull`, `bun install`) never outlive it.
- */
-async function runGroup(
-  cmd: string,
-  args: string[],
-  opts: { cwd: string; signal: AbortSignal; env?: Record<string, string> },
-): Promise<{ code: number | null; stdout: string; stderr: string; aborted: boolean }> {
-  const setsid = Deno.build.os === "linux";
-  const child = new Deno.Command(setsid ? "setsid" : cmd, {
-    args: setsid ? [cmd, ...args] : args,
-    cwd: opts.cwd,
-    env: opts.env,
-    stdin: "null",
-    stdout: "piped",
-    stderr: "piped",
-  }).spawn();
-  const killGroup = () => {
-    try {
-      if (setsid) Deno.kill(-child.pid, "SIGKILL");
-      else child.kill("SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  };
-  if (opts.signal.aborted) killGroup();
-  opts.signal.addEventListener("abort", killGroup, { once: true });
-  try {
-    const out = await child.output();
-    const dec = new TextDecoder();
-    return {
-      code: opts.signal.aborted ? null : out.code,
-      stdout: dec.decode(out.stdout),
-      stderr: dec.decode(out.stderr),
-      aborted: opts.signal.aborted,
-    };
-  } finally {
-    opts.signal.removeEventListener("abort", killGroup);
-    killGroup(); // Stragglers the runner left in the background.
-  }
-}
-
 /**
  * The paths whose contents decide a result: the runner, the buno it runs on,
  * and this file, which classifies what the runner reports.
  */
 const RUNNER_PATHS = [
   "src",
-  "scripts",
+  "scripts/run-swamp-extension.ts",
+  "scripts/lib",
   "package.json",
   "bun.lock",
   "bunfig.toml",
   "extensions/behaviors/registry_sweep.ts",
+  "extensions/behaviors/_lib",
 ];
-
-/**
- * The last commit that touched RUNNER_PATHS, with `-dirty-<hash>` when they have
- * uncommitted changes: the hash covers the changes themselves, so two different
- * dirty states never share a tag (and the workflow's guard re-checks after each edit).
- */
-async function gitHead(repoDir: string, signal: AbortSignal): Promise<string> {
-  const r = await run("git", ["log", "-1", "--format=%h", "--abbrev=12", "--", ...RUNNER_PATHS], { cwd: repoDir, signal });
-  const head = r.stdout.trim() || "unknown";
-  const diff = await run("git", ["diff", "HEAD", "--binary", "--", ...RUNNER_PATHS], { cwd: repoDir, signal });
-  const untracked = await run("git", ["ls-files", "--others", "--exclude-standard", "-z", "--", ...RUNNER_PATHS], {
-    cwd: repoDir,
-    signal,
-  });
-  const newFiles = untracked.stdout.split("\0").filter(Boolean).sort();
-  if (!diff.stdout && newFiles.length === 0) return head;
-  const enc = new TextEncoder();
-  const parts: Uint8Array[] = [enc.encode(diff.stdout)];
-  for (const f of newFiles) {
-    parts.push(enc.encode(`\0${f}\0`));
-    try {
-      parts.push(await Deno.readFile(`${repoDir}/${f}`));
-    } catch {
-      // Removed since listing: the name alone still marks the state.
-    }
-  }
-  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let off = 0;
-  for (const p of parts) {
-    all.set(p, off);
-    off += p.length;
-  }
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", all));
-  const hex = [...digest.slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `${head}-dirty-${hex}`;
-}
 
 interface RunnerReport {
   ok?: boolean;
   error?: { stage?: string; message?: string };
   failures?: { label?: string; extensionName?: string; stage?: string; error?: string; message?: string }[];
   loaded?: { kind?: string; exportedType?: string; methods?: unknown[]; bundleBytes?: number }[];
+}
+
+function parseReport(stdout: string): RunnerReport | undefined {
+  try {
+    return stdout.trim() ? JSON.parse(stdout) as RunnerReport : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Classifies one runner invocation. */
@@ -248,14 +162,16 @@ export function classify(
   return { outcome: loaded.length > 0 ? "ok" : "no-entries", failedStage: null, error: null, failures, loaded };
 }
 
-/** First line of an error with volatile parts masked, so similar failures group together. */
-export function errorPattern(error: string): string {
-  return error.split("\n")[0]!
-    .replace(/"[^"]*"/g, '"…"')
-    .replace(/'[^']*'/g, "'…'")
-    .replace(/(?:\/[\w.@+-]+)+/g, "<path>")
-    .replace(/\d+/g, "N")
-    .slice(0, 300);
+const CleanupSchema = z.object({ removed: z.array(z.string()), kept: z.number(), cleanedAt: z.string() });
+
+async function cleanupMethod(context: Context, dirs: string[], prefixes: string[], minAgeMinutes: number) {
+  const r = await cleanup(dirs, prefixes, minAgeMinutes * 60_000);
+  context.logger.info("Removed {removed} leftovers, kept {kept} that may belong to running checks", {
+    removed: r.removed.length,
+    kept: r.kept,
+  });
+  const handle = await context.writeResource("cleanup", "cleanup", { ...r, cleanedAt: new Date().toISOString() });
+  return { dataHandles: [handle] };
 }
 
 export const behavior = {
@@ -281,6 +197,12 @@ export const behavior = {
       lifetime: "infinite",
       garbageCollection: 20,
     },
+    cleanup: {
+      description: "What the last cleanup removed",
+      schema: CleanupSchema,
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
   },
   methods: {
     list: {
@@ -290,27 +212,20 @@ export const behavior = {
         limit: z.number().int().positive().optional().describe("Keep only the first N extensions (by name)"),
       }),
       execute: async (args: { channel: string; limit?: number }, context: Context) => {
-        const perPage = 100;
-        const extensions: z.infer<typeof CatalogEntrySchema>[] = [];
-        let total = 0;
-        for (let page = 1;; page++) {
-          const r = await run(
-            "swamp",
-            ["extension", "search", "--json", "--sort", "name", "--per-page", String(perPage), "--page", String(page), "--channel", args.channel],
-            { cwd: context.repoDir, signal: context.signal },
-          );
-          if (r.code !== 0) throw new Error(`swamp extension search page ${page} failed (exit ${r.code}): ${truncate(r.stderr)}`);
-          const body = JSON.parse(r.stdout) as {
-            extensions: { name: string; latestVersion: string | null; latestRc?: string | null; latestBeta?: string | null; contentTypes?: string[] }[];
-            meta: { total: number };
-          };
-          total = body.meta.total;
-          for (const e of body.extensions) {
-            const version = (args.channel === "rc" ? e.latestRc : args.channel === "beta" ? e.latestBeta : null) ?? e.latestVersion ?? "";
-            extensions.push({ name: e.name, slug: slugOf(e.name), version, contentTypes: e.contentTypes ?? [] });
-          }
-          if (body.extensions.length < perPage || extensions.length >= total) break;
-        }
+        const listed = await searchRegistry(args.channel, { cwd: context.repoDir, signal: context.signal }) as {
+          name: string;
+          latestVersion: string | null;
+          latestRc?: string | null;
+          latestBeta?: string | null;
+          contentTypes?: string[];
+        }[];
+        const total = listed.length;
+        const extensions = listed.map((e) => {
+          const version = (args.channel === "rc" ? e.latestRc : args.channel === "beta" ? e.latestBeta : null) ??
+            e.latestVersion ?? "";
+          const slug = slugOf(e.name);
+          return { name: e.name, slug, instance: instanceName("registry-sweep-", slug), version, contentTypes: e.contentTypes ?? [] };
+        });
         const seen = new Set<string>();
         const unique = extensions.filter((e) => !seen.has(e.name) && seen.add(e.name));
         const kept = args.limit === undefined ? unique : unique.slice(0, args.limit);
@@ -318,7 +233,7 @@ export const behavior = {
         const handle = await context.writeResource("catalog", "catalog", {
           channel: args.channel,
           total,
-          bunoCommit: await gitHead(context.repoDir, context.signal),
+          bunoCommit: await codeTag(context.repoDir, RUNNER_PATHS, context.signal),
           listedAt: new Date().toISOString(),
           extensions: kept,
         });
@@ -344,26 +259,57 @@ export const behavior = {
         // runner's scratch repo (TMPDIR) and a dependency cache of its own, so a
         // result never depends on which extensions were checked before it, and
         // concurrent checks never wait on one install lock.
-        const work = await Deno.makeTempDir({ prefix: "registry-sweep-" });
+        const work = await Deno.makeTempDir({ prefix: WORK_PREFIX });
         const started = performance.now();
         // Pin the catalog's version so the result describes the version it is recorded under.
         const spec = args.version ? `${args.name}@${args.version}` : args.name;
+        // A Bun install cache of its own: Bun hardlinks node_modules files from its
+        // cache, and the sandbox can write to them, so the user's cache stays out of reach.
+        const env = { TMPDIR: work, TMP: work, TEMP: work, BUN_INSTALL_CACHE_DIR: `${work}/bun-cache` };
+        const deps = `${work}/deps`;
         let exit: Awaited<ReturnType<typeof runGroup>>;
+        let sandboxed = false;
         try {
+          // 1. Pull and install, with network: no extension code runs.
           exit = await runGroup(
             "bun",
-            [RUNNER, spec, "--json", "--trap-deno", "--channel", args.channel, "--cache-dir", `${work}/deps`],
-            { cwd: context.repoDir, signal, env: { TMPDIR: work, TMP: work, TEMP: work } },
+            [RUNNER, spec, "--json", "--prepare-only", "--work-dir", `${work}/runner`, "--channel", args.channel, "--cache-dir", deps],
+            { cwd: context.repoDir, signal, env },
           );
+          const prepared = parseReport(exit.stdout);
+          // 2. Bundle, import and validate in the sandbox, offline: the same cache is a hit.
+          if (prepared && !prepared.error && !exit.aborted) {
+            sandboxed = true;
+            exit = await runGroup(
+              "bun",
+              [
+                SANDBOX,
+                "--rw",
+                work,
+                "--cwd",
+                context.repoDir,
+                "--",
+                "bun",
+                RUNNER,
+                `${work}/runner/swamp-repo`,
+                "--json",
+                "--trap-deno",
+                "--cache-dir",
+                deps,
+              ],
+              { cwd: context.repoDir, signal, env },
+            );
+          }
         } finally {
           await Deno.remove(work, { recursive: true }).catch(() => {});
         }
         if (context.signal.aborted) throw new Error("cancelled");
-        let report: RunnerReport | undefined;
-        try {
-          report = exit.stdout.trim() ? JSON.parse(exit.stdout) as RunnerReport : undefined;
-        } catch {
-          report = undefined;
+        const report = parseReport(exit.stdout);
+        // A sandbox that never started (no bwrap, user namespaces blocked) says
+        // nothing about the extension: fail the step instead of recording a
+        // `crash` the guard would then skip on every later run.
+        if (sandboxed && !report && !exit.aborted && /^bwrap: |sandbox: bwrap/m.test(exit.stderr)) {
+          throw new Error(`sandbox failed to start, no result recorded: ${truncate(exit.stderr.trim())}`);
         }
         const result: Result = {
           extension: args.name,
@@ -429,6 +375,16 @@ export const behavior = {
         context.logger.info("Summarized {total} results", { total: results.length });
         return { dataHandles: [handle] };
       },
+    },
+
+    cleanup: {
+      description: "Remove work directories killed checks left behind, and the old shared dependency cache",
+      arguments: z.object({
+        minAgeMinutes: z.number().int().nonnegative().default(120)
+          .describe("Only remove leftovers older than this, so running checks keep theirs"),
+      }),
+      execute: (args: { minAgeMinutes: number }, context: Context) =>
+        cleanupMethod(context, [`${context.repoDir}/.cache/registry-sweep`], [WORK_PREFIX], args.minAgeMinutes),
     },
   },
 };

@@ -60,14 +60,14 @@ jobs:
         # (60 s) fails, so a shared instance would defeat `concurrency`.
         guard: >-
           ${{ !inputs.force
-          && data.latest("registry-sweep-" + self.ext.slug, self.ext.slug).?attributes.?extensionVersion.orValue("") == self.ext.version
-          && data.latest("registry-sweep-" + self.ext.slug, self.ext.slug).?attributes.?bunoCommit.orValue("")
+          && data.latest(self.ext.instance, self.ext.slug).?attributes.?extensionVersion.orValue("") == self.ext.version
+          && data.latest(self.ext.instance, self.ext.slug).?attributes.?bunoCommit.orValue("")
           == data.latest("registry-sweep", "catalog").attributes.bunoCommit }}
         allowFailure: true
         task:
           type: behavior
           behaviorType: "@buno/registry-sweep"
-          behaviorName: registry-sweep-${{ self.ext.slug }}
+          behaviorName: ${{ self.ext.instance }}
           methodName: check
           inputs:
             name: ${{ self.ext.name }}
@@ -90,4 +90,17 @@ jobs:
           methodName: summarize
           inputs:
             bunoCommit: ${{ data.latest("registry-sweep", "catalog").attributes.bunoCommit }}
+  - name: cleanup
+    description: Remove caches and anything killed steps left behind
+    dependsOn:
+      - job: summary
+        condition:
+          type: completed
+    steps:
+      - name: cleanup
+        task:
+          type: behavior
+          behaviorType: "@buno/registry-sweep"
+          behaviorName: registry-sweep
+          methodName: cleanup
 version: 1

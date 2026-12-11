@@ -902,6 +902,35 @@ function mergeAugmentations(loaded: LoadedEntry[]): void {
 }
 
 /**
+ * The npm:/jsr: dependencies of `entries`, installed into `options.cacheDir`:
+ * once for all entries, and when that fails (an entry that does not parse, a
+ * package that does not install) per entry, so one broken entry is reported
+ * as its own failure instead of sinking the rest. Calling it again with the
+ * same entries and cache is a cache hit (no network), which lets a sandboxed
+ * run without network bundle what an earlier run prepared.
+ */
+export async function prepareEntryDeps(
+  entries: readonly DiscoveredEntry[],
+  options: Pick<BundleAndLoadOptions, "cacheDir" | "selfContained" | "env">,
+): Promise<{ depsOf: (PreparedExtensionDeps | Error)[]; prepMs: number }> {
+  const provided = options.selfContained ? [] : [...HOST_PROVIDED_PACKAGES];
+  const prepare = (paths: string[]) =>
+    prepareExtensionDeps(paths, { cacheDir: options.cacheDir, provided, env: options.env });
+  const prepStart = performance.now();
+  let depsOf: (PreparedExtensionDeps | Error)[];
+  try {
+    const shared = await prepare(entries.map((e) => e.entryPath));
+    depsOf = entries.map(() => shared);
+  } catch {
+    depsOf = [];
+    for (const entry of entries) {
+      depsOf.push(await prepare([entry.entryPath]).catch((err: unknown) => new Error(buildErrorMessage(err))));
+    }
+  }
+  return { depsOf, prepMs: performance.now() - prepStart };
+}
+
+/**
  * Prepares shared npm:/jsr: dependencies once, bundles every discovered
  * extension with `Bun.build()` + `createDenoImportsPlugin()` (and, unless
  * `selfContained`, the host Zod plugin), writes each bundle with its
@@ -914,24 +943,7 @@ export async function bundleAndLoadExtensions(
   mkdirSync(options.cacheDir, { recursive: true });
   mkdirSync(options.outDir, { recursive: true });
 
-  const provided = options.selfContained ? [] : [...HOST_PROVIDED_PACKAGES];
-  const prepare = (paths: string[]) =>
-    prepareExtensionDeps(paths, { cacheDir: options.cacheDir, provided, env: options.env });
-  const prepStart = performance.now();
-  // Prepared once for all entries; when that fails (an entry that does not
-  // parse, a package that does not install), per entry, so one broken entry
-  // is reported as its own failure instead of sinking the rest.
-  let depsOf: (PreparedExtensionDeps | Error)[];
-  try {
-    const shared = await prepare(entries.map((e) => e.entryPath));
-    depsOf = entries.map(() => shared);
-  } catch {
-    depsOf = [];
-    for (const entry of entries) {
-      depsOf.push(await prepare([entry.entryPath]).catch((err: unknown) => new Error(buildErrorMessage(err))));
-    }
-  }
-  const prepMs = performance.now() - prepStart;
+  const { depsOf, prepMs } = await prepareEntryDeps(entries, options);
   const specifiers = [
     ...new Set(depsOf.flatMap((d) => (d instanceof Error ? [] : d.specifiers))),
   ].sort();

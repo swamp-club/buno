@@ -1,0 +1,397 @@
+#!/usr/bin/env bun
+/**
+ * Runs a Swamp extension source repository's own tests twice, under Deno (the
+ * baseline) and under Bun with buno (`bun test --preload src/polyfill.ts
+ * --preload src/imports.ts`), and reports where they differ. A test that
+ * passes under Deno and fails (or never runs) under buno points at a buno gap.
+ *
+ * 1. Shallow-clones the repository (https GitHub or Codeberg URLs only).
+ * 2. Finds `*_test.*` / `*.test.*` files (ts, tsx, mts, js, mjs, jsx) outside
+ *    node_modules and dot-directories, and groups them by project: the nearest
+ *    directory with a deno.json(c) or package.json, else the repository root.
+ * 3. Per group, with network but running none of the repository's code:
+ *    `bun install --ignore-scripts` when it has a package.json with
+ *    dependencies (both runtimes then see the same node_modules),
+ *    `deno install --entrypoint` of the test files into a shared Deno cache,
+ *    and `prepareExtensionDeps()` into a buno cache of its own.
+ * 4. Per group, the repository's code: `deno test -A --no-check --cached-only`
+ *    and the buno run, each with a JUnit report, inside a bubblewrap sandbox
+ *    (scripts/lib/sandbox.ts): no network, no home directory, a cleared
+ *    environment, the clone writable and the shared Deno cache as a throwaway
+ *    overlay. `--no-sandbox` runs them directly.
+ * 5. Compares the two JUnit reports per test (file + name).
+ *
+ * Usage:
+ *   bun scripts/run-repo-tests.ts <repo-url> [--deno <path>] [--group-timeout <s>] [--no-sandbox] [--keep] [--json]
+ */
+
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { prepareExtensionDeps } from "../src/imports/mod.ts";
+import { removeBestEffort } from "./lib/fs_retry.ts";
+import { type JUnitCase, parseJUnit } from "./lib/junit.ts";
+import { bwrapAvailable, sandboxCommand } from "./lib/sandbox.ts";
+
+const REPO = resolve(import.meta.dir, "..");
+const POLYFILL = join(REPO, "src", "polyfill.ts");
+const IMPORTS = join(REPO, "src", "imports.ts");
+const TEST_FILE = /(?:_test|\.test)\.(?:ts|tsx|mts|js|mjs|jsx)$/;
+const CONFIGS = ["deno.json", "deno.jsonc", "package.json"];
+const ALLOWED_REPO = /^https:\/\/(?:github\.com|codeberg\.org)\/[\w.-]+\/[\w.-]+?(?:\.git)?\/?$/;
+const MESSAGE_LIMIT = 1500;
+const OUTPUT_TAIL = 30;
+/**
+ * Deno's module cache shared by every run (BUNO_REPO_TESTS_DENO_DIR, default
+ * under the user cache directory): filled outside the sandbox, a throwaway
+ * overlay inside it.
+ */
+const DENO_DIR = process.env.BUNO_REPO_TESTS_DENO_DIR ??
+  join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "buno-repo-tests", "deno");
+
+export interface RunSummary {
+  passed: number;
+  failed: number;
+  skipped: number;
+  exitCode: number | null;
+  timedOut: boolean;
+  /** Set when the run produced no JUnit report: the tail of its output. */
+  error?: string;
+}
+
+export interface Regression {
+  file: string;
+  name: string;
+  /** buno's failure message, or why the test did not run under buno. */
+  message: string;
+}
+
+export interface GroupReport {
+  /** Project directory, relative to the repository root ("." for the root). */
+  dir: string;
+  testFiles: number;
+  installError?: string;
+  denoInstallError?: string;
+  prepareError?: string;
+  deno: RunSummary;
+  buno: RunSummary;
+  /** Passed under Deno, failed under buno. */
+  regressions: Regression[];
+  /** Passed under Deno, not reported by buno at all (the file did not load, or the test never ran). */
+  missingInBuno: Regression[];
+  /** Failed under Deno, passed under buno. */
+  bunoOnlyPasses: number;
+}
+
+export interface RepoReport {
+  ok: boolean;
+  repo: string;
+  /** "bwrap" when the tests ran in the sandbox. */
+  sandbox: "bwrap" | "none";
+  commit: string | null;
+  commitDate: string | null;
+  testFiles: number;
+  groups: GroupReport[];
+  totals: { deno: Omit<RunSummary, "exitCode" | "timedOut" | "error">; buno: Omit<RunSummary, "exitCode" | "timedOut" | "error"> };
+  regressions: number;
+  missingInBuno: number;
+  bunoOnlyPasses: number;
+  error?: string;
+  durationMs: number;
+}
+
+const truncate = (s: string, n = MESSAGE_LIMIT) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more chars)` : s);
+const tailOf = (out: string) => out.trim().split("\n").slice(-OUTPUT_TAIL).join("\n");
+const log = (msg: string) => process.stderr.write(`${msg}\n`);
+
+async function exec(
+  cmd: string[],
+  opts: { cwd: string; env?: Record<string, string>; timeoutMs?: number },
+): Promise<{ code: number | null; out: string; timedOut: boolean }> {
+  const proc = Bun.spawn({
+    cmd,
+    cwd: opts.cwd,
+    env: { ...process.env, NO_COLOR: "1", DENO_NO_UPDATE_CHECK: "1", GIT_TERMINAL_PROMPT: "0", ...opts.env },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: opts.timeoutMs,
+    killSignal: "SIGKILL",
+  });
+  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  const code = await proc.exited;
+  return { code: proc.signalCode ? null : code, out: `${stdout}\n${stderr}`, timedOut: proc.signalCode === "SIGKILL" };
+}
+
+/** Test files under `root`, skipping node_modules and dot-directories. */
+export function findTests(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && TEST_FILE.test(e.name)) out.push(p);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
+/** The nearest directory at or above `file` (within `root`) with a project config, else `root`. */
+export function projectDir(file: string, root: string): string {
+  for (let d = dirname(file); d.startsWith(root); d = dirname(d)) {
+    if (CONFIGS.some((c) => existsSync(join(d, c)))) return d;
+    if (d === root) break;
+  }
+  return root;
+}
+
+/** A JUnit case's file as a path relative to `dir`: Deno writes file URLs or `./` paths, Bun relative paths. */
+function relFile(file: string, dir: string): string {
+  let f = file.replace(/^file:\/\//, "");
+  try {
+    f = decodeURIComponent(f);
+  } catch {
+    // Keep it as written.
+  }
+  if (f.startsWith("/")) f = relative(dir, f);
+  return f.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function readCases(xml: string, fileAttr: "classname" | "file", dir: string): JUnitCase[] | undefined {
+  if (!existsSync(xml) || statSync(xml).size === 0) return undefined;
+  return parseJUnit(readFileSync(xml, "utf8"), fileAttr).map((c) => ({ ...c, file: relFile(c.file, dir) }));
+}
+
+function summarize(cases: JUnitCase[] | undefined, r: { code: number | null; out: string; timedOut: boolean }): RunSummary {
+  const s: RunSummary = { passed: 0, failed: 0, skipped: 0, exitCode: r.code, timedOut: r.timedOut };
+  for (const c of cases ?? []) s[c.outcome]++;
+  if (!cases) s.error = truncate(tailOf(r.out) || "no JUnit report", 4000);
+  return s;
+}
+
+/** Deno-vs-buno differences, test by test. */
+export function compare(deno: JUnitCase[], buno: JUnitCase[]): Pick<GroupReport, "regressions" | "missingInBuno" | "bunoOnlyPasses"> {
+  const key = (c: JUnitCase) => `${c.file}\0${c.name}`;
+  const bunoByKey = new Map(buno.map((c) => [key(c), c]));
+  const bunoFiles = new Set(buno.map((c) => c.file));
+  const regressions: Regression[] = [];
+  const missingInBuno: Regression[] = [];
+  let bunoOnlyPasses = 0;
+  for (const d of deno) {
+    const b = bunoByKey.get(key(d));
+    if (d.outcome === "passed") {
+      if (b?.outcome === "failed") regressions.push({ file: d.file, name: d.name, message: truncate(b.message ?? "") });
+      else if (!b) {
+        missingInBuno.push({
+          file: d.file,
+          name: d.name,
+          message: bunoFiles.has(d.file) ? "not reported by buno" : "buno reported nothing for this file",
+        });
+      }
+    } else if (d.outcome === "failed" && b?.outcome === "passed") bunoOnlyPasses++;
+  }
+  return { regressions, missingInBuno, bunoOnlyPasses };
+}
+
+function hasDependencies(dir: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Record<string, unknown>;
+    return ["dependencies", "devDependencies", "peerDependencies"].some(
+      (k) => typeof pkg[k] === "object" && pkg[k] !== null && Object.keys(pkg[k] as object).length > 0,
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function runGroup(
+  dir: string,
+  root: string,
+  files: string[],
+  work: string,
+  index: number,
+  deno: string,
+  timeoutMs: number,
+  sandbox: boolean,
+): Promise<GroupReport> {
+  const rel = files.map((f) => `./${relative(dir, f).replace(/\\/g, "/")}`);
+  const report: Partial<GroupReport> = { dir: relative(root, dir) || ".", testFiles: files.length };
+  const denoEnv = { DENO_DIR };
+  // A Bun install cache inside `work`: Bun hardlinks node_modules files from its
+  // cache, and the sandbox can write to them, so the user's cache stays out of reach.
+  const bunInstallEnv = { BUN_INSTALL_CACHE_DIR: join(work, "bun-install-cache") };
+
+  // Preparation, with network: none of it runs the repository's code.
+  if (hasDependencies(dir) && !existsSync(join(dir, "node_modules"))) {
+    // In the sandbox with network: a `file:` or `link:` dependency
+    // ("file:/home/me/.ssh") must not copy host files into the clone, where the
+    // tests could read them.
+    const installCmd = [process.execPath, "install", "--ignore-scripts", "--no-save"];
+    const i = await exec(
+      sandbox ? sandboxCommand(installCmd, { writable: [work], net: true, env: bunInstallEnv, cwd: dir }) : installCmd,
+      { cwd: dir, env: bunInstallEnv, timeoutMs },
+    );
+    if (i.code !== 0) report.installError = truncate(tailOf(i.out), 4000);
+  }
+  const di = await exec([deno, "install", "--entrypoint", ...rel], { cwd: dir, env: denoEnv, timeoutMs });
+  if (di.code !== 0) report.denoInstallError = truncate(tailOf(di.out), 4000);
+  const cacheDir = join(work, `buno-cache-${index}`);
+  try {
+    await prepareExtensionDeps(files, { cacheDir, env: bunInstallEnv });
+  } catch (err) {
+    report.prepareError = truncate(String((err as Error)?.message ?? err), 4000);
+  }
+
+  // The repository's code: in the sandbox, without network.
+  const inSandbox = (cmd: string[], env: Record<string, string>) =>
+    sandbox
+      ? sandboxCommand(cmd, { writable: [work], overlays: [DENO_DIR], env, cwd: dir })
+      : cmd;
+  const denoXml = join(work, `deno-${index}.xml`);
+  const d = await exec(
+    inSandbox([deno, "test", "-A", "--no-check", "--cached-only", `--junit-path=${denoXml}`, ...rel], denoEnv),
+    { cwd: dir, env: denoEnv, timeoutMs },
+  );
+  const denoCases = readCases(denoXml, "classname", dir);
+
+  const bunoEnv = { BUNO_IMPORTS_CACHE_DIR: cacheDir };
+  const bunoXml = join(work, `buno-${index}.xml`);
+  const b = await exec(
+    inSandbox([
+      process.execPath,
+      "test",
+      "--no-install",
+      "--isolate",
+      "--preload",
+      POLYFILL,
+      "--preload",
+      IMPORTS,
+      "--reporter=junit",
+      `--reporter-outfile=${bunoXml}`,
+      ...rel,
+    ], bunoEnv),
+    { cwd: dir, env: bunoEnv, timeoutMs },
+  );
+  const bunoCases = readCases(bunoXml, "file", dir);
+
+  return {
+    ...report,
+    deno: summarize(denoCases, d),
+    buno: summarize(bunoCases, b),
+    ...compare(denoCases ?? [], bunoCases ?? []),
+  } as GroupReport;
+}
+
+function denoBinary(given: string | undefined): string {
+  const home = process.env.HOME ?? "";
+  const candidates = [given, process.env.DENO_BIN, Bun.which("deno") ?? undefined, join(home, ".swamp", "deno", "deno")];
+  for (const c of candidates) if (c && (c.includes("/") ? existsSync(c) : Bun.which(c))) return c;
+  throw new Error("No deno binary: pass --deno <path>, set DENO_BIN, or install swamp (~/.swamp/deno/deno)");
+}
+
+export async function runRepoTests(
+  url: string,
+  options: { deno?: string; groupTimeoutSeconds?: number; keep?: boolean; sandbox?: boolean } = {},
+): Promise<RepoReport> {
+  const started = performance.now();
+  const report: RepoReport = {
+    ok: false,
+    repo: url,
+    sandbox: options.sandbox === false ? "none" : "bwrap",
+    commit: null,
+    commitDate: null,
+    testFiles: 0,
+    groups: [],
+    totals: { deno: { passed: 0, failed: 0, skipped: 0 }, buno: { passed: 0, failed: 0, skipped: 0 } },
+    regressions: 0,
+    missingInBuno: 0,
+    bunoOnlyPasses: 0,
+    durationMs: 0,
+  };
+  const work = mkdtempSync(join(tmpdir(), "buno-repo-tests-"));
+  try {
+    if (!ALLOWED_REPO.test(url)) throw new Error(`Not an https GitHub or Codeberg repository URL: ${url}`);
+    const deno = denoBinary(options.deno);
+    const sandbox = options.sandbox !== false;
+    if (sandbox && !bwrapAvailable()) throw new Error("bwrap (bubblewrap) is not installed: install it, or pass --no-sandbox");
+    const timeoutMs = (options.groupTimeoutSeconds ?? 300) * 1000;
+    const root = join(work, "repo");
+    log(`clone ${url}`);
+    const c = await exec(["git", "clone", "--depth", "1", "--quiet", "--", url, root], { cwd: work, timeoutMs });
+    if (c.code !== 0) throw new Error(`git clone failed (exit ${c.code}): ${tailOf(c.out)}`);
+    const head = await exec(["git", "log", "-1", "--format=%H %cI"], { cwd: root });
+    [report.commit, report.commitDate] = head.out.trim().split(/\s+/).map((s) => s || null) as [string, string];
+
+    const tests = findTests(root);
+    report.testFiles = tests.length;
+    const groups = new Map<string, string[]>();
+    for (const t of tests) {
+      const dir = projectDir(t, root);
+      groups.set(dir, [...(groups.get(dir) ?? []), t]);
+    }
+    let i = 0;
+    for (const [dir, files] of groups) {
+      log(`group ${relative(root, dir) || "."}: ${files.length} test file(s)`);
+      const g = await runGroup(dir, root, files, work, i++, deno, timeoutMs, sandbox);
+      report.groups.push(g);
+      for (const k of ["passed", "failed", "skipped"] as const) {
+        report.totals.deno[k] += g.deno[k];
+        report.totals.buno[k] += g.buno[k];
+      }
+      report.regressions += g.regressions.length;
+      report.missingInBuno += g.missingInBuno.length;
+      report.bunoOnlyPasses += g.bunoOnlyPasses;
+    }
+    report.ok = true;
+  } catch (err) {
+    report.error = truncate(String((err as Error)?.message ?? err), 4000);
+  } finally {
+    report.durationMs = Math.round(performance.now() - started);
+    if (options.keep) log(`kept ${work}`);
+    else removeBestEffort(work);
+  }
+  return report;
+}
+
+if (import.meta.main) {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      deno: { type: "string" },
+      "group-timeout": { type: "string" },
+      keep: { type: "boolean" },
+      "no-sandbox": { type: "boolean" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help || positionals.length !== 1) {
+    console.log("Usage: bun scripts/run-repo-tests.ts <repo-url> [--deno <path>] [--group-timeout <s>] [--no-sandbox] [--keep] [--json]");
+    process.exit(values.help ? 0 : 2);
+  }
+  const report = await runRepoTests(positionals[0]!, {
+    deno: values.deno,
+    groupTimeoutSeconds: values["group-timeout"] ? Number(values["group-timeout"]) : undefined,
+    keep: values.keep,
+    sandbox: !values["no-sandbox"],
+  });
+  if (values.json) process.stdout.write(`${JSON.stringify(report)}\n`);
+  else {
+    const t = report.totals;
+    console.log(`${report.repo} @ ${report.commit ?? "?"}: ${report.testFiles} test files in ${report.groups.length} group(s), sandbox: ${report.sandbox}`);
+    console.log(`  deno: ${t.deno.passed} passed, ${t.deno.failed} failed, ${t.deno.skipped} skipped`);
+    console.log(`  buno: ${t.buno.passed} passed, ${t.buno.failed} failed, ${t.buno.skipped} skipped`);
+    console.log(`  regressions: ${report.regressions}, missing in buno: ${report.missingInBuno}, buno-only passes: ${report.bunoOnlyPasses}`);
+    if (report.error) console.log(`  error: ${report.error}`);
+  }
+  process.exit(report.ok ? 0 : 1);
+}

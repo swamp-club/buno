@@ -1,0 +1,111 @@
+id: 3a99bff9-d5d4-43e9-a2ba-c798e9861fc6
+name: repo-tests
+description: >-
+  Run the source repositories of published Swamp extensions through
+  scripts/run-repo-tests.ts: each repository's own tests under Deno and under
+  Bun with buno, compared test by test, with one result per repository and a
+  summary of where buno differs.
+tags:
+  project: buno
+inputs:
+  properties:
+    channel:
+      type: string
+      enum: ["stable", "rc", "beta"]
+      default: stable
+      description: Registry channel whose extensions' repositories are listed
+    limit:
+      type: integer
+      minimum: 1
+      default: 100000
+      description: Test only the first N repositories by URL (for trial runs)
+    force:
+      type: boolean
+      default: false
+      description: >-
+        Re-test repositories that already have a result for the same HEAD
+        commit and code tag
+    timeoutSeconds:
+      type: integer
+      minimum: 60
+      default: 1800
+      description: Per-repository timeout
+    groupTimeoutSeconds:
+      type: integer
+      minimum: 30
+      default: 300
+      description: Per-project timeout for each of the Deno and buno test runs
+jobs:
+  - name: catalog
+    description: List the verified source repositories and their HEAD commits
+    steps:
+      - name: list
+        task:
+          type: behavior
+          behaviorType: "@buno/repo-tests"
+          behaviorName: repo-tests
+          methodName: list
+          inputs:
+            channel: ${{ inputs.channel }}
+            limit: ${{ inputs.limit }}
+  - name: test
+    description: Run each repository's tests under Deno and under buno
+    dependsOn:
+      - job: catalog
+        condition:
+          type: succeeded
+    steps:
+      - name: test-${{ self.r.slug }}
+        forEach:
+          item: r
+          in: ${{ data.latest("repo-tests", "catalog").attributes.repos }}
+        concurrency: 3 # lower with SWAMP_MAX_CONCURRENT_STEPS
+        # Skip repositories already tested at this HEAD with this code tag.
+        guard: >-
+          ${{ !inputs.force
+          && self.r.headCommit != ""
+          && data.latest(self.r.instance, self.r.slug).?attributes.?commit.orValue("") == self.r.headCommit
+          && data.latest(self.r.instance, self.r.slug).?attributes.?codeTag.orValue("")
+          == data.latest("repo-tests", "catalog").attributes.codeTag }}
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@buno/repo-tests"
+          # One behavior instance per repository: runs against one instance take turns on its lock.
+          behaviorName: ${{ self.r.instance }}
+          methodName: test
+          inputs:
+            repo: ${{ self.r.repo }}
+            extensions: ${{ self.r.extensions }}
+            codeTag: ${{ data.latest("repo-tests", "catalog").attributes.codeTag }}
+            timeoutSeconds: ${{ inputs.timeoutSeconds }}
+            groupTimeoutSeconds: ${{ inputs.groupTimeoutSeconds }}
+  - name: summary
+    description: Total every recorded result for this code tag
+    dependsOn:
+      - job: test
+        condition:
+          type: completed
+    steps:
+      - name: summarize
+        task:
+          type: behavior
+          behaviorType: "@buno/repo-tests"
+          behaviorName: repo-tests
+          methodName: summarize
+          inputs:
+            codeTag: ${{ data.latest("repo-tests", "catalog").attributes.codeTag }}
+  - name: cleanup
+    description: Remove caches and anything killed steps left behind
+    dependsOn:
+      - job: summary
+        condition:
+          type: completed
+    steps:
+      - name: cleanup
+        task:
+          type: behavior
+          behaviorType: "@buno/repo-tests"
+          behaviorName: repo-tests
+          methodName: cleanup
+version: 1

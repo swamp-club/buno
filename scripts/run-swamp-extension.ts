@@ -35,6 +35,7 @@ import {
   type MethodRunResult,
   normalizeModelType,
   parseKeyValuePairs,
+  prepareEntryDeps,
   runModelMethod,
   safeStringify,
 } from "./lib/swamp-extension-runner.ts";
@@ -66,6 +67,9 @@ Options:
   --cache-dir <dir>       Shared npm:/jsr: cache directory (default: .cache/swamp-extension-runner/deps)
   --channel <name>        Swamp registry channel for pulls: stable, rc, beta (default: stable)
   --trap-deno             Put a failing \`deno\` trap on PATH during bundling and execution
+  --prepare-only          Pull, discover and install dependencies, then stop: no bundling or import, so
+                          no extension code runs (a later run on the same --cache-dir is offline)
+  --work-dir <dir>        Use <dir> as the working directory (pulled repo in <dir>/swamp-repo) and keep it
   --keep                  Keep the temporary working directory and print its path
   --json                  Emit structured JSON output
   -h, --help              Show this help`;
@@ -250,6 +254,8 @@ async function main(): Promise<number> {
         channel: { type: "string", default: "stable" },
         "trap-deno": { type: "boolean", default: false },
         keep: { type: "boolean", default: false },
+        "prepare-only": { type: "boolean", default: false },
+        "work-dir": { type: "string" },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -268,7 +274,9 @@ async function main(): Promise<number> {
   }
 
   const jsonMode = Boolean(values.json);
-  const keep = Boolean(values.keep);
+  const workDir = typeof values["work-dir"] === "string" ? resolve(values["work-dir"]) : undefined;
+  const keep = Boolean(values.keep) || workDir !== undefined;
+  const prepareOnly = Boolean(values["prepare-only"]);
   const selfContained = Boolean(values["self-contained"]);
   const trapDeno = Boolean(values["trap-deno"]);
   const cacheDir = resolve(String(values["cache-dir"] ?? DEFAULT_CACHE_DIR));
@@ -301,7 +309,8 @@ async function main(): Promise<number> {
       ...parseKeyValuePairs((values.input as string[] | undefined) ?? []),
     };
 
-    tempDir = mkdtempSync(join(tmpdir(), "buno-swamp-ext-"));
+    if (workDir) mkdirSync(workDir, { recursive: true });
+    tempDir = workDir ?? mkdtempSync(join(tmpdir(), "buno-swamp-ext-"));
     const outDir = join(tempDir, "bundles");
     const scratchRepo = join(tempDir, "swamp-repo");
 
@@ -337,6 +346,30 @@ async function main(): Promise<number> {
     if (entries.length === 0) {
       const why = skipped.map((p) => `\n  ${p.manifestPath}: ${p.error}`).join("");
       throw new Error(`No Swamp extension entrypoints found for: ${positionals.join(", ")}${why}`);
+    }
+
+    if (prepareOnly) {
+      stage = "bundle";
+      const { depsOf, prepMs } = await prepareEntryDeps(entries, { cacheDir, selfContained });
+      const prepFailures = entries.flatMap((e, i) => {
+        const d = depsOf[i];
+        return d instanceof Error
+          ? [{ label: e.relLabel, extensionName: e.extensionName, entryPath: e.entryPath, stage: "bundle", error: `dependency preparation failed: ${d.message}` }]
+          : [];
+      });
+      const failures = [...discoveryFailures, ...prepFailures];
+      Object.assign(report, {
+        prepareOnly: true,
+        workDir: tempDir,
+        prepMs: Math.round(prepMs),
+        entries: entries.length,
+        specifiers: [...new Set(depsOf.flatMap((d) => (d instanceof Error ? [] : d.specifiers)))].sort(),
+        failures,
+      });
+      report.ok = failures.length === 0;
+      if (writeReport) await writeReport(safeStringify(report, 2));
+      else log(`\nPrepared ${entries.length} entrypoint(s) in ${tempDir} (${failures.length} failed).`);
+      return report.ok ? 0 : 1;
     }
 
     // Activate deno trap only after `swamp extension pull` finishes (in case the
