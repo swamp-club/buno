@@ -103,7 +103,9 @@ export function Tests({ name }: { name: string }) {
         <Note>This run did not record each test. Runs from commit 22a97cf on write a tests file; run repo-tests again to get one.</Note>
       )}
       {(fileVersions.error || file.error) && <ErrorBox error={fileVersions.error ?? file.error ?? ""} />}
-      {result.testsData && !parsed && !file.error && <Loading what="Reading the tests file" />}
+      {result.testsData && !parsed && !file.error && !fileVersions.error && !(fileVersions.data && version === null) && (
+        <Loading what="Reading the tests file" />
+      )}
       {result.testsData && fileVersions.data && version === null && (
         <Note>The tests file for this run is gone (only the newest five versions are kept).</Note>
       )}

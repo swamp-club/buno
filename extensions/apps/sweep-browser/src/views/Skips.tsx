@@ -10,11 +10,13 @@ export function Skips() {
   const report = useMemo(() => skipReport(data ?? []), [data]);
   const [text, setText] = useState("");
   const q = text.trim().toLowerCase();
+  // A repository that matches keeps every skipped test; otherwise only the tests that match are kept.
   const repos = report.repos
-    .map((r) => ({
-      ...r,
-      tests: q ? r.tests.filter((t) => t.file.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)) : r.tests,
-    }))
+    .map((r) =>
+      !q || r.repo.toLowerCase().includes(q)
+        ? r
+        : { ...r, tests: r.tests.filter((t) => t.file.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)) }
+    )
     .filter((r) => !q || r.repo.toLowerCase().includes(q) || r.tests.length > 0);
 
   return (

@@ -105,14 +105,22 @@ export function useResults<W extends Workflow>(wf: W, tagOverride?: string | nul
   const { request } = useSwamp();
   const { tag: selected, round } = useSweeps();
   const tag = tagOverride === undefined ? selected[wf] : tagOverride;
-  const [state, setState] = useState<Loaded<ResultOf<W>>>({ data: null, loading: true, error: null });
+  /** The workflow and tag the state's data belongs to: another tag's data is never shown. */
+  const want = tag ? `${wf}\0${tag}` : null;
+  const [state, setState] = useState<Loaded<ResultOf<W>> & { for: string | null }>({
+    data: null,
+    loading: true,
+    error: null,
+    for: null,
+  });
 
   useEffect(() => {
     if (!tag) {
-      setState({ data: null, loading: false, error: null });
+      setState({ data: null, loading: false, error: null, for: null });
       return;
     }
     let live = true;
+    const owner = `${wf}\0${tag}`;
     const key = `${wf}\0${tag}\0${round}`;
     let p = cache.get(key);
     if (!p) {
@@ -125,13 +133,15 @@ export function useResults<W extends Workflow>(wf: W, tagOverride?: string | nul
     }
     setState((s) => ({ ...s, loading: true, error: null }));
     p.then(
-      (data) => live && setState({ data: data as ResultOf<W>[], loading: false, error: null }),
-      (e) => live && setState({ data: null, loading: false, error: e instanceof Error ? e.message : String(e) }),
+      (data) => live && setState({ data: data as ResultOf<W>[], loading: false, error: null, for: owner }),
+      (e) => live && setState({ data: null, loading: false, error: e instanceof Error ? e.message : String(e), for: owner }),
     );
     return () => {
       live = false;
     };
   }, [wf, tag, round, request]);
 
-  return state;
+  // A refresh round keeps the tag's data on screen; a tag change shows nothing until its own data arrives.
+  if (state.for !== want) return { data: null, loading: true, error: null };
+  return { data: state.data, loading: state.loading, error: state.error };
 }

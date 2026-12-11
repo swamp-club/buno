@@ -385,8 +385,15 @@ export const behavior = {
         const handles = [];
         const lines = testLines(report);
         if (lines.length > 0) {
-          result.testsData = testsName(repoSlug(args.repo));
-          handles.push(await context.createFileWriter("tests", result.testsData).writeText(`${lines.join("\n")}\n`));
+          // The result is the run's record: a tests file that cannot be written
+          // must not lose it (the result then says there is no tests file).
+          const name = testsName(repoSlug(args.repo));
+          try {
+            handles.push(await context.createFileWriter("tests", name).writeText(`${lines.join("\n")}\n`));
+            result.testsData = name;
+          } catch (err) {
+            context.logger.info("{repo}: could not write the tests file: {error}", { repo: args.repo, error: String(err) });
+          }
         }
         context.logger.info("{repo}: {outcome} (deno {dp} passed, buno {bp} passed, {reg} regressions)", {
           repo: args.repo,
