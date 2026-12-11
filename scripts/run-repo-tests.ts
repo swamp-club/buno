@@ -16,9 +16,11 @@
  *    and `prepareExtensionDeps()` into a buno cache of its own.
  * 4. Per group, the repository's code: `deno test -A --no-check --cached-only`
  *    and the buno run, each with a JUnit report, inside a bubblewrap sandbox
- *    (scripts/lib/sandbox.ts): no network, no home directory, a cleared
- *    environment, the clone writable and the shared Deno cache as a throwaway
- *    overlay. `--no-sandbox` runs them directly.
+ *    (scripts/lib/sandbox.ts): no home directory, a cleared environment, the
+ *    clone writable and the shared Deno cache as a throwaway overlay. Both
+ *    runs have network, as Deno has by default: buno fetches the tests'
+ *    http(s) imports into a remote cache of its own, which Deno has already
+ *    cached in step 3. `--no-sandbox` runs them directly.
  * 5. Compares the two JUnit reports per test (file + name), and lists every
  *    test with its outcome under each runtime (`tests`).
  *
@@ -300,10 +302,12 @@ async function runGroup(
     report.prepareError = truncate(String((err as Error)?.message ?? err), 4000);
   }
 
-  // The repository's code: in the sandbox, without network.
+  // The repository's code: in the sandbox, with network for both runtimes so
+  // the comparison stays fair (buno needs it for http(s) imports, which it
+  // fetches at load time; Deno loads them from the cache filled above).
   const inSandbox = (cmd: string[], env: Record<string, string>) =>
     sandbox
-      ? sandboxCommand(cmd, { writable: [work], overlays: [DENO_DIR], env, cwd: dir })
+      ? sandboxCommand(cmd, { writable: [work], overlays: [DENO_DIR], net: true, env, cwd: dir })
       : cmd;
   const denoXml = join(work, `deno-${index}.xml`);
   const d = await exec(
@@ -312,7 +316,8 @@ async function runGroup(
   );
   const denoCases = readCases(denoXml, "classname", dir);
 
-  const bunoEnv = { BUNO_IMPORTS_CACHE_DIR: cacheDir };
+  // A remote cache turns buno's http(s) imports on (they are opt-in).
+  const bunoEnv = { BUNO_IMPORTS_CACHE_DIR: cacheDir, BUNO_REMOTE_CACHE_DIR: join(work, `buno-remote-${index}`) };
   const bunoXml = join(work, `buno-${index}.xml`);
   const b = await exec(
     inSandbox([

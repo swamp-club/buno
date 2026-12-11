@@ -10,8 +10,8 @@
  *   missing and skipped test) and its `tests` file (every test, one JSON
  *   line each, with its outcome under each runtime): the clone, its
  *   dependencies and both test runs live in a temporary directory removed
- *   afterwards, and the tests run in a bubblewrap sandbox (no network, no
- *   home directory).
+ *   afterwards, and the tests run in a bubblewrap sandbox (no home
+ *   directory; network, so buno can fetch http(s) imports).
  * - `summarize` reads every `result` and writes the `summary`.
  * - `cleanup` removes the shared Deno cache and work directories that killed
  *   runs left behind.
@@ -160,6 +160,8 @@ interface TestRecord {
   buno: Outcome | null;
   denoMessage?: string;
   bunoMessage?: string;
+  /** An extra copy of a name the other runtime reported fewer times. */
+  repeat?: true;
 }
 
 interface ScriptReport {
@@ -226,7 +228,8 @@ export function classify(
     for (const r of g.regressions) base.details.push({ dir: g.dir, ...r, kind: "failed" });
     for (const r of g.missingInBuno) base.details.push({ dir: g.dir, ...r, kind: "missing" });
     for (const t of g.tests ?? []) {
-      if (t.deno !== "skipped" && t.buno !== "skipped") continue;
+      // Extra copies are not tests of their own (compare() leaves them out too).
+      if (t.repeat || (t.deno !== "skipped" && t.buno !== "skipped")) continue;
       const message = `deno: ${t.deno ?? "not reported"}, buno: ${t.buno ?? "not reported"}`;
       base.details.push({ dir: g.dir, file: t.file, name: t.name, message, kind: "skipped" });
     }

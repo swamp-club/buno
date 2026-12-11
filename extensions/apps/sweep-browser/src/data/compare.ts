@@ -62,6 +62,19 @@ export interface RepoDiff extends Diff<RepoResult> {
 const testKey = (d: Detail) => `${d.dir}\0${d.file}\0${d.name}`;
 const problems = (r: RepoResult) => r.details.filter((d) => d.kind === "failed" || d.kind === "missing");
 
+/** Details by test, the nth copy of a repeated name keyed apart so none collapses into another. */
+function keyed(details: Detail[]): Map<string, Detail> {
+  const seen = new Map<string, number>();
+  const out = new Map<string, Detail>();
+  for (const d of details) {
+    const k = testKey(d);
+    const n = seen.get(k) ?? 0;
+    seen.set(k, n + 1);
+    out.set(`${k}\0${n}`, d);
+  }
+  return out;
+}
+
 /** The repository diff, with test-level changes for repositories in both sets. */
 export function diffRepos(before: RepoResult[], after: RepoResult[]): RepoDiff {
   const base = diffResults(before, after, (r) => r.repo);
@@ -77,8 +90,8 @@ export function diffRepos(before: RepoResult[], after: RepoResult[]): RepoDiff {
     missingDelta += r.missingInBuno - (old?.missingInBuno ?? 0);
     if (!old) continue;
     if (!old.detailsComplete || !r.detailsComplete) partial.push(r.repo);
-    const oldKeys = new Map(problems(old).map((d) => [testKey(d), d]));
-    const newKeys = new Map(problems(r).map((d) => [testKey(d), d]));
+    const oldKeys = keyed(problems(old));
+    const newKeys = keyed(problems(r));
     for (const [k, d] of newKeys) {
       const prev = oldKeys.get(k);
       if (!prev || prev.kind !== d.kind) newProblems.push({ repo: r.repo, ...d });
