@@ -1,0 +1,6 @@
+{"dir":".","file":"extensions/models/restic-repository/restic_repository_test.ts","name":"runRestic injects --no-lock when the caller omits it","deno":"passed","buno":"passed"}
+{"dir":".","file":"extensions/models/restic-repository/restic_repository_test.ts","name":"runRestic never emits --no-lock twice","deno":"passed","buno":"passed"}
+{"dir":".","file":"extensions/models/restic-repository/restic_repository_test.ts","name":"every restic invocation a method makes carries --no-lock","deno":"passed","buno":"passed"}
+{"dir":".","file":"extensions/models/restic-repository/restic_repository_test.ts","name":"runRestic refuses the write command \"backup\"","deno":"passed","buno":"passed"}
+{"dir":".","file":"extensions/models/restic-repository/restic_repository_test.ts","name":"runRestic refuses the write command \"forget\"","deno":"passed","buno":"passed"}
+{"dir":".","file":"extensions/models/restic-repository/restic_repository_test.ts","name":"end to end with a real restic: one file restored from a local repo","deno":"skipped","buno":"skipped"}

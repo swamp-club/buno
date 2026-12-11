@@ -1,0 +1,439 @@
+[
+  {
+    "name": "github_com--puddle-works--puddleworks-capture",
+    "version": 1,
+    "createdAt": "2026-12-11T01:49:49.262Z",
+    "modelName": "repo-tests-github_com--puddle-works--puddleworks-capture",
+    "modelType": "@buno/repo-tests",
+    "specName": "result",
+    "content": {
+      "repo": "https://github.com/puddle-works/puddleworks-capture",
+      "extensions": [
+        "@puddleworks/capture"
+      ],
+      "codeTag": "12880cafd1cb",
+      "commit": "65e53b10f3ba774979facce91cd36d79db78d73a",
+      "commitDate": "2026-12-10T21:00:26Z",
+      "error": null,
+      "testFiles": 33,
+      "groups": 1,
+      "deno": {
+        "passed": 520,
+        "failed": 0,
+        "skipped": 5
+      },
+      "buno": {
+        "passed": 114,
+        "failed": 0,
+        "skipped": 5
+      },
+      "regressions": 0,
+      "missingInBuno": 406,
+      "bunoOnlyPasses": 0,
+      "details": [
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "the request page's registry section > lists each candidate's barriers, and marks your organisation's",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "the request page's build > shows the published recipe's id and its answer when there is nothing to show",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "numbered > puts the request's number before its title, when it has one",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "historyEntries > starts with raising the request and names who made each change",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "history of a build > says when building started and what was released",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "the Build section before a result > says work has started once it is building, and otherwise that nothing is built",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "words > badges states and counts things",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "the list's groups > are named after your next step, closed last and folded away",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "pieceLabels > names each piece taken from the phrase, and its shape",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "specChanges > names each part that changed, with the lines it lost and gained",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "which request a build result is for > is the last /requests/<id> of its page, whatever comes before it",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "reading a build result to record > takes an object as it is, and JSON text given inline",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "asking Search > runs the Search behavior's find with what was asked, as literal JSON",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "logging a request asks Search > asks with the phrase and the request's id, and adds what it finds after the candidates given",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "people > keeps emails in lower case and refuses a second person with the same one",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "requests > creates a draft owned by the person named",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "duplicates > lets a builder close someone else's draft as a repeat, by number",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "numbers > numbers requests 1, 2, 3 in the order they are made",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "import > brings in people and requests once, however often it runs",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "export > brings a request saved as exported in as agreed",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "the spec hash agreeing records > covers risk, size and what higher risk needs, so a result built from a spec without them is refused",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "build results > records a result against the request its source names, then the owner's router test releases it",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "method views > summarise a request for the person asking, as the Capture API did",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "viewer views > summarise every request without anyone's point of view",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "duplicates on the page > count and link the requests closed as repeats, and name the one repeated",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "build results on the page > link a released request to its source and its registry page",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "reading a build result > reads one as the Factory writes it, ignoring fields Capture doesn't know",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "recording a build result > moves an agreed request to building, and keeps the result",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "starting to build before any result > moves an agreed request to building, recording who and when",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "released only when every example passes > checks each example in the agreed spec against what was reported",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "after a build > links a release to its registry page, named by its extension",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "released only once the recipe matches and the owner's router test answered > waits for the outcome owner to send each phrase through the published version",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "proportionate Define > holds a spec that says neither risk nor size to the full spec, as before",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "the spec hash covers risk, size and what higher risk needs > changes when any of them changes",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "editing the request's own details > lets the outcome owner change them while it is a draft",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "allowed actions > says what the outcome owner can do with a draft",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "discussion > keeps messages in the order they were posted",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "canonical JSON > sorts keys at every depth and keeps array order",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "outcome-spec/v1 > is the agreed spec, the agreement and the people, nothing about how to build it",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "Markdown > reads as a document anyone can pick up",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "transition table > has exactly these edges",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "primary journey > goes draft → discussing → ready → agreed, and exporting moves nothing",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "guards > refuses an action from the wrong status",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "a request saved before agreeing was the hand-off > reads exported as agreed, in its status and its history, and keeps its exports",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "closing as a duplicate > closes a draft or an open request, recording which one it repeats",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "who can see a request > keeps a draft to its outcome owner",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "permission matrix > matches the table in docs/architecture/standalone.md",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "reviewing > lets a reviewer read, post a question and ask for changes",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "joining and inviting > lets a builder join a submitted request, once",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        },
+        {
+          "dir": ".",
+          "file": "ext:cli/40_test.js",
+          "name": "handing a request to a new outcome owner > makes a builder already on it the owner, without a second entry",
+          "message": "buno reported nothing for this file",
+          "kind": "missing"
+        }
+      ],
+      "groupErrors": [],
+      "outcome": "regressions",
+      "durationMs": 4725,
+      "checkedAt": "2026-12-11T01:49:49.257Z"
+    }
+  },
+  {
+    "name": "github_com--sntxrr--swamp-restic",
+    "version": 1,
+    "createdAt": "2026-12-11T15:00:59.043Z",
+    "modelName": "rt-detail-check",
+    "modelType": "@buno/repo-tests",
+    "specName": "result",
+    "content": {
+      "repo": "https://github.com/sntxrr/swamp-restic",
+      "extensions": [],
+      "codeTag": "",
+      "commit": "405ec2acc83c6a422a80a18f5d883a9d80bf3f45",
+      "commitDate": "2026-10-22T09:51:16-07:00",
+      "error": null,
+      "testFiles": 2,
+      "groups": 1,
+      "sandbox": "bwrap",
+      "denoVersion": "2.9.9",
+      "bunVersion": "1.4.5",
+      "deno": {
+        "passed": 117,
+        "failed": 0,
+        "skipped": 1
+      },
+      "buno": {
+        "passed": 117,
+        "failed": 0,
+        "skipped": 1
+      },
+      "regressions": 0,
+      "missingInBuno": 0,
+      "bunoOnlyPasses": 0,
+      "details": [
+        {
+          "dir": ".",
+          "file": "extensions/models/restic-repository/restic_repository_test.ts",
+          "name": "end to end with a real restic: one file restored from a local repo",
+          "message": "deno: skipped, buno: skipped",
+          "kind": "skipped"
+        }
+      ],
+      "testsData": "tests-github_com--sntxrr--swamp-restic",
+      "groupErrors": [],
+      "outcome": "match",
+      "durationMs": 1670,
+      "checkedAt": "2026-12-11T15:00:59.028Z"
+    }
+  }
+]

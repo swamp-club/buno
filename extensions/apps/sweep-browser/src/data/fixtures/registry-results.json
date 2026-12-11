@@ -1,0 +1,120 @@
+[
+  {
+    "name": "aaronge--themer",
+    "version": 2,
+    "createdAt": "2026-12-11T01:11:12.261Z",
+    "modelName": "registry-sweep-aaronge--themer",
+    "modelType": "@buno/registry-sweep",
+    "specName": "result",
+    "content": {
+      "extension": "@aaronge/themer",
+      "extensionVersion": "2026.09.10.1",
+      "bunoCommit": "12880cafd1cb",
+      "outcome": "load-failed",
+      "failedStage": "load/validate",
+      "error": "ResolveMessage: Cannot find module './impl/format'\nRequire stack:\n- /tmp/registry-sweep-4e94b0d41d7329d4/.sandbox-tmp/buno-swamp-ext-DnKDPr/bundles/0__aaronge_themer_model_models_theme_sync.ts/theme_sync.js",
+      "failures": [
+        {
+          "label": "@aaronge/themer [model] models/theme_sync.ts",
+          "stage": "load/validate",
+          "error": "ResolveMessage: Cannot find module './impl/format'\nRequire stack:\n- /tmp/registry-sweep-4e94b0d41d7329d4/.sandbox-tmp/buno-swamp-ext-DnKDPr/bundles/0__aaronge_themer_model_models_theme_sync.ts/theme_sync.js"
+        }
+      ],
+      "loaded": [],
+      "exitCode": 1,
+      "durationMs": 1609,
+      "checkedAt": "2026-12-11T01:11:12.257Z"
+    }
+  },
+  {
+    "name": "alvagante--loopq",
+    "version": 2,
+    "createdAt": "2026-12-11T01:11:28.074Z",
+    "modelName": "registry-sweep-alvagante--loopq",
+    "modelType": "@buno/registry-sweep",
+    "specName": "result",
+    "content": {
+      "extension": "@alvagante/loopq",
+      "extensionVersion": "2026.09.29.1",
+      "bunoCommit": "12880cafd1cb",
+      "outcome": "no-entries",
+      "failedStage": null,
+      "error": null,
+      "failures": [],
+      "loaded": [],
+      "exitCode": 1,
+      "durationMs": 1070,
+      "checkedAt": "2026-12-11T01:11:28.071Z"
+    }
+  },
+  {
+    "name": "4chems--chemonym",
+    "version": 2,
+    "createdAt": "2026-12-11T01:10:29.351Z",
+    "modelName": "registry-sweep-4chems--chemonym",
+    "modelType": "@buno/registry-sweep",
+    "specName": "result",
+    "content": {
+      "extension": "@4chems/chemonym",
+      "extensionVersion": "2026.08.18.1",
+      "bunoCommit": "12880cafd1cb",
+      "outcome": "ok",
+      "failedStage": null,
+      "error": null,
+      "failures": [],
+      "loaded": [
+        {
+          "kind": "model",
+          "exportedType": "@4chems/chemonym",
+          "methods": 1,
+          "bundleBytes": 17839
+        }
+      ],
+      "exitCode": 0,
+      "durationMs": 4014,
+      "checkedAt": "2026-12-11T01:10:29.342Z"
+    }
+  },
+  {
+    "name": "bixu--honeycomb",
+    "version": 2,
+    "createdAt": "2026-12-11T01:11:54.462Z",
+    "modelName": "registry-sweep-bixu--honeycomb",
+    "modelType": "@buno/registry-sweep",
+    "specName": "result",
+    "content": {
+      "extension": "@bixu/honeycomb",
+      "extensionVersion": "2026.10.22.1",
+      "bunoCommit": "12880cafd1cb",
+      "outcome": "pull-failed",
+      "failedStage": "pull",
+      "error": "swamp extension pull @bixu/honeycomb@2026.10.22.1 failed (exit 1):\n{\n  \"error\": \"Install partially applied for @bixu/honeycomb — files extracted but bundling/importing the extension failed (upgrades.0.upgradeAttributes: Invalid input). Run `swamp doctor extensions` to inspect, or retry `swamp extension pull @bixu/honeycomb` to reconcile.\"\n}",
+      "failures": [],
+      "loaded": [],
+      "exitCode": 1,
+      "durationMs": 2610,
+      "checkedAt": "2026-12-11T01:11:54.450Z"
+    }
+  },
+  {
+    "name": "swamp--aws--datasync",
+    "version": 2,
+    "createdAt": "2026-12-11T01:27:33.312Z",
+    "modelName": "registry-sweep-swamp--aws--datasync",
+    "modelType": "@buno/registry-sweep",
+    "specName": "result",
+    "content": {
+      "extension": "@swamp/aws/datasync",
+      "extensionVersion": "2026.11.26.1",
+      "bunoCommit": "12880cafd1cb",
+      "outcome": "timeout",
+      "failedStage": null,
+      "error": "runner timed out",
+      "failures": [],
+      "loaded": [],
+      "exitCode": null,
+      "durationMs": 300015,
+      "checkedAt": "2026-12-11T01:27:33.308Z"
+    }
+  }
+]
