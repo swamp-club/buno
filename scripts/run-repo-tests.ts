@@ -426,7 +426,11 @@ if (import.meta.main) {
     keep: values.keep,
     sandbox: !values["no-sandbox"],
   });
-  if (values.json) process.stdout.write(`${JSON.stringify(report)}\n`);
+  if (values.json) {
+    // A pipe takes the report in chunks, and process.exit drops what is still
+    // queued: wait for the write to finish (reports with every test run to MBs).
+    await new Promise<void>((done) => process.stdout.write(`${JSON.stringify(report)}\n`, () => done()));
+  }
   else {
     const t = report.totals;
     console.log(`${report.repo} @ ${report.commit ?? "?"}: ${report.testFiles} test files in ${report.groups.length} group(s), sandbox: ${report.sandbox}`);
