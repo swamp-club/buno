@@ -126,7 +126,7 @@ interface Prepared {
    * written to a file by `writeEvalScript()` just before the spawn, and the
    * index in `cmd` the file's path goes to.
    */
-  evalScript?: { source: string; extension: string; index: number };
+  evalScript?: { source: string; extension: string; index: number; path?: string };
 }
 
 // The output path must survive user code that replaces `Promise.prototype.then`
@@ -265,8 +265,17 @@ function translateDenoChild(p: Prepared): void {
 }
 
 let evalSeq = 0;
-const pendingEvalFiles = new Set<string>();
+/** Eval files not yet removed, each with whether its child is still running. */
+const pendingEvalFiles = new Map<string, () => boolean>();
 let exitHookInstalled = false;
+
+/** Marks the eval file of `p` as in use while `proc` runs (see `writeEvalScript`). */
+function trackEvalChild(p: Prepared, proc: { exitCode: number | null; signalCode: unknown }): void {
+  const path = p.evalScript?.path;
+  if (path !== undefined && pendingEvalFiles.has(path)) {
+    pendingEvalFiles.set(path, () => proc.exitCode === null && proc.signalCode == null);
+  }
+}
 
 function removeEvalFile(path: string): void {
   pendingEvalFiles.delete(path);
@@ -283,32 +292,47 @@ function removeEvalFile(path: string): void {
  * temporary directory when that is not writable), puts its path in `cmd`,
  * and returns the function that removes it. Runs after the cwd checks, so a
  * spawn that fails before this leaves no file behind. A process `exit`
- * listener removes files whose child outlived us (not on `Deno.exit()`,
- * which skips `exit` listeners, as Deno's does).
+ * listener removes the files of children that have exited (not on
+ * `Deno.exit()`, which skips `exit` listeners, as Deno's does). A child still
+ * running then (an unref'd or detached one) may not have read its file yet:
+ * it removes the file itself when it exits (`BUNO_DENO_EVAL_FILE`,
+ * src/imports.ts).
  */
 function writeEvalScript(p: Prepared): () => void {
   const e = p.evalScript;
   if (!e) return () => {};
-  const name = `$deno$eval-${process.pid}-${++evalSeq}${e.extension}`;
   const dirs = [p.cwd === undefined ? process.cwd() : resolvePath(p.cwd), tmpdir()];
+  // Readable by its owner only (the code may hold secrets, and the fallback
+  // is the shared temporary directory), unless the child runs as another user.
+  const mode = p.options.uid === undefined ? 0o600 : 0o644;
   let path: string | undefined;
   let lastError: unknown;
   for (let i = 0; i < dirs.length && path === undefined; i++) {
-    const candidate = join(dirs[i]!, name);
-    try {
-      writeFileSync(candidate, e.source, { flag: "wx" });
-      path = candidate;
-    } catch (err) {
-      lastError = err;
+    // A name taken (a file left by an earlier process with our pid) moves on
+    // to the next number in the same directory: only another error falls
+    // back to the temporary directory, where relative imports would differ.
+    for (let attempt = 0; attempt < 100 && path === undefined; attempt++) {
+      const candidate = join(dirs[i]!, `$deno$eval-${process.pid}-${++evalSeq}${e.extension}`);
+      try {
+        writeFileSync(candidate, e.source, { flag: "wx", mode });
+        path = candidate;
+      } catch (err) {
+        lastError = err;
+        if ((err as { code?: unknown })?.code !== "EEXIST") break;
+      }
     }
   }
   if (path === undefined) throw mapError(lastError);
   p.cmd[e.index] = path;
-  pendingEvalFiles.add(path);
+  e.path = path;
+  p.env.BUNO_DENO_EVAL_FILE = path;
+  pendingEvalFiles.set(path, () => false);
   if (!exitHookInstalled) {
     exitHookInstalled = true;
     process.on("exit", () => {
-      for (const f of pendingEvalFiles) removeEvalFile(f);
+      pendingEvalFiles.forEach((running, f) => {
+        if (!running()) removeEvalFile(f);
+      });
     });
   }
   const written = path;
@@ -645,7 +669,10 @@ function spawnChild(command: string | URL, options: CommandOptions | undefined):
     cleanup();
     throw err;
   }
-  if (p.evalScript) proc.exited.then(cleanup, cleanup);
+  if (p.evalScript) {
+    trackEvalChild(p, proc);
+    proc.exited.then(cleanup, cleanup);
+  }
   return new ChildProcess(illegalConstructorKey, { proc, spec, signal: options?.signal });
 }
 
@@ -669,6 +696,7 @@ function spawnOutput(command: string | URL, options: CommandOptions | undefined)
     cleanup();
     throw err;
   }
+  trackEvalChild(p, proc);
   const signal = options?.signal;
   let onAbort: (() => void) | undefined;
   if (signal) {

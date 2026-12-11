@@ -73,8 +73,19 @@ export interface DenoCliTranslation {
 
 const EVAL_EXTENSIONS: Record<string, string> = { ts: ".mts", tsx: ".tsx", js: ".mjs", jsx: ".jsx" };
 
+/**
+ * A set of `items` built without the array iterator: this module loads with
+ * src/command.ts, whose output path must survive user code that replaces
+ * `Array.prototype[Symbol.iterator]` (upstream commandWithPrototypePollution).
+ */
+function setOf(items: readonly string[]): Set<string> {
+  const set = new Set<string>();
+  for (let i = 0; i < items.length; i++) set.add(items[i]!);
+  return set;
+}
+
 /** Flags that take no value (or only an `=value`) and are dropped. */
-const IGNORED = new Set([
+const IGNORED = setOf([
   "-A",
   "-q",
   "--quiet",
@@ -104,7 +115,7 @@ const IGNORED = new Set([
 const IGNORED_PREFIXES = ["--allow-", "--deny-", "--ignore-", "--unstable", "--inspect"];
 
 /** Flags whose value (`--seed 1` or `--seed=1`) is dropped with them. */
-const IGNORED_WITH_VALUE = new Set([
+const IGNORED_WITH_VALUE: readonly string[] = [
   "--seed",
   "--location",
   "--cert",
@@ -114,7 +125,7 @@ const IGNORED_WITH_VALUE = new Set([
   "--node-modules-linker",
   "--min-dep-age",
   "--inspect-publish-uid",
-]);
+];
 
 function unsupported(sub: string, what: string): never {
   throw new NotSupported(
@@ -223,10 +234,7 @@ export function translateDenoCli(
       continue;
     }
     let dropped: [string, number] | undefined;
-    for (const name of IGNORED_WITH_VALUE) {
-      dropped = valueOf(args, i, name, sub);
-      if (dropped) break;
-    }
+    for (let k = 0; k < IGNORED_WITH_VALUE.length && !dropped; k++) dropped = valueOf(args, i, IGNORED_WITH_VALUE[k]!, sub);
     if (dropped) {
       i = dropped[1];
       continue;
@@ -246,7 +254,8 @@ export function translateDenoCli(
     : { kind: "file", path: scriptPath(target, cwd, sub) };
 
   const bunArgs = ["--preload", preloads.imports, "--preload", preloads.polyfill];
-  for (const f of envFiles) bunArgs.push(`--env-file=${f}`);
-  for (const p of userPreloads) bunArgs.push("--preload", p);
+  // Index loops: see `setOf`.
+  for (let k = 0; k < envFiles.length; k++) bunArgs.push(`--env-file=${envFiles[k]}`);
+  for (let k = 0; k < userPreloads.length; k++) bunArgs.push("--preload", userPreloads[k]!);
   return { bunArgs, script, scriptArgs: args.slice(i + 1), env };
 }

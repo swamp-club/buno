@@ -208,27 +208,31 @@ function leadingSpaces(line: string): number {
  */
 function addTrailingCommas(text: string, literals: ReadonlySet<string>): string {
   if (!text.includes("\n")) return text;
-  // A private-use character the text lacks marks the placeholders; longer literals go first, as one may hold another.
+  // A private-use character the text lacks marks the placeholders.
   let mark = 0xe000;
   while (text.includes(String.fromCharCode(mark))) mark++;
   const m = String.fromCharCode(mark);
-  const hidden = [...literals].sort((a, b) => b.length - a.length);
-  hidden.forEach((lit, i) => (text = text.split(lit).join(`${m}${i}${m}`)));
+  const hidden: string[] = [];
+  text = hideLiterals(text, literals, m, hidden);
   const lines = text.split("\n");
   const open: { indent: number; line: number }[] = [];
   for (let i = 0; i < lines.length; i++) {
     const plain = withoutAnsi(lines[i]!);
     const indent = leadingSpaces(plain);
     const rest = plain.slice(indent);
-    if (rest === "}" || rest === "]" || rest === "}," || rest === "],") {
+    // A Map entry whose key is an object or array closes the key with `} => value`
+    // (and, when the value is one too, opens it on the same line).
+    const keyCloser = rest.startsWith("} => ") || rest.startsWith("] => ");
+    if (keyCloser || rest === "}" || rest === "]" || rest === "}," || rest === "],") {
       let k = open.length - 1;
       while (k >= 0 && open[k]!.indent !== indent) k--;
-      if (k < 0) continue;
-      const opener = open[k]!.line;
-      open.length = k;
-      const last = i - 1;
-      if (last > opener && !withoutAnsi(lines[last]!).endsWith(",")) lines[last] += ",";
-      continue;
+      if (k >= 0) {
+        const opener = open[k]!.line;
+        open.length = k;
+        const last = i - 1;
+        if (last > opener && !withoutAnsi(lines[last]!).endsWith(",")) lines[last] += ",";
+      }
+      if (!keyCloser) continue;
     }
     const end = plain.trimEnd();
     if ((end.endsWith("{") || end.endsWith("[")) && i + 1 < lines.length) {
@@ -236,9 +240,40 @@ function addTrailingCommas(text: string, literals: ReadonlySet<string>): string 
       open.push({ indent: Math.min(indent, first - 2), line: i });
     }
   }
-  let out = lines.join("\n");
-  hidden.forEach((lit, i) => (out = out.split(`${m}${i}${m}`).join(lit)));
+  // Each placeholder is `m<index>m`, and the text has no other `m`.
+  const parts = lines.join("\n").split(m);
+  let out = parts[0]!;
+  for (let k = 1; k < parts.length; k += 2) out += hidden[Number(parts[k])]! + (parts[k + 1] ?? "");
   return out;
+}
+
+/**
+ * `text` with each occurrence of a string literal in `literals` replaced by
+ * `m<index>m`, its index in `hidden` (where it is pushed). One pass: a
+ * literal opens with a quote, and quoteString escapes that quote and `\`
+ * inside it, so from each quote the literal ends at the next unescaped one
+ * (a split per literal made large snapshots quadratic).
+ */
+function hideLiterals(text: string, literals: ReadonlySet<string>, m: string, hidden: string[]): string {
+  if (literals.size === 0) return text;
+  const quotes = new Set<string>();
+  literals.forEach((lit) => quotes.add(lit[0]!));
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const q = text[i]!;
+    if (!quotes.has(q)) continue;
+    let j = i + 1;
+    while (j < text.length && text[j] !== q) j += text[j] === "\\" ? 2 : 1;
+    if (j >= text.length) continue;
+    const lit = text.slice(i, j + 1);
+    if (!literals.has(lit)) continue;
+    out += `${text.slice(from, i)}${m}${hidden.length}${m}`;
+    hidden.push(lit);
+    from = j + 1;
+    i = j;
+  }
+  return out + text.slice(from);
 }
 
 function toNodeOptions(o: InspectOptions): Record<string, unknown> {

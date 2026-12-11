@@ -21,6 +21,22 @@
  *   `cache-only` serves only cached modules, `0` / `false` forbids them
  */
 
+import { rmSync } from "node:fs";
 import { optionsFromEnv, registerDenoImportsPlugin } from "./imports/mod.ts";
+
+// A `deno eval` child of Deno.execPath() (src/command.ts) removes the file
+// holding its code when it exits: a parent that exits first leaves it, as
+// this process may not have read it yet.
+const evalFile = process.env.BUNO_DENO_EVAL_FILE;
+if (evalFile) {
+  delete process.env.BUNO_DENO_EVAL_FILE;
+  process.on("exit", () => {
+    try {
+      rmSync(evalFile, { force: true });
+    } catch {
+      // ignore
+    }
+  });
+}
 
 registerDenoImportsPlugin(optionsFromEnv());

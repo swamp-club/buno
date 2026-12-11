@@ -57,8 +57,9 @@ export interface RepoDiff extends Diff<RepoResult> {
   partial: string[];
   /**
    * Repositories where one run produced no test report (a crash, timeout,
-   * error or failed clone): their tests are not compared, as an empty
-   * report would list every earlier problem as fixed.
+   * error or failed clone): their tests are not compared, and they are left
+   * out of the deltas, as an empty report would count every earlier problem
+   * as fixed.
    */
   unreported: string[];
   regressionsDelta: number;
@@ -97,13 +98,15 @@ export function diffRepos(before: RepoResult[], after: RepoResult[]): RepoDiff {
   let missingDelta = 0;
   for (const r of after) {
     const old = a.get(r.repo);
-    regressionsDelta += r.regressions - (old?.regressions ?? 0);
-    missingDelta += r.missingInBuno - (old?.missingInBuno ?? 0);
-    if (!old) continue;
-    if (NO_REPORT.has(old.outcome) || NO_REPORT.has(r.outcome)) {
+    // A run with no report counts no regressions: left out of the deltas, so a
+    // crash does not show as every earlier difference fixed (or a recovery as new ones).
+    if (old && (NO_REPORT.has(old.outcome) || NO_REPORT.has(r.outcome))) {
       unreported.push(r.repo);
       continue;
     }
+    regressionsDelta += r.regressions - (old?.regressions ?? 0);
+    missingDelta += r.missingInBuno - (old?.missingInBuno ?? 0);
+    if (!old) continue;
     if (!old.detailsComplete || !r.detailsComplete) partial.push(r.repo);
     const oldKeys = keyed(problems(old));
     const newKeys = keyed(problems(r));

@@ -3,9 +3,9 @@
 // as Deno's children do. Same fixtures as runtime.test.ts.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { Command } from "../../../src/command.ts";
 import { cache, project, projectOutput, versions, versionsOutput } from "./_fixtures.ts";
 
@@ -65,6 +65,28 @@ describe("Deno.execPath() children resolve Deno imports", () => {
       const out = new Command("bun", { args: ["run", "--silent", "hi"], cwd: dir }).outputSync();
       expect(dec.decode(out.stdout).trim()).toBe("from-the-script");
       expect(out.code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an unref'd eval child still runs after its parent exits, and removes its file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "buno-eval-detached-"));
+    try {
+      const marker = join(dir, "marker.txt");
+      writeFileSync(
+        join(dir, "parent.ts"),
+        `const code = \`await Deno.writeTextFile(${JSON.stringify(marker)}, "ran");\`;\n` +
+          'const child = new Deno.Command(Deno.execPath(), { args: ["eval", code], detached: true, stdin: "null", stdout: "null", stderr: "null" }).spawn();\n' +
+          "child.unref();\n",
+      );
+      const polyfill = resolve(import.meta.dir, "../../../src/polyfill.ts");
+      const parent = Bun.spawnSync([process.execPath, "--preload", polyfill, "parent.ts"], { cwd: dir });
+      expect(parent.exitCode).toBe(0);
+      for (let i = 0; i < 100 && !existsSync(marker); i++) await Bun.sleep(50);
+      expect(readFileSync(marker, "utf8")).toBe("ran");
+      for (let i = 0; i < 40 && readdirSync(dir).some((f) => f.startsWith("$deno$eval")); i++) await Bun.sleep(50);
+      expect(readdirSync(dir).filter((f) => f.startsWith("$deno$eval"))).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

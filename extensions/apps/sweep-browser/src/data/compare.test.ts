@@ -69,6 +69,9 @@ test("a run without a test report is not compared test by test", () => {
   const d = diffRepos(before, after);
   expect(d.fixed).toEqual([]);
   expect(d.unreported).toEqual(["r"]);
+  // Nor counted in the deltas: the crash fixed nothing.
+  expect(d.regressionsDelta).toBe(0);
+  expect(diffRepos(after, before).regressionsDelta).toBe(0);
 });
 
 test("a test name repeated in a file pairs by occurrence", () => {

@@ -107,6 +107,11 @@ Deno.test("inspect: trailingComma", () => {
       "    17, 18, 19, 20, 21, 22, 23, 24,\n    25, 26, 27,\n  ],\n}",
   );
   assertStrictEquals(Deno.inspect({ a: 1 }, { trailingComma: true }), "{ a: 1 }");
+  // A Map key that is an object closes with `} => value`.
+  assertStrictEquals(
+    Deno.inspect(new Map<unknown, unknown>([[{ a: 1 }, { b: 2 }], [[1], 3]]), snap),
+    "Map(2) {\n  [\n    1,\n  ] => 3,\n  {\n    a: 1,\n  } => {\n    b: 2,\n  },\n}",
+  );
   // Lines of strings printed with raw newlines are not taken for braces.
   assertStrictEquals(
     Deno.inspect({ a: { s: "x {\n  }\n]\n}", t: 1 }, z: "q [\n" }, snap),

@@ -158,7 +158,7 @@ function ReposCompare({ a, b }: { a: string; b: string }) {
       {diff.unreported.length > 0 && (
         <Note>
           In {diff.unreported.length} repositories one of the runs produced no test report (a crash, timeout, error or failed clone), so
-          their tests are not compared below.
+          their tests are not compared below, and the changes above leave them out.
         </Note>
       )}
       <ChangeTable title="Outcome changed" rows={diff.changed} label={label} to={to} />

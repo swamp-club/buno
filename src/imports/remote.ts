@@ -225,6 +225,25 @@ function then<T, U>(v: MaybePromise<T>, f: (t: T) => U): MaybePromise<U> {
   return v instanceof Promise ? v.then(f) : f(v);
 }
 
+/**
+ * `path`'s real path; for a path that does not exist (yet), the real path of
+ * its nearest existing ancestor joined with the rest.
+ */
+function realPathOf(path: string): string {
+  let rest = "";
+  for (let p = path;;) {
+    try {
+      const real = realpathSync(p);
+      return rest ? join(real, rest) : real;
+    } catch {
+      const parent = dirname(p);
+      if (parent === p) return path;
+      rest = rest ? join(basename(p), rest) : basename(p);
+      p = parent;
+    }
+  }
+}
+
 /** The on-disk remote module cache; also the resolver's `RemoteModuleHandler`. */
 export class RemoteModuleCache implements RemoteModuleHandler {
   readonly dir: string;
@@ -246,8 +265,16 @@ export class RemoteModuleCache implements RemoteModuleHandler {
     this.fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
     this.#maxConcurrent = Math.max(1, options.maxConcurrentFetches ?? 16);
     this.#onFetch = options.onFetch;
-    mkdirSync(this.dir, { recursive: true });
-    const real = realpathSync(this.dir);
+    // Remote modules are on by default, so every plugin and resolver builds
+    // a cache: one that cannot be created now (an unwritable home directory)
+    // must not stop a program that imports nothing remote. The first fetch
+    // creates it, or reports why it cannot.
+    try {
+      mkdirSync(this.dir, { recursive: true });
+    } catch {
+      // created, or reported, when a module is first written
+    }
+    const real = realPathOf(this.dir);
     this.dirs = real === this.dir ? [this.dir] : [this.dir, real];
   }
 

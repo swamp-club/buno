@@ -2,7 +2,7 @@
 // prefetchRemote, against a local Bun.serve fixture.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   createDenoResolver,
@@ -88,6 +88,23 @@ describe("options", () => {
       process.platform === "linux" ? "/xdg/buno/remote" : defaultRemoteCacheDir({}),
     );
   });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a cache directory that cannot be created does not throw until a module is fetched",
+    async () => {
+      // Remote modules are on by default: an unwritable home must not stop a program that imports nothing remote.
+      const ro = freshDir();
+      chmodSync(ro, 0o555);
+      try {
+        const c = new RemoteModuleCache({ dir: join(ro, "buno/remote") });
+        expect(c.dirs[0]).toBe(join(ro, "buno/remote"));
+        expect(c.lookup(`${base}/mod.ts`)).toBeUndefined();
+        await expect(Promise.resolve().then(() => c.load(`${base}/mod.ts`))).rejects.toThrow();
+      } finally {
+        chmodSync(ro, 0o755);
+      }
+    },
+  );
 
   test("the runtime filter covers the cache directory even under node_modules", () => {
     // Absolute paths as Bun reports them on this platform (`D:\p\…` on Windows).
