@@ -213,3 +213,93 @@ Deno.test({ name: "a relative command path is spawned, and reported, as an absol
   assertStrictEquals(name, "NotFound");
   assert(message.startsWith(`Failed to spawn '${Deno.cwd()}/buno_no_such_command': `), message);
 });
+
+// `deno run` / `deno eval` children of Deno.execPath(): under buno that is
+// bun, and buno runs such children with its polyfill and import plugin
+// (src/deno_cli.ts). Same output and exit code as Deno's own children.
+
+function denoChild(args: string[], options: Deno.CommandOptions = {}) {
+  return new Deno.Command(Deno.execPath(), { args, env: { NO_COLOR: "1" }, ...options });
+}
+
+function withTempDir(fn: (dir: string) => Promise<void> | void): () => Promise<void> {
+  return async () => {
+    const dir = Deno.realPathSync(Deno.makeTempDirSync({ prefix: "buno_deno_child_" }));
+    try {
+      await fn(dir);
+    } finally {
+      Deno.removeSync(dir, { recursive: true });
+    }
+  };
+}
+
+function evalFilesIn(dir: string): string[] {
+  const names: string[] = [];
+  for (const e of Deno.readDirSync(dir)) if (e.name.startsWith("$deno$eval")) names.push(e.name);
+  return names;
+}
+
+Deno.test({
+  name: "Deno.execPath() run: the child has Deno, its args and its exit code",
+  ignore,
+  fn: withTempDir(async (dir) => {
+    Deno.writeTextFileSync(
+      `${dir}/child.ts`,
+      'const n: number = 5;\nconsole.log(JSON.stringify([typeof Deno, Deno.args, Deno.mainModule.endsWith("/child.ts")]));\nDeno.exit(n);\n',
+    );
+    const out = await denoChild(["run", "--allow-read", "--allow-env=HOME", "--quiet", `${dir}/child.ts`, "a", "b c", "-A"]).output();
+    assertEquals([out.code, dec.decode(out.stdout), dec.decode(out.stderr)], [
+      5,
+      '["object",["a","b c","-A"],true]\n',
+      "",
+    ]);
+    // A relative script is relative to the child's cwd; outputSync() and spawn() alike.
+    const sync = denoChild(["run", "--no-check", "child.ts", "x"], { cwd: dir }).outputSync();
+    assertEquals([sync.code, dec.decode(sync.stdout)], [5, '["object",["x"],true]\n']);
+    const child = denoChild(["run", "-A", "child.ts"], { cwd: dir, stdout: "piped", stderr: "piped" }).spawn();
+    const spawned = await child.output();
+    assertEquals([spawned.code, dec.decode(spawned.stdout)], [5, '["object",[],true]\n']);
+  }),
+});
+
+Deno.test({
+  name: "Deno.execPath() run: the child finds deno.json from its main module's directory",
+  ignore,
+  fn: withTempDir(async (dir) => {
+    Deno.mkdirSync(`${dir}/app`);
+    Deno.writeTextFileSync(`${dir}/app/deno.json`, JSON.stringify({ imports: { mylib: "./lib.ts" } }));
+    Deno.writeTextFileSync(`${dir}/app/lib.ts`, 'export const v: string = "from the import map";\n');
+    Deno.writeTextFileSync(`${dir}/app/main.ts`, 'import { v } from "mylib";\nconsole.log(v);\n');
+    const out = await denoChild(["run", "-A", "app/main.ts"], { cwd: dir }).output();
+    assertEquals([out.code, dec.decode(out.stdout), dec.decode(out.stderr)], [0, "from the import map\n", ""]);
+  }),
+});
+
+Deno.test({
+  name: "Deno.execPath() eval: TypeScript module code with top-level await and Deno.args",
+  ignore,
+  fn: withTempDir(async (dir) => {
+    const code = "const n: number = await Promise.resolve(2);\nconsole.log(JSON.stringify([n, Deno.args]));\n" +
+      "if (Deno.args.length) Deno.exit(7);";
+    const out = await denoChild(["eval", "-q", code, "a", "b"], { cwd: dir }).output();
+    assertEquals([out.code, dec.decode(out.stdout), dec.decode(out.stderr)], [7, '[2,["a","b"]]\n', ""]);
+    const sync = denoChild(["eval", code], { cwd: dir }).outputSync();
+    assertEquals([sync.code, dec.decode(sync.stdout)], [0, "[2,[]]\n"]);
+    const child = denoChild(["eval", code, "x"], { cwd: dir, stdout: "piped", stderr: "null" }).spawn();
+    assertEquals([(await child.status).code, await child.stdout.text()], [7, '[2,["x"]]\n']);
+    assertEquals(evalFilesIn(dir), []);
+  }),
+});
+
+Deno.test({
+  name: "Deno.execPath() eval: --print, and imports relative to the cwd",
+  ignore,
+  fn: withTempDir(async (dir) => {
+    const printed = await denoChild(["eval", "-p", "1 + 1"], { cwd: dir }).output();
+    assertEquals([printed.code, dec.decode(printed.stdout)], [0, "2\n"]);
+    Deno.writeTextFileSync(`${dir}/x.ts`, 'export const v: string = "relative";\n');
+    const out = await denoChild(["eval", 'import { v } from "./x.ts"; console.log(v);'], { cwd: dir }).output();
+    assertEquals([out.code, dec.decode(out.stdout), dec.decode(out.stderr)], [0, "relative\n", ""]);
+    assertEquals(evalFilesIn(dir), []);
+  }),
+});

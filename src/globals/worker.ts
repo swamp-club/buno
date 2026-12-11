@@ -41,9 +41,8 @@
  * the patch still hands it the launch state.
  */
 
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { launchState, WORKER_STATE_KEY } from "../process.ts";
+import { bunoSourceFile } from "../source_files.ts";
 
 /** Bun's own Worker, captured before any patch (buno's FFI pool uses it directly). */
 export const BunWorker: typeof Worker = globalThis.Worker;
@@ -56,21 +55,6 @@ let installed:
     patched: typeof Worker;
   }
   | undefined;
-
-function polyfillPath(): string | undefined {
-  try {
-    // Only when this module runs from its own file: in a `bun build` bundle
-    // `import.meta.url` is the bundle's, and `../polyfill.ts` would name
-    // whatever file happens to sit above the output directory.
-    if (!/\/globals\/worker\.ts$/.test(new URL(import.meta.url).pathname)) return undefined;
-    const url = new URL("../polyfill.ts", import.meta.url);
-    if (url.protocol !== "file:") return undefined;
-    const path = fileURLToPath(url);
-    return existsSync(path) ? path : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 let statePreload: string | undefined;
 
@@ -103,7 +87,7 @@ function makeWorker(native: typeof Worker, polyfill: string | undefined): typeof
  * own file, which a compiled executable does not have; without either,
  * Workers get only the launch state, not `Deno`.
  */
-export function installWorkerPatch(preload: string | undefined = polyfillPath()): boolean {
+export function installWorkerPatch(preload: string | undefined = bunoSourceFile("polyfill.ts")): boolean {
   if (installed) return true;
   const g = globalThis as { Worker?: typeof Worker };
   if (typeof g.Worker !== "function") return false;

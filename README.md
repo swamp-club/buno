@@ -313,7 +313,7 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 | Process, OS and environment | `cpuUsage` | function | yes | exact |  |
 | Process, OS and environment | `cwd` | function | yes | exact |  |
 | Process, OS and environment | `env` | object | yes | exact |  |
-| Process, OS and environment | `execPath` | function | partial | exact | the Bun executable, not a `deno` binary |
+| Process, OS and environment | `execPath` | function | partial | exact | the Bun executable, not a `deno` binary; `run`/`eval` children of it are run under buno |
 | Process, OS and environment | `exit` | function | yes | exact |  |
 | Process, OS and environment | `exitCode` | number | yes | exact |  |
 | Process, OS and environment | `gid` | function | yes | exact |  |
@@ -438,7 +438,18 @@ These are inherent differences between running on Bun vs. Deno's runtime:
 
 ### Other runtime differences
 
-- **`Deno.execPath()`** returns the Bun executable, not `deno`.
+- **`Deno.execPath()`** returns the Bun executable, not `deno`. `Deno.Command`
+  and `Deno.spawn*` children of it started with `deno run` or `deno eval` run
+  under Bun with buno's import plugin and polyfill preloaded: permission, type
+  check and cache flags are ignored, `--config`/`--no-config`, `--env-file` and
+  `--preload` are mapped, and other flags (`--watch`, `--import-map`, ...),
+  stdin scripts and remote/`jsr:`/`npm:` scripts throw
+  `Deno.errors.NotSupported`. `eval` code runs from a temporary
+  `$deno$eval-<pid>-<n>.mts` file in the child's working directory (its
+  `Deno.mainModule`), removed when the child exits. Bun loads `.env` from the
+  working directory on its own. Other subcommands (`fmt`, `check`, `test`,
+  `lint`) get Bun's own CLI. Never in a `--compile` executable, where
+  `Deno.execPath()` is the program itself.
 - **Cache-busting `file://` imports.** Bun 1.4.5 returns the cached module when
   re-importing a modified `file://` URL with a different query string. Import a
   plain filesystem path with a query string (`/path/mod.js?v=2`) or use a

@@ -18,10 +18,13 @@
  * - Reading an unpiped `stdout`/`stderr` throws `TypeError`.
  */
 
-import { type Stats, statSync } from "node:fs";
-import { isAbsolute, resolve as resolvePath } from "node:path";
+import { realpathSync, rmSync, type Stats, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve as resolvePath } from "node:path";
+import { type DenoCliScript, translateDenoCli } from "./deno_cli.ts";
 import { errorClassForCode, formatOsErrorMessage, mapError, NotFound, pathFromURL } from "./errors.ts";
-import { checkWindowsKill, kill as processKill, signalNumber, windowsKillSignal } from "./process.ts";
+import { checkWindowsKill, isStandalone, kill as processKill, signalNumber, windowsKillSignal } from "./process.ts";
+import { bunoSourceFile } from "./source_files.ts";
 
 type Stdio = "inherit" | "piped" | "null";
 
@@ -118,6 +121,12 @@ interface Prepared {
   env: Record<string, string>;
   original: string;
   options: CommandOptions;
+  /**
+   * A `deno eval` child of `Deno.execPath()` (src/deno_cli.ts): its code,
+   * written to a file by `writeEvalScript()` just before the spawn, and the
+   * index in `cmd` the file's path goes to.
+   */
+  evalScript?: { source: string; extension: string; index: number };
 }
 
 // The output path must survive user code that replaces `Promise.prototype.then`
@@ -193,7 +202,112 @@ function prepare(command: string | URL, options: CommandOptions | undefined): Pr
   }
   const cmd: string[] = [resolved];
   for (let i = 0; i < rawArgs.length; i++) cmd[cmd.length] = String(rawArgs[i]);
-  return { cmd, cwd, env, original, options: o };
+  const p: Prepared = { cmd, cwd, env, original, options: o };
+  if (isOwnExecutable(resolved)) translateDenoChild(p);
+  return p;
+}
+
+let ownExecutable: string | undefined;
+
+/**
+ * Whether `path` is `Deno.execPath()`, the running bun. Never in a compiled
+ * executable: there `Deno.execPath()` is the program itself, and Deno hands
+ * `run ...` to the program as its own arguments too.
+ */
+function isOwnExecutable(path: string): boolean {
+  if (isStandalone()) return false;
+  if (path === process.execPath) return true;
+  try {
+    ownExecutable ??= realpathSync(process.execPath);
+    return realpathSync(path) === ownExecutable;
+  } catch {
+    return false;
+  }
+}
+
+/** The import plugin's settings a `clearEnv` child keeps (it would otherwise lose its prepared cache). */
+const IMPORT_ENV = ["BUNO_IMPORTS_CACHE_DIR", "BUNO_REMOTE_CACHE_DIR", "BUNO_ALLOW_REMOTE"];
+
+/** Rewrites `deno run` / `deno eval` arguments to `Deno.execPath()` into bun's (src/deno_cli.ts). */
+function translateDenoChild(p: Prepared): void {
+  const imports = bunoSourceFile("imports.ts");
+  const polyfill = bunoSourceFile("polyfill.ts");
+  if (imports === undefined || polyfill === undefined) return;
+  const childCwd = p.cwd === undefined ? process.cwd() : resolvePath(p.cwd);
+  const t = translateDenoCli(p.cmd.slice(1), childCwd, { imports, polyfill });
+  if (!t) return;
+  const given = p.options.env ?? {};
+  for (let i = 0; i < IMPORT_ENV.length; i++) {
+    const key = IMPORT_ENV[i]!;
+    if (Object.hasOwn(given, key)) continue;
+    const ours = process.env[key];
+    if (ours === undefined || ours === "") continue;
+    // Our relative cache directories are relative to our working directory, not the child's.
+    p.env[key] = key === "BUNO_ALLOW_REMOTE" ? ours : resolvePath(ours);
+  }
+  const envKeys = Object.keys(t.env);
+  for (let i = 0; i < envKeys.length; i++) p.env[envKeys[i]!] = t.env[envKeys[i]!]!;
+  const cmd: string[] = [p.cmd[0]!];
+  for (let i = 0; i < t.bunArgs.length; i++) cmd[cmd.length] = t.bunArgs[i]!;
+  const script: DenoCliScript = t.script;
+  if (script.kind === "file") cmd[cmd.length] = script.path;
+  else {
+    p.evalScript = { source: script.source, extension: script.extension, index: cmd.length };
+    cmd[cmd.length] = "";
+  }
+  for (let i = 0; i < t.scriptArgs.length; i++) cmd[cmd.length] = t.scriptArgs[i]!;
+  p.cmd = cmd;
+}
+
+let evalSeq = 0;
+const pendingEvalFiles = new Set<string>();
+let exitHookInstalled = false;
+
+function removeEvalFile(path: string): void {
+  pendingEvalFiles.delete(path);
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Writes a `deno eval` child's code to `$deno$eval-<pid>-<n>.<ext>` in the
+ * child's working directory (where Deno resolves eval code from; the system
+ * temporary directory when that is not writable), puts its path in `cmd`,
+ * and returns the function that removes it. Runs after the cwd checks, so a
+ * spawn that fails before this leaves no file behind. A process `exit`
+ * listener removes files whose child outlived us (not on `Deno.exit()`,
+ * which skips `exit` listeners, as Deno's does).
+ */
+function writeEvalScript(p: Prepared): () => void {
+  const e = p.evalScript;
+  if (!e) return () => {};
+  const name = `$deno$eval-${process.pid}-${++evalSeq}${e.extension}`;
+  const dirs = [p.cwd === undefined ? process.cwd() : resolvePath(p.cwd), tmpdir()];
+  let path: string | undefined;
+  let lastError: unknown;
+  for (let i = 0; i < dirs.length && path === undefined; i++) {
+    const candidate = join(dirs[i]!, name);
+    try {
+      writeFileSync(candidate, e.source, { flag: "wx" });
+      path = candidate;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (path === undefined) throw mapError(lastError);
+  p.cmd[e.index] = path;
+  pendingEvalFiles.add(path);
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.on("exit", () => {
+      for (const f of pendingEvalFiles) removeEvalFile(f);
+    });
+  }
+  const written = path;
+  return () => removeEvalFile(written);
 }
 
 /**
@@ -518,7 +632,15 @@ function spawnChild(command: string | URL, options: CommandOptions | undefined):
     stdout: options?.stdout ?? "inherit",
     stderr: options?.stderr ?? "inherit",
   };
-  const proc = bunSpawn(p, spec);
+  const cleanup = writeEvalScript(p);
+  let proc: ChildInit["proc"];
+  try {
+    proc = bunSpawn(p, spec);
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+  if (p.evalScript) proc.exited.then(cleanup, cleanup);
   return new ChildProcess(illegalConstructorKey, { proc, spec, signal: options?.signal });
 }
 
@@ -534,7 +656,14 @@ function spawnOutput(command: string | URL, options: CommandOptions | undefined)
     stdout: options?.stdout ?? "piped",
     stderr: options?.stderr ?? "piped",
   };
-  const proc = bunSpawn(p, spec);
+  const cleanup = writeEvalScript(p);
+  let proc: ChildInit["proc"];
+  try {
+    proc = bunSpawn(p, spec);
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
   const signal = options?.signal;
   let onAbort: (() => void) | undefined;
   if (signal) {
@@ -551,7 +680,7 @@ function spawnOutput(command: string | URL, options: CommandOptions | undefined)
   // Start both readers before waiting so a full pipe cannot stall the child.
   const stdoutP = spec.stdout === "piped" ? readAll(proc.stdout as ReadableStream<Uint8Array>) : null;
   const stderrP = spec.stderr === "piped" ? readAll(proc.stderr as ReadableStream<Uint8Array>) : null;
-  return finishOutput(proc, stdoutP, stderrP, signal, onAbort);
+  return finishOutput(proc, stdoutP, stderrP, signal, onAbort, cleanup);
 }
 
 async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
@@ -564,8 +693,13 @@ async function finishOutput(
   stderrP: Promise<Uint8Array> | null,
   signal: AbortSignal | undefined,
   onAbort: (() => void) | undefined,
+  cleanup: () => void,
 ): Promise<CommandOutput> {
-  await proc.exited;
+  try {
+    await proc.exited;
+  } finally {
+    cleanup();
+  }
   const stdout = stdoutP ? await stdoutP : null;
   const stderr = stderrP ? await stderrP : null;
   if (onAbort) signal!.removeEventListener("abort", onAbort);
@@ -594,11 +728,14 @@ function spawnOutputSync(command: string | URL, options: CommandOptions | undefi
     if (o.gid !== undefined) opts.gid = o.gid;
   }
   let r: Bun.SyncSubprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore">;
+  const cleanup = writeEvalScript(p);
   try {
     // deno-lint-ignore no-explicit-any
     r = Bun.spawnSync(p.cmd, opts as any) as any;
   } catch (err) {
     throw spawnError(err, p);
+  } finally {
+    cleanup();
   }
   const signal = (r as { signalCode?: string | null }).signalCode ?? null;
   return makeOutput(

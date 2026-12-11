@@ -133,7 +133,7 @@ export const MEMBERS: Readonly<Record<string, MemberEntry>> = {
   build: os(),
   env: os(),
   exit: os(),
-  execPath: os("the Bun executable, not a `deno` binary"),
+  execPath: os("the Bun executable, not a `deno` binary; `run`/`eval` children of it are run under buno"),
   loadavg: os(),
   kill: os(),
   addSignalListener: os(),
