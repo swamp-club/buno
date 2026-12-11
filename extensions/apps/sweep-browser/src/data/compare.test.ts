@@ -62,3 +62,19 @@ test("capped older runs are flagged, and removed repositories count in the total
   expect(d.missingDelta).toBe(-2);
   expect(d.removed.map((c) => c.key)).toEqual(["gone"]);
 });
+
+test("a run without a test report is not compared test by test", () => {
+  const before = [repo({ repo: "r", regressions: 1, details: [detail("t1")] })];
+  const after = [repo({ repo: "r", outcome: "crash" })];
+  const d = diffRepos(before, after);
+  expect(d.fixed).toEqual([]);
+  expect(d.unreported).toEqual(["r"]);
+});
+
+test("a test name repeated in a file pairs by occurrence", () => {
+  const before = [repo({ repo: "r", regressions: 2, details: [detail("gen"), detail("gen")] })];
+  const after = [repo({ repo: "r", regressions: 1, details: [detail("gen")] })];
+  const d = diffRepos(before, after);
+  expect(d.fixed.map((p) => p.name)).toEqual(["gen"]);
+  expect(d.newProblems).toEqual([]);
+});

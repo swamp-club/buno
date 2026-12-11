@@ -55,11 +55,21 @@ export interface RepoDiff extends Diff<RepoResult> {
    * a "fixed" one may still fail unrecorded.
    */
   partial: string[];
+  /**
+   * Repositories where one run produced no test report (a crash, timeout,
+   * error or failed clone): their tests are not compared, as an empty
+   * report would list every earlier problem as fixed.
+   */
+  unreported: string[];
   regressionsDelta: number;
   missingDelta: number;
 }
 
 const testKey = (d: Detail) => `${d.dir}\0${d.file}\0${d.name}`;
+
+/** Outcomes of a run that wrote no per-test details. */
+const NO_REPORT = new Set(["crash", "timeout", "error", "clone-failed"]);
+
 const problems = (r: RepoResult) => r.details.filter((d) => d.kind === "failed" || d.kind === "missing");
 
 /** Details by test, the nth copy of a repeated name keyed apart so none collapses into another. */
@@ -82,6 +92,7 @@ export function diffRepos(before: RepoResult[], after: RepoResult[]): RepoDiff {
   const newProblems: RepoTestChange[] = [];
   const fixed: RepoTestChange[] = [];
   const partial: string[] = [];
+  const unreported: string[] = [];
   let regressionsDelta = 0;
   let missingDelta = 0;
   for (const r of after) {
@@ -89,6 +100,10 @@ export function diffRepos(before: RepoResult[], after: RepoResult[]): RepoDiff {
     regressionsDelta += r.regressions - (old?.regressions ?? 0);
     missingDelta += r.missingInBuno - (old?.missingInBuno ?? 0);
     if (!old) continue;
+    if (NO_REPORT.has(old.outcome) || NO_REPORT.has(r.outcome)) {
+      unreported.push(r.repo);
+      continue;
+    }
     if (!old.detailsComplete || !r.detailsComplete) partial.push(r.repo);
     const oldKeys = keyed(problems(old));
     const newKeys = keyed(problems(r));
@@ -106,6 +121,6 @@ export function diffRepos(before: RepoResult[], after: RepoResult[]): RepoDiff {
     regressionsDelta -= old.regressions;
     missingDelta -= old.missingInBuno;
   }
-  return { ...base, newProblems, fixed, partial: partial.sort(), regressionsDelta, missingDelta };
+  return { ...base, newProblems, fixed, partial: partial.sort(), unreported: unreported.sort(), regressionsDelta, missingDelta };
 }
 
