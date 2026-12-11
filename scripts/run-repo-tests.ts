@@ -195,26 +195,26 @@ function summarize(cases: JUnitCase[] | undefined, r: { code: number | null; out
   return s;
 }
 
-/** Deno-vs-buno differences, test by test. */
+/**
+ * Deno-vs-buno differences, test by test, paired as `mergeCases` pairs them
+ * (so the counts agree with the `tests` listing for duplicate names too).
+ */
 export function compare(deno: JUnitCase[], buno: JUnitCase[]): Pick<GroupReport, "regressions" | "missingInBuno" | "bunoOnlyPasses"> {
-  const key = (c: JUnitCase) => `${c.file}\0${c.name}`;
-  const bunoByKey = new Map(buno.map((c) => [key(c), c]));
   const bunoFiles = new Set(buno.map((c) => c.file));
   const regressions: Regression[] = [];
   const missingInBuno: Regression[] = [];
   let bunoOnlyPasses = 0;
-  for (const d of deno) {
-    const b = bunoByKey.get(key(d));
-    if (d.outcome === "passed") {
-      if (b?.outcome === "failed") regressions.push({ file: d.file, name: d.name, message: truncate(b.message ?? "") });
-      else if (!b) {
+  for (const t of mergeCases(deno, buno)) {
+    if (t.deno === "passed") {
+      if (t.buno === "failed") regressions.push({ file: t.file, name: t.name, message: t.bunoMessage ?? "" });
+      else if (t.buno === null) {
         missingInBuno.push({
-          file: d.file,
-          name: d.name,
-          message: bunoFiles.has(d.file) ? "not reported by buno" : "buno reported nothing for this file",
+          file: t.file,
+          name: t.name,
+          message: bunoFiles.has(t.file) ? "not reported by buno" : "buno reported nothing for this file",
         });
       }
-    } else if (d.outcome === "failed" && b?.outcome === "passed") bunoOnlyPasses++;
+    } else if (t.deno === "failed" && t.buno === "passed") bunoOnlyPasses++;
   }
   return { regressions, missingInBuno, bunoOnlyPasses };
 }
