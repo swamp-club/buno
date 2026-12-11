@@ -1,0 +1,93 @@
+id: 03befc0a-9270-4510-a9ea-4f03c5eaed97
+name: registry-sweep
+description: >-
+  Run buno's Swamp extension runner (load and contract validation only, no
+  method runs) against every published registry extension, record one result
+  per extension, then total them.
+tags:
+  project: buno
+inputs:
+  properties:
+    channel:
+      type: string
+      enum: ["stable", "rc", "beta"]
+      default: stable
+      description: Registry channel to list and pull
+    limit:
+      type: integer
+      minimum: 1
+      default: 100000
+      description: Check only the first N extensions by name (for trial runs)
+    force:
+      type: boolean
+      default: false
+      description: >-
+        Re-check extensions that already have a result for the same extension
+        version and buno commit
+    timeoutSeconds:
+      type: integer
+      minimum: 30
+      default: 300
+      description: Per-extension runner timeout
+jobs:
+  - name: catalog
+    description: List every published extension
+    steps:
+      - name: list
+        task:
+          type: behavior
+          behaviorType: "@buno/registry-sweep"
+          behaviorName: registry-sweep
+          methodName: list
+          inputs:
+            channel: ${{ inputs.channel }}
+            limit: ${{ inputs.limit }}
+  - name: check
+    description: Pull, bundle, load and validate each extension on Bun
+    dependsOn:
+      - job: catalog
+        condition:
+          type: succeeded
+    steps:
+      - name: check-${{ self.ext.slug }}
+        forEach:
+          item: ext
+          in: ${{ data.latest("registry-sweep", "catalog").attributes.extensions }}
+        concurrency: 4 # lower with SWAMP_MAX_CONCURRENT_STEPS
+        # Skip extensions already checked at this version with this buno commit.
+        # Each extension has its own behavior instance: steps on one instance
+        # serialize on its lock, and a step waiting past SWAMP_LOCK_TIMEOUT_MS
+        # (60 s) fails, so a shared instance would defeat `concurrency`.
+        guard: >-
+          ${{ !inputs.force
+          && data.latest("registry-sweep-" + self.ext.slug, self.ext.slug).?attributes.?extensionVersion.orValue("") == self.ext.version
+          && data.latest("registry-sweep-" + self.ext.slug, self.ext.slug).?attributes.?bunoCommit.orValue("")
+          == data.latest("registry-sweep", "catalog").attributes.bunoCommit }}
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@buno/registry-sweep"
+          behaviorName: registry-sweep-${{ self.ext.slug }}
+          methodName: check
+          inputs:
+            name: ${{ self.ext.name }}
+            version: ${{ self.ext.version }}
+            bunoCommit: ${{ data.latest("registry-sweep", "catalog").attributes.bunoCommit }}
+            channel: ${{ inputs.channel }}
+            timeoutSeconds: ${{ inputs.timeoutSeconds }}
+  - name: summary
+    description: Total every recorded result for this buno commit
+    dependsOn:
+      - job: check
+        condition:
+          type: completed
+    steps:
+      - name: summarize
+        task:
+          type: behavior
+          behaviorType: "@buno/registry-sweep"
+          behaviorName: registry-sweep
+          methodName: summarize
+          inputs:
+            bunoCommit: ${{ data.latest("registry-sweep", "catalog").attributes.bunoCommit }}
+version: 1
