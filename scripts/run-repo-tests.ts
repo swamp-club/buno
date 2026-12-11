@@ -78,6 +78,12 @@ export interface TestRecord {
   denoMessage?: string;
   /** buno's failure message, when it failed under buno. */
   bunoMessage?: string;
+  /**
+   * One runtime reported this file and name more times than the other did, and
+   * the other reported it at least once: an extra copy (Deno lists every test of
+   * some modules twice), not a test that runtime left out.
+   */
+  repeat?: true;
 }
 
 export interface GroupReport {
@@ -205,6 +211,7 @@ export function compare(deno: JUnitCase[], buno: JUnitCase[]): Pick<GroupReport,
   const missingInBuno: Regression[] = [];
   let bunoOnlyPasses = 0;
   for (const t of mergeCases(deno, buno)) {
+    if (t.repeat) continue;
     if (t.deno === "passed") {
       if (t.buno === "failed") regressions.push({ file: t.file, name: t.name, message: t.bunoMessage ?? "" });
       else if (t.buno === null) {
@@ -221,17 +228,22 @@ export function compare(deno: JUnitCase[], buno: JUnitCase[]): Pick<GroupReport,
 
 /**
  * Every test either runtime reported, paired by file and name. A name that
- * appears more than once in a file (generated tests) pairs in order.
+ * appears more than once in a file (generated tests) pairs in order; copies
+ * left over when the other runtime reported that name fewer times, but at least
+ * once, are marked `repeat`.
  */
 export function mergeCases(deno: JUnitCase[], buno: JUnitCase[]): TestRecord[] {
   const key = (c: JUnitCase) => `${c.file}\0${c.name}`;
   const bunoQueue = new Map<string, JUnitCase[]>();
   for (const c of buno) bunoQueue.set(key(c), [...(bunoQueue.get(key(c)) ?? []), c]);
+  const denoKeys = new Set(deno.map(key));
+  const bunoKeys = new Set(bunoQueue.keys());
   const record = (d: JUnitCase | undefined, b: JUnitCase | undefined): TestRecord => {
     const c = (d ?? b)!;
     const r: TestRecord = { file: c.file, name: c.name, deno: d?.outcome ?? null, buno: b?.outcome ?? null };
     if (d?.outcome === "failed") r.denoMessage = truncate(d.message ?? "");
     if (b?.outcome === "failed") r.bunoMessage = truncate(b.message ?? "");
+    if ((d && !b && bunoKeys.has(key(d))) || (b && !d && denoKeys.has(key(b)))) r.repeat = true;
     return r;
   };
   const out = deno.map((d) => record(d, bunoQueue.get(key(d))?.shift()));

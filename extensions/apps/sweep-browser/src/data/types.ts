@@ -89,6 +89,8 @@ export interface TestRow {
   buno: Outcome | null;
   denoMessage?: string;
   bunoMessage?: string;
+  /** An extra copy of a name the other runtime reported fewer times, not a missing test. */
+  repeat?: true;
 }
 
 /** The fields of a data.query record this app reads. */
@@ -200,5 +202,6 @@ export function toTestRow(v: unknown): TestRow | null {
   const row: TestRow = { dir: str(v.dir, "."), file: v.file, name: v.name, deno, buno };
   if (typeof v.denoMessage === "string") row.denoMessage = v.denoMessage;
   if (typeof v.bunoMessage === "string") row.bunoMessage = v.bunoMessage;
+  if (v.repeat === true) row.repeat = true;
   return row;
 }

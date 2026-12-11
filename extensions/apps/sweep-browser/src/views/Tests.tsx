@@ -25,8 +25,14 @@ const OUTCOME_COLORS: Record<Outcome, string> = {
   skipped: "var(--swamp-warning)",
 };
 
-function Cell({ outcome }: { outcome: Outcome | null }) {
-  if (!outcome) return <span className="text-xs text-muted-foreground">not reported</span>;
+function Cell({ outcome, repeat }: { outcome: Outcome | null; repeat?: boolean }) {
+  if (!outcome) {
+    return (
+      <span className="text-xs text-muted-foreground">
+        {repeat ? "reported fewer times (extra copy)" : "not reported"}
+      </span>
+    );
+  }
   return (
     <Badge variant="outline" className="gap-1.5">
       <i className="inline-block h-2 w-2 rounded-full" style={{ background: OUTCOME_COLORS[outcome] }} aria-hidden />
@@ -150,8 +156,8 @@ export function Tests({ name }: { name: string }) {
                 <TableRow key={`${t.dir}/${t.file}/${t.name}/${i}`}>
                   <TableCell className="max-w-xs break-all font-mono text-xs">{t.dir === "." ? t.file : `${t.dir}/${t.file}`}</TableCell>
                   <TableCell className="max-w-sm text-xs">{t.name}</TableCell>
-                  <TableCell><Cell outcome={t.deno} /></TableCell>
-                  <TableCell><Cell outcome={t.buno} /></TableCell>
+                  <TableCell><Cell outcome={t.deno} repeat={t.repeat} /></TableCell>
+                  <TableCell><Cell outcome={t.buno} repeat={t.repeat} /></TableCell>
                   <TableCell className="max-w-md">
                     {(t.bunoMessage || t.denoMessage) && (
                       <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">

@@ -42,6 +42,14 @@ test("presets pick the rows their labels promise", () => {
   expect(filterTests(rows, PRESETS.missing).map((r) => r.name)).toEqual(["passed-null"]);
 });
 
+test("an extra copy of a reported name is not counted as missing", () => {
+  const extra: TestRow = { ...row("passed", null, "twice"), repeat: true };
+  expect(filterTests([...rows, extra], PRESETS.missing).map((r) => r.name)).toEqual(["passed-null"]);
+  expect(filterTests([...rows, extra], PRESETS.all)).toHaveLength(8);
+  const { rows: parsed } = parseTests('{"file":"a","name":"x","deno":"passed","buno":null,"repeat":true}\n');
+  expect(parsed[0].repeat).toBe(true);
+});
+
 test("text filter matches file, name and folder, ignoring case", () => {
   expect(filterTests(rows, { deno: "any", buno: "any", text: "PASSED-FAILED" })).toHaveLength(1);
   expect(filterTests(rows, { deno: "any", buno: "any", text: "a_test" })).toHaveLength(7);

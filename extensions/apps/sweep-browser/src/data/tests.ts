@@ -51,14 +51,15 @@ export interface TestFilter {
   text?: string;
 }
 
-const matches = (want: RuntimeFilter, got: Outcome | null) =>
-  want === "any" || (want === "missing" ? got === null : got === want);
+/** "missing" leaves out repeat rows: the runtime did report that test, fewer times. */
+const matches = (want: RuntimeFilter, got: Outcome | null, repeat: boolean) =>
+  want === "any" || (want === "missing" ? got === null && !repeat : got === want);
 
 export function filterTests(rows: TestRow[], f: TestFilter): TestRow[] {
   const text = f.text?.trim().toLowerCase();
   return rows.filter((r) =>
-    matches(f.deno, r.deno) &&
-    matches(f.buno, r.buno) &&
+    matches(f.deno, r.deno, r.repeat === true) &&
+    matches(f.buno, r.buno, r.repeat === true) &&
     (!f.skipped || r.deno === "skipped" || r.buno === "skipped") &&
     (!text || r.file.toLowerCase().includes(text) || r.name.toLowerCase().includes(text) ||
       r.dir.toLowerCase().includes(text))
