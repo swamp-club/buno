@@ -19,7 +19,8 @@
  *    (scripts/lib/sandbox.ts): no network, no home directory, a cleared
  *    environment, the clone writable and the shared Deno cache as a throwaway
  *    overlay. `--no-sandbox` runs them directly.
- * 5. Compares the two JUnit reports per test (file + name).
+ * 5. Compares the two JUnit reports per test (file + name), and lists every
+ *    test with its outcome under each runtime (`tests`).
  *
  * Usage:
  *   bun scripts/run-repo-tests.ts <repo-url> [--deno <path>] [--group-timeout <s>] [--no-sandbox] [--keep] [--json]
@@ -31,7 +32,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { prepareExtensionDeps } from "../src/imports/mod.ts";
 import { removeBestEffort } from "./lib/fs_retry.ts";
-import { type JUnitCase, parseJUnit } from "./lib/junit.ts";
+import { type JUnitCase, type JUnitOutcome, parseJUnit } from "./lib/junit.ts";
 import { bwrapAvailable, sandboxCommand } from "./lib/sandbox.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -67,6 +68,18 @@ export interface Regression {
   message: string;
 }
 
+/** One test as each runtime reported it: null when that runtime did not report it. */
+export interface TestRecord {
+  file: string;
+  name: string;
+  deno: JUnitOutcome | null;
+  buno: JUnitOutcome | null;
+  /** Deno's failure message, when it failed under Deno. */
+  denoMessage?: string;
+  /** buno's failure message, when it failed under buno. */
+  bunoMessage?: string;
+}
+
 export interface GroupReport {
   /** Project directory, relative to the repository root ("." for the root). */
   dir: string;
@@ -82,6 +95,8 @@ export interface GroupReport {
   missingInBuno: Regression[];
   /** Failed under Deno, passed under buno. */
   bunoOnlyPasses: number;
+  /** Every test either runtime reported, in Deno's order, then buno's extras. */
+  tests: TestRecord[];
 }
 
 export interface RepoReport {
@@ -89,6 +104,8 @@ export interface RepoReport {
   repo: string;
   /** "bwrap" when the tests ran in the sandbox. */
   sandbox: "bwrap" | "none";
+  denoVersion: string | null;
+  bunVersion: string;
   commit: string | null;
   commitDate: string | null;
   testFiles: number;
@@ -202,6 +219,26 @@ export function compare(deno: JUnitCase[], buno: JUnitCase[]): Pick<GroupReport,
   return { regressions, missingInBuno, bunoOnlyPasses };
 }
 
+/**
+ * Every test either runtime reported, paired by file and name. A name that
+ * appears more than once in a file (generated tests) pairs in order.
+ */
+export function mergeCases(deno: JUnitCase[], buno: JUnitCase[]): TestRecord[] {
+  const key = (c: JUnitCase) => `${c.file}\0${c.name}`;
+  const bunoQueue = new Map<string, JUnitCase[]>();
+  for (const c of buno) bunoQueue.set(key(c), [...(bunoQueue.get(key(c)) ?? []), c]);
+  const record = (d: JUnitCase | undefined, b: JUnitCase | undefined): TestRecord => {
+    const c = (d ?? b)!;
+    const r: TestRecord = { file: c.file, name: c.name, deno: d?.outcome ?? null, buno: b?.outcome ?? null };
+    if (d?.outcome === "failed") r.denoMessage = truncate(d.message ?? "");
+    if (b?.outcome === "failed") r.bunoMessage = truncate(b.message ?? "");
+    return r;
+  };
+  const out = deno.map((d) => record(d, bunoQueue.get(key(d))?.shift()));
+  for (const rest of bunoQueue.values()) for (const b of rest) out.push(record(undefined, b));
+  return out;
+}
+
 function hasDependencies(dir: string): boolean {
   try {
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Record<string, unknown>;
@@ -288,6 +325,7 @@ async function runGroup(
     deno: summarize(denoCases, d),
     buno: summarize(bunoCases, b),
     ...compare(denoCases ?? [], bunoCases ?? []),
+    tests: mergeCases(denoCases ?? [], bunoCases ?? []),
   } as GroupReport;
 }
 
@@ -307,6 +345,8 @@ export async function runRepoTests(
     ok: false,
     repo: url,
     sandbox: options.sandbox === false ? "none" : "bwrap",
+    denoVersion: null,
+    bunVersion: Bun.version,
     commit: null,
     commitDate: null,
     testFiles: 0,
@@ -321,6 +361,8 @@ export async function runRepoTests(
   try {
     if (!ALLOWED_REPO.test(url)) throw new Error(`Not an https GitHub or Codeberg repository URL: ${url}`);
     const deno = denoBinary(options.deno);
+    const dv = await exec([deno, "--version"], { cwd: work });
+    report.denoVersion = /deno (\S+)/.exec(dv.out)?.[1] ?? null;
     const sandbox = options.sandbox !== false;
     if (sandbox && !bwrapAvailable()) throw new Error("bwrap (bubblewrap) is not installed: install it, or pass --no-sandbox");
     const timeoutMs = (options.groupTimeoutSeconds ?? 300) * 1000;

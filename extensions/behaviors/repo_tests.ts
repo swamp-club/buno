@@ -6,7 +6,9 @@
  * - `list` collects the verified source repositories of every published
  *   extension (one entry per repository, with the extensions it publishes)
  *   and each one's current HEAD commit.
- * - `test` runs one repository and writes its `result`: the clone, its
+ * - `test` runs one repository and writes its `result` (every regression,
+ *   missing and skipped test) and its `tests` file (every test, one JSON
+ *   line each, with its outcome under each runtime): the clone, its
  *   dependencies and both test runs live in a temporary directory removed
  *   afterwards, and the tests run in a bubblewrap sandbox (no network, no
  *   home directory).
@@ -34,7 +36,8 @@ const SCRIPT = "scripts/run-repo-tests.ts";
 const WORK_PREFIX = "repo-tests-";
 /** The Deno module cache the runs of one sweep share; `cleanup` removes it. */
 const denoDir = (repoDir: string) => `${repoDir}/.cache/repo-tests/deno`;
-const REGRESSION_LIMIT = 50;
+/** The data name of a repository's `tests` file. */
+export const testsName = (slug: string) => `tests-${slug}`;
 
 /** The paths whose contents decide a result. */
 const CODE_PATHS = [
@@ -86,8 +89,18 @@ const ResultSchema = z.object({
   /** Passed under Deno, not reported by buno. */
   missingInBuno: z.number(),
   bunoOnlyPasses: z.number(),
-  /** Up to 50 of the regressions and missing tests. */
+  /** "bwrap" when the tests ran in the sandbox. */
+  sandbox: z.string().nullable(),
+  denoVersion: z.string().nullable(),
+  bunVersion: z.string().nullable(),
+  /**
+   * Every regression ("failed": passed under Deno, failed under buno), every
+   * test buno did not report ("missing") and every test either runtime
+   * skipped ("skipped": the message gives each runtime's outcome).
+   */
   details: z.array(z.object({ dir: z.string(), file: z.string(), name: z.string(), message: z.string(), kind: z.string() })),
+  /** The data name of the `tests` file with every test of this run; null when there was none. */
+  testsData: z.string().nullable(),
   /** Runs that produced no report, install and dependency-preparation errors. */
   groupErrors: z.array(z.object({ dir: z.string(), phase: z.string(), error: z.string() })),
   durationMs: z.number(),
@@ -118,6 +131,7 @@ interface Context {
   signal: AbortSignal;
   logger: { info(msg: string, props?: Record<string, unknown>): void };
   writeResource(spec: string, name: string, data: Record<string, unknown>): Promise<{ name: string }>;
+  createFileWriter(spec: string, name: string): { writeText(text: string): Promise<{ name: string }> };
   queryData(predicate: string, select?: string): Promise<unknown[]>;
   modelType: string;
 }
@@ -137,9 +151,23 @@ export function repoSlug(url: string): string {
 
 const ALLOWED_REPO = /^https:\/\/(?:github\.com|codeberg\.org)\/[\w.-]+\/[\w.-]+?(?:\.git)?\/?$/;
 
+type Outcome = "passed" | "failed" | "skipped";
+
+interface TestRecord {
+  file: string;
+  name: string;
+  deno: Outcome | null;
+  buno: Outcome | null;
+  denoMessage?: string;
+  bunoMessage?: string;
+}
+
 interface ScriptReport {
   ok?: boolean;
   error?: string;
+  sandbox?: string;
+  denoVersion?: string | null;
+  bunVersion?: string;
   commit?: string | null;
   commitDate?: string | null;
   testFiles?: number;
@@ -155,7 +183,13 @@ interface ScriptReport {
     buno: { error?: string; timedOut?: boolean };
     regressions: { file: string; name: string; message: string }[];
     missingInBuno: { file: string; name: string; message: string }[];
+    tests?: TestRecord[];
   }[];
+}
+
+/** Every test of a report, one JSON line each, with its project directory. */
+export function testLines(report: ScriptReport | undefined): string[] {
+  return (report?.groups ?? []).flatMap((g) => (g.tests ?? []).map((t) => JSON.stringify({ dir: g.dir, ...t })));
 }
 
 const ZERO = { passed: 0, failed: 0, skipped: 0 };
@@ -171,12 +205,16 @@ export function classify(
     error: null as string | null,
     testFiles: report?.testFiles ?? 0,
     groups: report?.groups?.length ?? 0,
+    sandbox: report?.sandbox ?? null,
+    denoVersion: report?.denoVersion ?? null,
+    bunVersion: report?.bunVersion ?? null,
     deno: report?.totals?.deno ?? ZERO,
     buno: report?.totals?.buno ?? ZERO,
     regressions: report?.regressions ?? 0,
     missingInBuno: report?.missingInBuno ?? 0,
     bunoOnlyPasses: report?.bunoOnlyPasses ?? 0,
     details: [] as Result["details"],
+    testsData: null as string | null,
     groupErrors: [] as Result["groupErrors"],
   };
   if (exit.aborted) return { ...base, outcome: "timeout", error: "repo test run timed out" };
@@ -185,16 +223,18 @@ export function classify(
     return { ...base, outcome: "crash", error: truncate(tail || `exit ${exit.code} with no report`) };
   }
   for (const g of report.groups ?? []) {
-    for (const r of g.regressions) {
-      if (base.details.length < REGRESSION_LIMIT) base.details.push({ dir: g.dir, ...r, message: truncate(r.message, 500), kind: "failed" });
+    for (const r of g.regressions) base.details.push({ dir: g.dir, ...r, kind: "failed" });
+    for (const r of g.missingInBuno) base.details.push({ dir: g.dir, ...r, kind: "missing" });
+    for (const t of g.tests ?? []) {
+      if (t.deno !== "skipped" && t.buno !== "skipped") continue;
+      const message = `deno: ${t.deno ?? "not reported"}, buno: ${t.buno ?? "not reported"}`;
+      base.details.push({ dir: g.dir, file: t.file, name: t.name, message, kind: "skipped" });
     }
-    for (const r of g.missingInBuno) {
-      if (base.details.length < REGRESSION_LIMIT) base.details.push({ dir: g.dir, ...r, kind: "missing" });
-    }
-    if (g.installError) base.groupErrors.push({ dir: g.dir, phase: "install", error: truncate(g.installError, 1000) });
-    if (g.prepareError) base.groupErrors.push({ dir: g.dir, phase: "prepare", error: truncate(g.prepareError, 1000) });
-    if (g.deno.error) base.groupErrors.push({ dir: g.dir, phase: g.deno.timedOut ? "deno-timeout" : "deno", error: truncate(g.deno.error, 1000) });
-    if (g.buno.error) base.groupErrors.push({ dir: g.dir, phase: g.buno.timedOut ? "buno-timeout" : "buno", error: truncate(g.buno.error, 1000) });
+    // The script already caps these at 4000 characters.
+    if (g.installError) base.groupErrors.push({ dir: g.dir, phase: "install", error: g.installError });
+    if (g.prepareError) base.groupErrors.push({ dir: g.dir, phase: "prepare", error: g.prepareError });
+    if (g.deno.error) base.groupErrors.push({ dir: g.dir, phase: g.deno.timedOut ? "deno-timeout" : "deno", error: g.deno.error });
+    if (g.buno.error) base.groupErrors.push({ dir: g.dir, phase: g.buno.timedOut ? "buno-timeout" : "buno", error: g.buno.error });
   }
   if (report.error) {
     const clone = /git clone failed|Not an https/.test(report.error);
@@ -208,7 +248,7 @@ export function classify(
 
 export const behavior = {
   type: "@buno/repo-tests",
-  version: "2026.12.10.1",
+  version: "2026.12.11.1",
   globalArguments: z.object({}),
   resources: {
     catalog: {
@@ -232,6 +272,14 @@ export const behavior = {
     cleanup: {
       description: "What the last cleanup removed",
       schema: CleanupSchema,
+      lifetime: "infinite",
+      garbageCollection: 5,
+    },
+  },
+  files: {
+    tests: {
+      description: "Every test of one repository run, one JSON line each: dir, file, name, deno and buno outcomes, failure messages",
+      contentType: "application/x-ndjson",
       lifetime: "infinite",
       garbageCollection: 5,
     },
@@ -334,6 +382,12 @@ export const behavior = {
           durationMs: Math.round(performance.now() - started),
           checkedAt: new Date().toISOString(),
         };
+        const handles = [];
+        const lines = testLines(report);
+        if (lines.length > 0) {
+          result.testsData = testsName(repoSlug(args.repo));
+          handles.push(await context.createFileWriter("tests", result.testsData).writeText(`${lines.join("\n")}\n`));
+        }
         context.logger.info("{repo}: {outcome} (deno {dp} passed, buno {bp} passed, {reg} regressions)", {
           repo: args.repo,
           outcome: result.outcome,
@@ -341,8 +395,8 @@ export const behavior = {
           bp: result.buno.passed,
           reg: result.regressions + result.missingInBuno,
         });
-        const handle = await context.writeResource("result", repoSlug(args.repo), result);
-        return { dataHandles: [handle] };
+        handles.push(await context.writeResource("result", repoSlug(args.repo), result));
+        return { dataHandles: handles };
       },
     },
 
@@ -378,6 +432,7 @@ export const behavior = {
           regressions += r.regressions;
           missingInBuno += r.missingInBuno;
           for (const d of r.details) {
+            if (d.kind === "skipped") continue;
             const p = d.kind === "missing" ? `(not run under buno) ${d.message}` : errorPattern(d.message || "(no message)");
             const entry = patterns.get(p) ?? { tests: 0, repos: new Set<string>() };
             entry.tests++;
