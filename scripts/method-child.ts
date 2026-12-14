@@ -89,11 +89,13 @@ for (const bundle of job.bundles) {
     if (c.kind === "model") {
       const key = normalizeModelType(c.exportedType).replace(/^@/, "");
       const base = models.get(key);
-      if (base && c.augmentation && !base.augmentation) {
-        // An augmentation joins its base model; the base's own members win.
+      if (base && c.augmentation) {
+        // An augmentation joins whatever holds its type so far, the base model or
+        // earlier augmentations (bundle order varies); members already there win.
         for (const [name, def] of Object.entries(c.methodDefs)) if (!(name in base.methodDefs)) base.methodDefs[name] = def;
         base.resourceSpecs = { ...c.resourceSpecs, ...base.resourceSpecs };
-      } else if (!base || (base.augmentation && !c.augmentation)) {
+      } else if (!base || base.augmentation) {
+        // The base model replaces augmentations loaded before it, keeping their members.
         const merged = base ? { ...base.methodDefs } : {};
         models.set(key, {
           resolvedKind: "model",
