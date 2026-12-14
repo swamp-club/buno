@@ -236,3 +236,108 @@ export async function cleanup(
   }
   return { removed, kept };
 }
+
+/** A data-name-safe slug for an extension name: `@scope/name/sub` → `scope--name--sub`. */
+export function extensionSlug(name: string): string {
+  return name.replace(/^@/, "").replace(/\//g, "--").replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
+export interface CatalogEntry {
+  name: string;
+  slug: string;
+  /** The behavior instance its step runs on (one per extension: an instance's runs take turns on its lock). */
+  instance: string;
+  version: string;
+  contentTypes: string[];
+}
+
+/**
+ * Every extension published on `channel`, sorted by name and deduplicated,
+ * each with its version on that channel and a behavior instance name
+ * `<prefix><slug>`; `keep` filters (by content type, say) before `limit`.
+ */
+export async function listCatalog(
+  args: { channel: string; limit?: number },
+  prefix: string,
+  opts: { cwd: string; signal: AbortSignal; keep?: (e: CatalogEntry) => boolean },
+): Promise<{ total: number; extensions: CatalogEntry[] }> {
+  const listed = await searchRegistry(args.channel, opts) as {
+    name: string;
+    latestVersion: string | null;
+    latestRc?: string | null;
+    latestBeta?: string | null;
+    contentTypes?: string[];
+  }[];
+  const seen = new Set<string>();
+  const extensions = listed
+    .map((e) => {
+      const version = (args.channel === "rc" ? e.latestRc : args.channel === "beta" ? e.latestBeta : null) ??
+        e.latestVersion ?? "";
+      const slug = extensionSlug(e.name);
+      return { name: e.name, slug, instance: instanceName(prefix, slug), version, contentTypes: e.contentTypes ?? [] };
+    })
+    .filter((e) => !seen.has(e.name) && seen.add(e.name))
+    .filter((e) => !opts.keep || opts.keep(e));
+  return { total: listed.length, extensions: args.limit === undefined ? extensions : extensions.slice(0, args.limit) };
+}
+
+/**
+ * Pulls `name@version` and installs its dependencies into `<work>/deps` and
+ * its http(s) modules, with network (no extension code runs): the step before
+ * any sandboxed, offline run on `<work>/runner/swamp-repo`. Returns the
+ * runner's exit and parsed report.
+ */
+export async function prepareExtension(
+  context: { repoDir: string },
+  work: string,
+  spec: { name: string; version: string; channel: string },
+  signal: AbortSignal,
+): Promise<{ exit: ProcessResult; report?: { ok?: boolean; error?: { stage?: string; message?: string } } }> {
+  const env = { TMPDIR: work, TMP: work, TEMP: work, BUN_INSTALL_CACHE_DIR: `${work}/bun-cache` };
+  const exit = await runGroup(
+    "bun",
+    [
+      "scripts/run-swamp-extension.ts",
+      spec.version ? `${spec.name}@${spec.version}` : spec.name,
+      "--json",
+      "--prepare-only",
+      "--work-dir",
+      `${work}/runner`,
+      "--channel",
+      spec.channel,
+      "--cache-dir",
+      `${work}/deps`,
+    ],
+    { cwd: context.repoDir, signal, env },
+  );
+  let report: { ok?: boolean; error?: { stage?: string; message?: string } } | undefined;
+  try {
+    report = exit.stdout.trim() ? JSON.parse(exit.stdout) : undefined;
+  } catch {
+    report = undefined;
+  }
+  return { exit, report };
+}
+
+/** Bubblewrap could not start (no bwrap, user namespaces blocked): says nothing about the extension. */
+export const SANDBOX_FAILED = /^bwrap: |sandbox: bwrap|bwrap \(bubblewrap\) is not installed/m;
+
+/** Counts of `key(item)` over `items`, most common first, with up to `examples` example names each. */
+export function tally<T>(
+  items: readonly T[],
+  key: (item: T) => string | string[] | undefined,
+  name: (item: T) => string,
+  examples = 5,
+): { key: string; count: number; examples: string[] }[] {
+  const m = new Map<string, { count: number; examples: string[] }>();
+  for (const item of items) {
+    const k = key(item);
+    for (const one of k === undefined ? [] : Array.isArray(k) ? k : [k]) {
+      const e = m.get(one) ?? { count: 0, examples: [] };
+      e.count++;
+      if (e.examples.length < examples) e.examples.push(name(item));
+      m.set(one, e);
+    }
+  }
+  return [...m].map(([key, v]) => ({ key, ...v })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+}

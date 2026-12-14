@@ -1,0 +1,107 @@
+id: 0b3ae152-4a82-4f9f-9691-3d20a6d36b0b
+name: api-census
+description: >-
+  Scan every published registry extension's own sources and its Bun.build()
+  bundles for the Deno.* members, Node builtins and imports it uses (no
+  extension code runs, bundling is sandboxed and offline), record one result
+  per extension, then rank the members buno lacks or implements with a
+  difference by how many extensions reach them.
+tags:
+  project: buno
+inputs:
+  properties:
+    channel:
+      type: string
+      enum: ["stable", "rc", "beta"]
+      default: stable
+      description: Registry channel to list and pull
+    limit:
+      type: integer
+      minimum: 1
+      default: 100000
+      description: Scan only the first N extensions by name (for trial runs)
+    force:
+      type: boolean
+      default: false
+      description: >-
+        Re-scan extensions that already have a result for the same extension
+        version and code tag
+    timeoutSeconds:
+      type: integer
+      minimum: 30
+      default: 300
+      description: Per-extension timeout (pull, install, bundle and scan)
+jobs:
+  - name: catalog
+    description: List every published extension
+    steps:
+      - name: list
+        task:
+          type: behavior
+          behaviorType: "@buno/api-census"
+          behaviorName: api-census
+          methodName: list
+          inputs:
+            channel: ${{ inputs.channel }}
+            limit: ${{ inputs.limit }}
+  - name: scan
+    description: Pull each extension, bundle it offline in the sandbox, and scan sources and bundles
+    dependsOn:
+      - job: catalog
+        condition:
+          type: succeeded
+    steps:
+      - name: scan-${{ self.ext.slug }}
+        forEach:
+          item: ext
+          in: ${{ data.latest("api-census", "catalog").attributes.extensions }}
+        concurrency: 4 # lower with SWAMP_MAX_CONCURRENT_STEPS
+        # Skip extensions already scanned at this version with this code tag.
+        # One behavior instance per extension: runs on one instance take turns
+        # on its lock, which would defeat `concurrency`.
+        guard: >-
+          ${{ !inputs.force
+          && data.latest(self.ext.instance, self.ext.slug).?attributes.?extensionVersion.orValue("") == self.ext.version
+          && data.latest(self.ext.instance, self.ext.slug).?attributes.?bunoCommit.orValue("")
+          == data.latest("api-census", "catalog").attributes.bunoCommit }}
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@buno/api-census"
+          behaviorName: ${{ self.ext.instance }}
+          methodName: check
+          inputs:
+            name: ${{ self.ext.name }}
+            version: ${{ self.ext.version }}
+            bunoCommit: ${{ data.latest("api-census", "catalog").attributes.bunoCommit }}
+            channel: ${{ inputs.channel }}
+            timeoutSeconds: ${{ inputs.timeoutSeconds }}
+  - name: summary
+    description: Rank members, gaps, builtins and packages over every recorded result for this code tag
+    dependsOn:
+      - job: scan
+        condition:
+          type: completed
+    steps:
+      - name: summarize
+        task:
+          type: behavior
+          behaviorType: "@buno/api-census"
+          behaviorName: api-census
+          methodName: summarize
+          inputs:
+            bunoCommit: ${{ data.latest("api-census", "catalog").attributes.bunoCommit }}
+  - name: cleanup
+    description: Remove anything killed steps left behind
+    dependsOn:
+      - job: summary
+        condition:
+          type: completed
+    steps:
+      - name: cleanup
+        task:
+          type: behavior
+          behaviorType: "@buno/api-census"
+          behaviorName: api-census
+          methodName: cleanup
+version: 1

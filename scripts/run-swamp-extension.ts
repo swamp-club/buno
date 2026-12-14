@@ -26,6 +26,7 @@ import { bunoVersion, installDenoGlobal, isBuno } from "../src/index.ts";
 import { removeBestEffort } from "./lib/fs_retry.ts";
 import {
   bundleAndLoadExtensions,
+  bundleEntries,
   type DiscoveredEntry,
   discoverFromPath,
   type DiscoveryProblem,
@@ -72,6 +73,9 @@ Options:
   --prepare-only          Pull, discover and install dependencies (and fetch http(s) modules), then stop:
                           no bundling or import, so no extension code runs (a later run on the same
                           --cache-dir and --remote-cache-dir is offline)
+  --bundle-only           Pull, discover and bundle (into <work-dir>/bundles), then stop: no bundle is
+                          imported, so no extension code runs (Bun macros aside); the report lists
+                          each entry's bundle in \`built\`
   --work-dir <dir>        Use <dir> as the working directory (pulled repo in <dir>/swamp-repo) and keep it
   --keep                  Keep the temporary working directory and print its path
   --json                  Emit structured JSON output
@@ -259,6 +263,7 @@ async function main(): Promise<number> {
         "trap-deno": { type: "boolean", default: false },
         keep: { type: "boolean", default: false },
         "prepare-only": { type: "boolean", default: false },
+        "bundle-only": { type: "boolean", default: false },
         "work-dir": { type: "string" },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
@@ -281,6 +286,7 @@ async function main(): Promise<number> {
   const workDir = typeof values["work-dir"] === "string" ? resolve(values["work-dir"]) : undefined;
   const keep = Boolean(values.keep) || workDir !== undefined;
   const prepareOnly = Boolean(values["prepare-only"]);
+  const bundleOnly = Boolean(values["bundle-only"]);
   const selfContained = Boolean(values["self-contained"]);
   const trapDeno = Boolean(values["trap-deno"]);
   const cacheDir = resolve(String(values["cache-dir"] ?? DEFAULT_CACHE_DIR));
@@ -388,6 +394,36 @@ async function main(): Promise<number> {
       process.env.PATH = trappedPath;
       bundleEnv = { PATH: trappedPath };
       log(`Deno trap active: ${trapDir}`);
+    }
+
+    if (bundleOnly) {
+      const result = await bundleEntries(entries, { cacheDir, remoteCacheDir, outDir, selfContained, env: bundleEnv });
+      const failures = [...discoveryFailures, ...result.failures];
+      Object.assign(report, {
+        bundleOnly: true,
+        workDir: tempDir,
+        entries: entries.length,
+        prepMs: Math.round(result.prepMs),
+        specifiers: result.specifiers,
+        built: result.built.map((b) => ({
+          extensionName: b.extensionName,
+          extensionVersion: b.extensionVersion,
+          kind: b.kind,
+          relLabel: b.relLabel,
+          entryPath: b.entryPath,
+          extensionDir: b.extensionDir,
+          filesDir: b.filesDir,
+          repoDir: b.repoDir,
+          bundlePath: b.bundlePath,
+          bundleBytes: b.bundleBytes,
+          buildMs: Math.round(b.buildMs),
+        })),
+        failures,
+      });
+      report.ok = failures.length === 0;
+      if (writeReport) await writeReport(safeStringify(report, 2));
+      else log(`\nBundled ${result.built.length}/${entries.length} entrypoint(s) into ${outDir} (${failures.length} failed).`);
+      return report.ok ? 0 : 1;
     }
 
     log(`\nDiscovered ${entries.length} entrypoint(s) across ${new Set(entries.map((e) => e.extensionName)).size} extension(s).`);

@@ -1,0 +1,112 @@
+id: 1b7b3ada-fe10-4ce9-8b16-62df9dc67794
+name: method-diff
+description: >-
+  Run every method of every model in every published registry extension
+  offline, in the sandbox, under Deno (Swamp's own bundle) and under Bun with
+  buno (that bundle and buno's own), with inputs generated from each method's
+  schema; record one result per extension with every method whose outcomes
+  differ, attributed to buno's runtime or its bundling, then total them.
+tags:
+  project: buno
+inputs:
+  properties:
+    channel:
+      type: string
+      enum: ["stable", "rc", "beta"]
+      default: stable
+      description: Registry channel to list and pull
+    limit:
+      type: integer
+      minimum: 1
+      default: 100000
+      description: Run only the first N extensions with models by name (for trial runs)
+    force:
+      type: boolean
+      default: false
+      description: >-
+        Re-run extensions that already have a result for the same extension
+        version and code tag
+    timeoutSeconds:
+      type: integer
+      minimum: 120
+      default: 900
+      description: Per-extension timeout; the sweep stops itself 30 s before it and reports what ran
+    methodTimeoutSeconds:
+      type: integer
+      minimum: 1
+      default: 20
+      description: Per-method timeout in each run
+jobs:
+  - name: catalog
+    description: List every published extension that has models
+    steps:
+      - name: list
+        task:
+          type: behavior
+          behaviorType: "@buno/method-diff"
+          behaviorName: method-diff
+          methodName: list
+          inputs:
+            channel: ${{ inputs.channel }}
+            limit: ${{ inputs.limit }}
+  - name: run
+    description: Run each extension's methods under Deno and under buno and compare
+    dependsOn:
+      - job: catalog
+        condition:
+          type: succeeded
+    steps:
+      - name: run-${{ self.ext.slug }}
+        forEach:
+          item: ext
+          in: ${{ data.latest("method-diff", "catalog").attributes.extensions }}
+        # Each step runs three children (Deno, buno on Swamp's bundle, buno on its own) at once.
+        concurrency: 2 # lower with SWAMP_MAX_CONCURRENT_STEPS
+        # Skip extensions already run at this version with this code tag.
+        guard: >-
+          ${{ !inputs.force
+          && data.latest(self.ext.instance, self.ext.slug).?attributes.?extensionVersion.orValue("") == self.ext.version
+          && data.latest(self.ext.instance, self.ext.slug).?attributes.?bunoCommit.orValue("")
+          == data.latest("method-diff", "catalog").attributes.bunoCommit }}
+        allowFailure: true
+        task:
+          type: behavior
+          behaviorType: "@buno/method-diff"
+          behaviorName: ${{ self.ext.instance }}
+          methodName: check
+          inputs:
+            name: ${{ self.ext.name }}
+            version: ${{ self.ext.version }}
+            bunoCommit: ${{ data.latest("method-diff", "catalog").attributes.bunoCommit }}
+            channel: ${{ inputs.channel }}
+            timeoutSeconds: ${{ inputs.timeoutSeconds }}
+            methodTimeoutSeconds: ${{ inputs.methodTimeoutSeconds }}
+  - name: summary
+    description: Total every recorded result for this code tag
+    dependsOn:
+      - job: run
+        condition:
+          type: completed
+    steps:
+      - name: summarize
+        task:
+          type: behavior
+          behaviorType: "@buno/method-diff"
+          behaviorName: method-diff
+          methodName: summarize
+          inputs:
+            bunoCommit: ${{ data.latest("method-diff", "catalog").attributes.bunoCommit }}
+  - name: cleanup
+    description: Remove anything killed steps left behind
+    dependsOn:
+      - job: summary
+        condition:
+          type: completed
+    steps:
+      - name: cleanup
+        task:
+          type: behavior
+          behaviorType: "@buno/method-diff"
+          behaviorName: method-diff
+          methodName: cleanup
+version: 1
