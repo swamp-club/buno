@@ -365,10 +365,14 @@ export async function methodDiff(target: string, options: MethodDiffOptions): Pr
         const jobPath = join(ctx.dir, `job-${attempt}.json`);
         writeFileSync(jobPath, JSON.stringify(job));
         const before = readLines(out).length;
+        const ownLimit = 60_000 + (subset.length - next) * (methodTimeoutMs + 2000);
         const run = await spawnLimited(childCommand(variant, jobPath, ctx.env), {
           cwd: REPO,
-          timeoutMs: Math.min(remaining, 60_000 + (subset.length - next) * (methodTimeoutMs + 2000)),
+          timeoutMs: Math.min(remaining, ownLimit),
         });
+        // Killed because the budget ran out, not because a method hung: the
+        // method it was in did not time out, and is left unrun.
+        const budgetKill = run.timedOut && remaining <= ownLimit;
         const lines = readLines(out).slice(before);
         let started: number | undefined;
         for (const l of lines) {
@@ -382,6 +386,10 @@ export async function methodDiff(target: string, options: MethodDiffOptions): Pr
           }
         }
         if (next >= subset.length) break;
+        if (budgetKill) {
+          report.truncated = true;
+          break;
+        }
         const cause = run.timedOut ? "timed out" : `exited ${run.code}`;
         if (started !== undefined) {
           // The child died, or hung, in the middle of this method: record it and go on after it.
@@ -432,7 +440,10 @@ export async function methodDiff(target: string, options: MethodDiffOptions): Pr
     // does not agree with itself, the method is nondeterministic (live system
     // data, crypto randomness, timing), not a buno difference.
     const firstPass = items.map((_, i) => judge(deno![i], bunPrebuilt![i], bunBuilt![i]));
-    const recheck = items.map((_, i) => i).filter((i) => firstPass[i]!.level !== "same" && deno![i] !== undefined);
+    // Every run that has bundles reached the method (the budget did not run out first).
+    const ranEverywhere = (i: number) =>
+      [deno, bunPrebuilt, bunBuilt].every((runs, k) => bundlesOf[VARIANTS[k]!].length === 0 || runs![i] !== undefined);
+    const recheck = items.map((_, i) => i).filter((i) => ranEverywhere(i) && firstPass[i]!.level !== "same" && deno![i] !== undefined);
     const again: (MethodOutcome | undefined)[] = new Array(items.length);
     if (recheck.length > 0 && deadline - Date.now() > 10_000) {
       const rerun = await runVariant("deno", recheck.map((i) => items[i]!), "deno-recheck");
@@ -443,7 +454,8 @@ export async function methodDiff(target: string, options: MethodDiffOptions): Pr
     for (let i = 0; i < items.length; i++) {
       const it = items[i]!;
       const runs: Record<Variant, MethodOutcome | undefined> = { deno: deno![i], "bun-prebuilt": bunPrebuilt![i], "bun-built": bunBuilt![i] };
-      if (!runs.deno && !runs["bun-prebuilt"] && !runs["bun-built"]) continue; // budget ran out
+      // The budget ran out before this method ran in every run: nothing to judge.
+      if (!ranEverywhere(i)) continue;
       let v: Verdict = firstPass[i]!;
       const self = again[i] ? compareOutcomes(runs.deno!, again[i]!) : undefined;
       if (v.level !== "same" && self && self.level !== "same") {
