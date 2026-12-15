@@ -146,8 +146,9 @@ function isIgnored(arg: string): boolean {
   const name = arg.split("=", 1)[0]!;
   if (IGNORED.has(name)) return true;
   if (IGNORED_PREFIXES.some((p) => name.startsWith(p))) return true;
-  // Short permission flags, alone or grouped (`-R`, `-RWN`, `-R=/tmp`).
-  return /^-[ARWNESIP]+$/.test(name);
+  // Short permission flags and `-q`, alone or grouped as Deno takes them
+  // (`-R`, `-RWN`, `-R=/tmp`, `-qA`).
+  return /^-[ARWNESIPq]+$/.test(name);
 }
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -240,8 +241,10 @@ export function translateDenoCli(
       continue;
     }
     if (isIgnored(arg)) {
-      // Deno 2.9's `--lock [<VALUE>]` also takes a separate file name.
-      if (arg === "--lock" && /\.lock$/.test(args[i + 1] ?? "")) i++;
+      // Deno 2.9's `--lock [<VALUE>]` also takes a separate file name: the
+      // next argument that is not a flag, whatever its name (`--lock a.json
+      // main.ts` runs main.ts, `--lock main.ts` has no script).
+      if (arg === "--lock" && i + 1 < args.length && !args[i + 1]!.startsWith("-")) i++;
       continue;
     }
     unsupported(sub, `the flag '${arg}'`);

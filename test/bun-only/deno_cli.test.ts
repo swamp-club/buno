@@ -85,6 +85,22 @@ describe("translateDenoCli", () => {
     expect(r).toEqual({ bunArgs: ours, script: { kind: "file", path: "/work/s.ts" }, scriptArgs: [], env: {} });
   });
 
+  test("--lock takes the next argument as its file whatever its name, as Deno does", () => {
+    expect(t(["run", "--lock", "lock.json", "s.ts", "a"])).toEqual({
+      bunArgs: ours,
+      script: { kind: "file", path: "/work/s.ts" },
+      scriptArgs: ["a"],
+      env: {},
+    });
+    expect(t(["run", "--lock", "-A", "s.ts"])!.script).toEqual({ kind: "file", path: "/work/s.ts" });
+    expect(notSupported(["run", "--lock", "s.ts"])).toContain("no script");
+  });
+
+  test("-q groups with the short permission flags, as Deno takes it", () => {
+    expect(t(["run", "-qA", "s.ts"])!.script).toEqual({ kind: "file", path: "/work/s.ts" });
+    expect(t(["run", "-Aq", "s.ts"])!.bunArgs).toEqual(ours);
+  });
+
   test("maps --config, --no-config, --env-file and --preload", () => {
     expect(t(["run", "-c", "cfg/deno.json", "s.ts"])!.env).toEqual({ BUNO_DENO_CONFIG: "/work/cfg/deno.json" });
     expect(t(["run", "--config=/abs/deno.jsonc", "s.ts"])!.env).toEqual({ BUNO_DENO_CONFIG: "/abs/deno.jsonc" });
