@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { validateManifest } from "../../conformance/manifest.ts";
-import { parseJUnit } from "../../scripts/lib/junit.ts";
+import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit } from "../../scripts/lib/junit.ts";
+import { mergeCases, readDenoCases } from "../../scripts/run-repo-tests.ts";
 import { testName, triageFile } from "../../scripts/lib/triage.ts";
 
 describe("parseJUnit", () => {
@@ -46,6 +50,261 @@ describe("parseJUnit", () => {
       ["a.test.ts", "last", "passed"],
     ]);
   });
+});
+
+// Trimmed from `deno test --reporter=tap --junit-path` (Deno 2.9.9) over
+// test/bun-only/fixtures/deno-origins.
+const TAP = `TAP version 14
+# ./bdd.fixture.ts
+ok 1 - top deno test
+# Subtest: outer
+    ok 1 - one
+    ok 2 - two
+    ok 3 - inner
+    1..3
+ok 2 - outer
+# ./helper_a.fixture.ts
+ok 3 - shared name
+# Subtest: a steps
+    ok 1 - s \\# 1
+    1..1
+ok 4 - a steps
+# ./helper_b.fixture.ts
+ok 5 - shared name
+ok 6 - shared name
+# ./same_root_a.fixture.ts
+# Subtest: same root
+    ok 1 - only in a
+    ok 2 - in both
+    1..2
+ok 7 - same root
+# ./same_root_b.fixture.ts
+# Subtest: same root
+    ok 1 - only in b
+    ok 2 - in both
+    1..2
+ok 8 - same root
+# ./steps.fixture.ts
+# Subtest: failing parent
+    not ok 1 - bad
+      ---
+      {"message":"ok 99 - not a step","severity":"fail"}
+      ...
+    ok 2 - ign # SKIP
+    1..2
+not ok 9 - failing parent
+  ---
+  {"message":"1 test step failed.","severity":"fail"}
+  ...
+ok 10 - has \\# hash, \\\\ backslash # SKIP
+1..10
+`;
+
+const XML = `<testsuites name="deno test">
+  <testsuite name="./bdd.fixture.ts">
+    <testcase name="top deno test" classname="./bdd.fixture.ts"></testcase>
+    <testcase name="outer" classname="./bdd.fixture.ts"></testcase>
+  </testsuite>
+  <testsuite name="ext:cli/40_test.js">
+    <testcase name="outer &gt; one" classname="ext:cli/40_test.js"></testcase>
+    <testcase name="same root &gt; only in a" classname="ext:cli/40_test.js"></testcase>
+    <testcase name="same root &gt; only in b" classname="ext:cli/40_test.js"></testcase>
+  </testsuite>
+  <testsuite name="./node_modules/@std/testing/_test_suite.ts">
+    <testcase name="outer &gt; inner" classname="./node_modules/@std/testing/_test_suite.ts"></testcase>
+    <testcase name="outer &gt; inner &gt; two" classname="./node_modules/@std/testing/_test_suite.ts"></testcase>
+    <testcase name="same root &gt; in both" classname="./node_modules/@std/testing/_test_suite.ts"></testcase>
+    <testcase name="same root &gt; in both" classname="./node_modules/@std/testing/_test_suite.ts"></testcase>
+  </testsuite>
+  <testsuite name="./_helper.ts">
+    <testcase name="shared name" classname="./_helper.ts"></testcase>
+    <testcase name="a steps" classname="./_helper.ts"></testcase>
+    <testcase name="a steps &gt; s # 1" classname="./_helper.ts"></testcase>
+    <testcase name="shared name" classname="./_helper.ts"></testcase>
+  </testsuite>
+  <testsuite name="./helper_b.fixture.ts">
+    <testcase name="shared name" classname="./helper_b.fixture.ts"></testcase>
+  </testsuite>
+  <testsuite name="./same_root_a.fixture.ts"><testcase name="same root" classname="./same_root_a.fixture.ts"></testcase></testsuite>
+  <testsuite name="./same_root_b.fixture.ts"><testcase name="same root" classname="./same_root_b.fixture.ts"></testcase></testsuite>
+  <testsuite name="./steps.fixture.ts">
+    <testcase name="failing parent" classname="./steps.fixture.ts"><failure message="1 test step failed">x</failure></testcase>
+    <testcase name="failing parent &gt; bad" classname="./steps.fixture.ts"><failure message="Uncaught Error: boom">x</failure></testcase>
+  </testsuite>
+</testsuites>`;
+
+const FIXTURE_FILES = new Set([
+  "bdd.fixture.ts",
+  "helper_a.fixture.ts",
+  "helper_b.fixture.ts",
+  "same_root_a.fixture.ts",
+  "same_root_b.fixture.ts",
+  "steps.fixture.ts",
+]);
+const keyed = (cases: JUnitCase[]) => cases.map((c) => `${c.file} :: ${c.name}`);
+const inSet = (m: string) => FIXTURE_FILES.has(m.replace(/^\.\//, ""));
+const origins = () => parseDenoTap(TAP, inSet).map((t) => ({ ...t, origin: t.origin.replace(/^\.\//, "") }));
+
+describe("parseDenoTap", () => {
+  test("reads each top-level test with its test file, outcome and steps", () => {
+    const step = (name: string, outcome: JUnitOutcome = "passed") => ({ name, outcome });
+    expect(parseDenoTap(TAP, inSet)).toEqual([
+      { origin: "./bdd.fixture.ts", name: "top deno test", outcome: "passed", steps: [] },
+      { origin: "./bdd.fixture.ts", name: "outer", outcome: "passed", steps: [step("one"), step("two"), step("inner")] },
+      { origin: "./helper_a.fixture.ts", name: "shared name", outcome: "passed", steps: [] },
+      { origin: "./helper_a.fixture.ts", name: "a steps", outcome: "passed", steps: [step("s # 1")] },
+      { origin: "./helper_b.fixture.ts", name: "shared name", outcome: "passed", steps: [] },
+      { origin: "./helper_b.fixture.ts", name: "shared name", outcome: "passed", steps: [] },
+      { origin: "./same_root_a.fixture.ts", name: "same root", outcome: "passed", steps: [step("only in a"), step("in both")] },
+      { origin: "./same_root_b.fixture.ts", name: "same root", outcome: "passed", steps: [step("only in b"), step("in both")] },
+      {
+        origin: "./steps.fixture.ts",
+        name: "failing parent",
+        outcome: "failed",
+        steps: [step("bad", "failed"), step("ign", "skipped")],
+      },
+      { origin: "./steps.fixture.ts", name: "has # hash, \\ backslash", outcome: "skipped", steps: [] },
+    ]);
+  });
+
+  test("ignores comments that are not test files and results out of sequence", () => {
+    const tap = "TAP version 14\n# ./a_test.ts\nok 1 - a\n# not a module\nok 7 - stray\nok 2 - b\n";
+    expect(parseDenoTap(tap, (m) => m === "./a_test.ts").map((t) => [t.origin, t.name])).toEqual([
+      ["./a_test.ts", "a"],
+      ["./a_test.ts", "b"],
+    ]);
+  });
+});
+
+describe("assignDenoOrigins", () => {
+  test("files steps and helper-registered tests under the test file they ran for", () => {
+    const cases = parseJUnit(XML, "classname");
+    expect(keyed(assignDenoOrigins(cases, origins(), FIXTURE_FILES))).toEqual([
+      "bdd.fixture.ts :: top deno test",
+      "bdd.fixture.ts :: outer",
+      "bdd.fixture.ts :: outer > one",
+      "same_root_a.fixture.ts :: same root > only in a",
+      "same_root_b.fixture.ts :: same root > only in b",
+      "bdd.fixture.ts :: outer > inner",
+      "bdd.fixture.ts :: outer > inner > two",
+      "same_root_a.fixture.ts :: same root > in both",
+      "same_root_b.fixture.ts :: same root > in both",
+      // helper_b's own "shared name" is claimed first, so the helper's second copy is helper_b's other one.
+      "helper_a.fixture.ts :: shared name",
+      "helper_a.fixture.ts :: a steps",
+      "helper_a.fixture.ts :: a steps > s # 1",
+      "helper_b.fixture.ts :: shared name",
+      "helper_b.fixture.ts :: shared name",
+      "same_root_a.fixture.ts :: same root",
+      "same_root_b.fixture.ts :: same root",
+      "steps.fixture.ts :: failing parent",
+      "steps.fixture.ts :: failing parent > bad",
+    ]);
+  });
+
+  test("tells runs of one name apart by outcome and step path, not JUnit order across suites", () => {
+    const place = (tap: string, cases: [string, string, JUnitOutcome][], files: string[]) =>
+      assignDenoOrigins(
+        cases.map(([file, name, outcome]) => ({ file, name, outcome })),
+        parseDenoTap(`TAP version 14\n${tap}`).map((t) => ({ ...t, origin: t.origin.replace(/^\.\//, "") })),
+        new Set(files),
+      ).map((c) => `${c.file} :: ${c.name} :: ${c.outcome}`);
+
+    // b: describe("api") { it("setup"); it("works") }; c: describe("api") { it("works") }, failing.
+    // c's "works" is its describe's first step (ext:cli), b's is not (_test_suite).
+    const firstStep = "# ./b.ts\n# Subtest: api\n    ok 1 - setup\n    ok 2 - works\n    1..2\nok 1 - api\n" +
+      "# ./c.ts\n# Subtest: api\n    not ok 1 - works\n    1..1\nnot ok 2 - api\n";
+    expect(place(firstStep, [
+      ["b.ts", "api", "passed"],
+      ["ext:cli/40_test.js", "api > setup", "passed"],
+      ["ext:cli/40_test.js", "api > works", "failed"],
+      ["_test_suite.ts", "api > works", "passed"],
+      ["c.ts", "api", "failed"],
+    ], ["b.ts", "c.ts"])).toEqual([
+      "b.ts :: api :: passed",
+      "b.ts :: api > setup :: passed",
+      "c.ts :: api > works :: failed",
+      "b.ts :: api > works :: passed",
+      "c.ts :: api :: failed",
+    ]);
+
+    // b: describe("api") { it("works") }; c: describe("api") { describe("v2") { it("works") } }.
+    const nested = "# ./b.ts\n# Subtest: api\n    ok 1 - works\n    1..1\nok 1 - api\n" +
+      "# ./c.ts\n# Subtest: api\n    ok 1 - works\n    ok 2 - v2\n    1..2\nok 2 - api\n";
+    expect(place(nested, [
+      ["_test_suite.ts", "api > v2 > works", "passed"],
+      ["ext:cli/40_test.js", "api > works", "passed"],
+      ["ext:cli/40_test.js", "api > v2", "passed"],
+    ], ["b.ts", "c.ts"])).toEqual([
+      "c.ts :: api > v2 > works :: passed",
+      "b.ts :: api > works :: passed",
+      "c.ts :: api > v2 :: passed",
+    ]);
+
+    // a: h1(["y"]), h2(["x"]) (failing); b: h1(["x"]). JUnit lists h1's cases (y, then b's x) before h2's.
+    const helpers = "# ./a.ts\nok 1 - y\nnot ok 2 - x\n# ./b.ts\nok 3 - x\n";
+    expect(place(helpers, [
+      ["_h1.ts", "y", "passed"],
+      ["_h1.ts", "x", "passed"],
+      ["_h2.ts", "x", "failed"],
+    ], ["a.ts", "b.ts"])).toEqual([
+      "a.ts :: y :: passed",
+      "b.ts :: x :: passed",
+      "a.ts :: x :: failed",
+    ]);
+  });
+
+  test("keeps cases it cannot place, and every case without TAP", () => {
+    const cases: JUnitCase[] = [
+      { file: "ext:cli/40_test.js", name: "unknown > step", outcome: "passed" },
+      { file: "_helper.ts", name: "never in tap", outcome: "passed" },
+      { file: "ext:cli/40_test.js", name: "same root > in neither", outcome: "passed" },
+    ];
+    expect(assignDenoOrigins(cases, origins(), FIXTURE_FILES)).toEqual(cases);
+    expect(assignDenoOrigins(cases, [], FIXTURE_FILES)).toBe(cases);
+  });
+});
+
+const hasDeno = Bun.which("deno") !== null;
+const repo = resolve(import.meta.dir, "../..");
+const originsDir = join(import.meta.dir, "fixtures", "deno-origins");
+
+describe.skipIf(!hasDeno)("Deno cases from the repo-tests harness", () => {
+  test("pair with buno's by test file: BDD steps, helper-registered tests", () => {
+    const work = mkdtempSync(join(tmpdir(), "buno-origins-"));
+    try {
+      const rel = [...FIXTURE_FILES].map((f) => `./${f}`);
+      const env = { ...process.env, NO_COLOR: "1" };
+      const denoXml = join(work, "deno.xml");
+      const d = Bun.spawnSync(["deno", "test", "-A", "--no-check", "--reporter=tap", `--junit-path=${denoXml}`, ...rel], {
+        cwd: originsDir,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const deno = readDenoCases(denoXml, d.stdout.toString(), originsDir, FIXTURE_FILES) ?? [];
+      const perFile = (file: string) => deno.filter((c) => c.file === file).length;
+      expect(deno.every((c) => FIXTURE_FILES.has(c.file))).toBe(true);
+      expect(perFile("bdd.fixture.ts")).toBe(6);
+      expect(perFile("helper_a.fixture.ts")).toBe(3);
+      expect(perFile("helper_b.fixture.ts")).toBe(4);
+      expect(perFile("same_root_a.fixture.ts")).toBe(3);
+      expect(perFile("same_root_b.fixture.ts")).toBe(3);
+      expect(perFile("steps.fixture.ts")).toBe(8);
+
+      const bunXml = join(work, "buno.xml");
+      Bun.spawnSync(
+        [process.execPath, "test", "--isolate", "--preload", join(repo, "src/polyfill.ts"), "--reporter=junit", `--reporter-outfile=${bunXml}`, ...rel],
+        { cwd: originsDir, env, stdout: "pipe", stderr: "pipe" },
+      );
+      const buno = parseJUnit(readFileSync(bunXml, "utf8"), "file");
+      // buno does not report steps yet (agenda item 80): every top-level test pairs.
+      const unpaired = mergeCases(deno, buno).filter((t) => t.deno === null || (t.buno === null && !t.name.includes(" > ")));
+      expect(unpaired).toEqual([]);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("triage", () => {

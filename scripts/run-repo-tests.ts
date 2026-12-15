@@ -14,15 +14,19 @@
  *    dependencies (both runtimes then see the same node_modules),
  *    `deno install --entrypoint` of the test files into a shared Deno cache,
  *    and `prepareExtensionDeps()` into a buno cache of its own.
- * 4. Per group, the repository's code: `deno test -A --no-check --cached-only`
- *    and the buno run, each with a JUnit report, inside a bubblewrap sandbox
- *    (scripts/lib/sandbox.ts): no home directory, a cleared environment, the
- *    clone writable and the shared Deno cache as a throwaway overlay. Both
- *    runs have network, as Deno has by default: buno fetches the tests'
- *    http(s) imports into a remote cache of its own, which Deno has already
- *    cached in step 3. `--no-sandbox` runs them directly.
+ * 4. Per group, the repository's code: `deno test -A --no-check --cached-only
+ *    --reporter=tap` and the buno run, each with a JUnit report, inside a
+ *    bubblewrap sandbox (scripts/lib/sandbox.ts): no home directory, a
+ *    cleared environment, the clone writable and the shared Deno cache as a
+ *    throwaway overlay. Both runs have network, as Deno has by default: buno
+ *    fetches the tests' http(s) imports into a remote cache of its own, which
+ *    Deno has already cached in step 3. `--no-sandbox` runs them directly.
  * 5. Compares the two JUnit reports per test (file + name), and lists every
- *    test with its outcome under each runtime (`tests`).
+ *    test with its outcome under each runtime (`tests`). Deno's JUnit files a
+ *    test under the module that called `Deno.test` or `t.step` (a helper
+ *    module, `@std/testing`'s BDD suite, `ext:cli/40_test.js`); its TAP output
+ *    names the test file each test ran for, and the case is filed under that
+ *    (`assignDenoOrigins`), as buno files it.
  *
  * Usage:
  *   bun scripts/run-repo-tests.ts <repo-url> [--deno <path>] [--group-timeout <s>] [--no-sandbox] [--keep] [--json]
@@ -34,7 +38,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { prepareExtensionDeps } from "../src/imports/mod.ts";
 import { removeBestEffort } from "./lib/fs_retry.ts";
-import { type JUnitCase, type JUnitOutcome, parseJUnit } from "./lib/junit.ts";
+import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit } from "./lib/junit.ts";
 import { bwrapAvailable, sandboxCommand } from "./lib/sandbox.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -133,7 +137,7 @@ const log = (msg: string) => process.stderr.write(`${msg}\n`);
 async function exec(
   cmd: string[],
   opts: { cwd: string; env?: Record<string, string>; timeoutMs?: number },
-): Promise<{ code: number | null; out: string; timedOut: boolean }> {
+): Promise<{ code: number | null; out: string; stdout: string; timedOut: boolean }> {
   const proc = Bun.spawn({
     cmd,
     cwd: opts.cwd,
@@ -146,7 +150,7 @@ async function exec(
   });
   const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   const code = await proc.exited;
-  return { code: proc.signalCode ? null : code, out: `${stdout}\n${stderr}`, timedOut: proc.signalCode === "SIGKILL" };
+  return { code: proc.signalCode ? null : code, out: `${stdout}\n${stderr}`, stdout, timedOut: proc.signalCode === "SIGKILL" };
 }
 
 /** Test files under `root`, skipping node_modules and dot-directories. */
@@ -194,6 +198,17 @@ function relFile(file: string, dir: string): string {
 function readCases(xml: string, fileAttr: "classname" | "file", dir: string): JUnitCase[] | undefined {
   if (!existsSync(xml) || statSync(xml).size === 0) return undefined;
   return parseJUnit(readFileSync(xml, "utf8"), fileAttr).map((c) => ({ ...c, file: relFile(c.file, dir) }));
+}
+
+/**
+ * Deno's cases, each filed under the test file it ran for: `tap` is the run's
+ * `--reporter=tap` output, `testFiles` the group's test files relative to `dir`.
+ */
+export function readDenoCases(xml: string, tap: string, dir: string, testFiles: ReadonlySet<string>): JUnitCase[] | undefined {
+  const cases = readCases(xml, "classname", dir);
+  if (!cases) return undefined;
+  const origins = parseDenoTap(tap, (m) => testFiles.has(relFile(m, dir))).map((t) => ({ ...t, origin: relFile(t.origin, dir) }));
+  return assignDenoOrigins(cases, origins, testFiles);
 }
 
 function summarize(cases: JUnitCase[] | undefined, r: { code: number | null; out: string; timedOut: boolean }): RunSummary {
@@ -311,10 +326,10 @@ async function runGroup(
       : cmd;
   const denoXml = join(work, `deno-${index}.xml`);
   const d = await exec(
-    inSandbox([deno, "test", "-A", "--no-check", "--cached-only", `--junit-path=${denoXml}`, ...rel], denoEnv),
+    inSandbox([deno, "test", "-A", "--no-check", "--cached-only", "--reporter=tap", `--junit-path=${denoXml}`, ...rel], denoEnv),
     { cwd: dir, env: denoEnv, timeoutMs },
   );
-  const denoCases = readCases(denoXml, "classname", dir);
+  const denoCases = readDenoCases(denoXml, d.stdout, dir, new Set(rel.map((f) => relFile(f, dir))));
 
   // A remote cache turns buno's http(s) imports on (they are opt-in).
   const bunoEnv = { BUNO_IMPORTS_CACHE_DIR: cacheDir, BUNO_REMOTE_CACHE_DIR: join(work, `buno-remote-${index}`) };
