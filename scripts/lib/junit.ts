@@ -79,6 +79,31 @@ export function parseJUnit(xml: string, fileAttr: "classname" | "file"): JUnitCa
   return cases;
 }
 
+/**
+ * Reads buno's `BUNO_STEP_REPORT` file (src/test.ts): one JSON line per
+ * `t.step` case, `{file, name, outcome, message?}`, in the form Deno's JUnit
+ * report gives step cases. `file` is the test file's URL. Lines that are not
+ * such a record (a write cut short by a killed run) are skipped.
+ */
+export function parseStepReport(text: string): JUnitCase[] {
+  const cases: JUnitCase[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let r: Record<string, unknown>;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof r !== "object" || r === null) continue;
+    const { file, name, outcome, message } = r;
+    if (typeof file !== "string" || typeof name !== "string") continue;
+    if (outcome !== "passed" && outcome !== "failed" && outcome !== "skipped") continue;
+    cases.push({ file: normalizeFile(file), name, outcome, message: typeof message === "string" ? message : undefined });
+  }
+  return cases;
+}
+
 /** A step of a `deno test --reporter=tap` test: its own name (not the full `a > b` path) and outcome. */
 export interface DenoTapStep {
   name: string;

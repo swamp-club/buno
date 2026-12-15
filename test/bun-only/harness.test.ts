@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { validateManifest } from "../../conformance/manifest.ts";
-import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit } from "../../scripts/lib/junit.ts";
-import { mergeCases, readDenoCases } from "../../scripts/run-repo-tests.ts";
+import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit, parseStepReport } from "../../scripts/lib/junit.ts";
+import { mergeCases, readBunoCases, readDenoCases } from "../../scripts/run-repo-tests.ts";
 import { testName, triageFile } from "../../scripts/lib/triage.ts";
 
 describe("parseJUnit", () => {
@@ -265,12 +265,58 @@ describe("assignDenoOrigins", () => {
   });
 });
 
+describe("buno's step report", () => {
+  test("parseStepReport reads records and skips anything else", () => {
+    const text = [
+      JSON.stringify({ file: "file:///r/a_test.ts", name: "t > s", outcome: "passed" }),
+      JSON.stringify({ file: "file:///r/a_test.ts", name: "t > bad", outcome: "failed", message: "Uncaught Error: x" }),
+      JSON.stringify({ file: "file:///r/a_test.ts", name: "t > ign", outcome: "skipped" }),
+      JSON.stringify({ file: "file:///r/a_test.ts", name: "t > odd", outcome: "running" }),
+      "null",
+      '{"file":"file:///r/a_test.ts","name":"t > cut',
+    ].join("\n");
+    expect(parseStepReport(text)).toEqual([
+      { file: "file:///r/a_test.ts", name: "t > s", outcome: "passed", message: undefined },
+      { file: "file:///r/a_test.ts", name: "t > bad", outcome: "failed", message: "Uncaught Error: x" },
+      { file: "file:///r/a_test.ts", name: "t > ign", outcome: "skipped", message: undefined },
+    ]);
+  });
+
+  test("readBunoCases appends the group's step cases to the JUnit cases", () => {
+    const work = mkdtempSync(join(tmpdir(), "buno-steps-"));
+    try {
+      const xml = join(work, "buno.xml");
+      writeFileSync(xml, `<testsuites><testsuite name="a_test.ts" file="a_test.ts"><testcase name="t" file="a_test.ts" /></testsuite></testsuites>`);
+      const steps = join(work, "steps.jsonl");
+      // By real path, as buno writes them (Bun.main).
+      const record = (file: string, name: string) => JSON.stringify({ file: `file://${join(realpathSync(work), file)}`, name, outcome: "passed" });
+      // A nested `deno test` child writes records for its own files: dropped.
+      writeFileSync(steps, `${record("a_test.ts", "t > s")}\n${record("child/x_test.ts", "x > s")}\n`);
+      const files = new Set(["a_test.ts"]);
+      expect(readBunoCases(xml, steps, work, files)?.map((c) => `${c.file} :: ${c.name}`)).toEqual(["a_test.ts :: t", "a_test.ts :: t > s"]);
+      expect(readBunoCases(xml, join(work, "none.jsonl"), work, files)?.length).toBe(1);
+      expect(readBunoCases(join(work, "none.xml"), steps, work, files)).toBeUndefined();
+      // The records name the real path (Bun.main): a group directory reached
+      // through a symlink (macOS's /var) still matches them.
+      const link = `${work}-link`;
+      symlinkSync(work, link);
+      try {
+        expect(readBunoCases(join(link, "buno.xml"), join(link, "steps.jsonl"), link, files)?.map((c) => c.name)).toEqual(["t", "t > s"]);
+      } finally {
+        rmSync(link, { force: true });
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
 const hasDeno = Bun.which("deno") !== null;
 const repo = resolve(import.meta.dir, "../..");
 const originsDir = join(import.meta.dir, "fixtures", "deno-origins");
 
 describe.skipIf(!hasDeno)("Deno cases from the repo-tests harness", () => {
-  test("pair with buno's by test file: BDD steps, helper-registered tests", () => {
+  test("pair with buno's by test file and outcome: BDD steps, t.step, helper-registered tests", () => {
     const work = mkdtempSync(join(tmpdir(), "buno-origins-"));
     try {
       const rel = [...FIXTURE_FILES].map((f) => `./${f}`);
@@ -293,14 +339,19 @@ describe.skipIf(!hasDeno)("Deno cases from the repo-tests harness", () => {
       expect(perFile("steps.fixture.ts")).toBe(8);
 
       const bunXml = join(work, "buno.xml");
+      const bunSteps = join(work, "buno-steps.jsonl");
       Bun.spawnSync(
         [process.execPath, "test", "--isolate", "--preload", join(repo, "src/polyfill.ts"), "--reporter=junit", `--reporter-outfile=${bunXml}`, ...rel],
-        { cwd: originsDir, env, stdout: "pipe", stderr: "pipe" },
+        { cwd: originsDir, env: { ...env, BUNO_STEP_REPORT: bunSteps }, stdout: "pipe", stderr: "pipe" },
       );
-      const buno = parseJUnit(readFileSync(bunXml, "utf8"), "file");
-      // buno does not report steps yet (agenda item 80): every top-level test pairs.
-      const unpaired = mergeCases(deno, buno).filter((t) => t.deno === null || (t.buno === null && !t.name.includes(" > ")));
-      expect(unpaired).toEqual([]);
+      const buno = readBunoCases(bunXml, bunSteps, originsDir, FIXTURE_FILES) ?? [];
+      // Every case pairs, with the same outcome.
+      const differ = mergeCases(deno, buno).filter((t) => t.deno !== t.buno);
+      expect(differ).toEqual([]);
+      // Step failures carry Deno's message.
+      const message = (cases: JUnitCase[], name: string) => cases.find((c) => c.name === name)?.message;
+      expect(message(buno, "failing parent > bad")).toBe(message(deno, "failing parent > bad"));
+      expect(message(buno, "failing parent > bad")).toBe("Uncaught Error: boom");
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

@@ -31,6 +31,14 @@
  * - `bun:test` cannot register a test from inside a running test, so
  *   `t.step()` runs the step inline and resolves to `boolean`. A failed or
  *   incomplete step fails the parent with Deno's messages.
+ * - Bun's reporters list only the top-level test. With `BUNO_STEP_REPORT`
+ *   set to a file path, every step of every attempt is appended to it as a
+ *   JSON line `{file, name, outcome, message?}` in the form Deno's JUnit
+ *   report gives step cases: `name` is `test > step > leaf`, `outcome`
+ *   `passed`/`failed`/`skipped` (ignored), `message` Deno's failure overview
+ *   (`Uncaught Error: x`, `1 test step failed`), in the order the steps
+ *   started (a step still running when its attempt timed out is appended
+ *   when it ends). A test harness merges these with Bun's JUnit cases.
  * - `sanitizeOps`, `sanitizeResources`, `sanitizeExit`, `permissions`, and
  *   `Deno.test.sanitizer()` are validated as Deno does and otherwise ignored.
  * - `Deno.bench` is a no-op unless the opt-in bench runner
@@ -38,7 +46,9 @@
  *   outside `deno bench`.
  */
 
+import { appendFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "./inspect.ts";
 
@@ -400,6 +410,84 @@ interface StepState {
   completed: boolean;
   failed: boolean;
   children: StepState[];
+  /** This step's record in the step report (steps only, when reporting). */
+  record?: StepRecord;
+  /** The current attempt's step report buffer (when reporting). */
+  report?: StepRecord[];
+}
+
+/** A step case, as Deno's JUnit report gives it: one line of `BUNO_STEP_REPORT`. */
+interface StepRecord {
+  file: string;
+  name: string;
+  /** Unset while the step runs. */
+  outcome?: "passed" | "failed" | "skipped";
+  message?: string;
+  /** Set once the record has been appended to the file. */
+  written?: boolean;
+}
+
+/**
+ * The step report file (absolute, so a test that changes the working
+ * directory does not move it), and the functions that write it, taken at
+ * load: a test may change the environment or replace `node:fs` or `JSON`
+ * functions.
+ */
+const stepReportPath = process.env.BUNO_STEP_REPORT ? resolvePath(process.env.BUNO_STEP_REPORT) : undefined;
+const appendStepReport = appendFileSync;
+const stringify = JSON.stringify;
+let stepReportFailed = false;
+/** Attempt buffers already flushed: a record that settles later is appended on its own. */
+const flushedReports = new WeakSet<StepRecord[]>();
+
+/**
+ * Appends an attempt's finished step records not yet written. A step still
+ * running (the attempt timed out) has no outcome yet: it is appended when it
+ * ends, as Deno's report lists it with the outcome it ends with.
+ */
+function flushStepReport(records: StepRecord[] | undefined): void {
+  if (!stepReportPath || !records || stepReportFailed) return;
+  flushedReports.add(records);
+  let lines = "";
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i]!;
+    if (r.outcome === undefined || r.written) continue;
+    r.written = true;
+    lines += stringify(r.message === undefined
+      ? { file: r.file, name: r.name, outcome: r.outcome }
+      : { file: r.file, name: r.name, outcome: r.outcome, message: r.message }) + "\n";
+  }
+  if (!lines) return;
+  try {
+    appendStepReport(stepReportPath, lines);
+  } catch (err) {
+    // The tests still run; the harness sees only top-level results.
+    stepReportFailed = true;
+    process.stderr.write(`buno: cannot write BUNO_STEP_REPORT ${stepReportPath}: ${err}\n`);
+  }
+}
+
+/**
+ * Deno fails a step left running when its parent finishes with "Didn't
+ * complete before parent", and so every step still running below it; the
+ * step's own outcome, when it ends, no longer counts.
+ */
+function settleChildRecords(state: StepState): void {
+  // Index loop: a test may have replaced the array iterator (see callHooks).
+  for (let i = 0; i < state.children.length; i++) {
+    const c = state.children[i]!;
+    if (c.completed) continue;
+    if (c.record && c.record.outcome === undefined) {
+      c.record.outcome = "failed";
+      c.record.message = "Didn't complete before parent";
+    }
+    settleChildRecords(c);
+  }
+}
+
+/** Appends `report`'s records that settled after the attempt was flushed (a timed-out attempt's). */
+function flushLateRecords(report: StepRecord[] | undefined): void {
+  if (report && flushedReports.has(report)) flushStepReport(report);
 }
 
 function createContext(
@@ -445,13 +533,21 @@ function createContext(
         throw new TypeError("Expected a test definition or name and function");
       }
 
-      const child: StepState = { completed: false, failed: false, children: [] };
+      const child: StepState = { completed: false, failed: false, children: [], report: state.report };
+      const stepName = escapeName(def.name);
+      if (state.report) {
+        child.record = { file: origin, name: `${junitName(ctx as TestContext)} > ${stepName}` };
+        state.report.push(child.record);
+      }
       state.children.push(child);
       if (def.ignore) {
         child.completed = true;
+        if (child.record) child.record.outcome = "skipped";
+        flushLateRecords(child.report);
         return false;
       }
-      const childCtx = createContext(escapeName(def.name), origin, ctx, child);
+      const childCtx = createContext(stepName, origin, ctx, child);
+      let failure: unknown;
       try {
         // No receiver: Deno calls the step function with `this` undefined.
         const fn = def.fn;
@@ -459,9 +555,16 @@ function createContext(
         assertStepsSettled(child);
       } catch (err) {
         child.failed = true;
+        failure = err;
         reportStepFailure(childCtx, err);
       } finally {
+        settleChildRecords(child);
+        if (child.record && child.record.outcome === undefined) {
+          child.record.outcome = child.failed ? "failed" : "passed";
+          if (child.failed) child.record.message = failureOverview(failure);
+        }
         child.completed = true;
+        flushLateRecords(child.report);
       }
       return !child.failed;
     },
@@ -506,23 +609,40 @@ function fullName(ctx: TestContext): string {
   return ctx.parent ? `${fullName(ctx.parent)} ... ${ctx.name}` : ctx.name;
 }
 
+/** The name Deno's JUnit report gives a step: `test > step > leaf`. */
+function junitName(ctx: TestContext): string {
+  return ctx.parent ? `${junitName(ctx.parent)} > ${ctx.name}` : ctx.name;
+}
+
 function reportStepFailure(ctx: TestContext, err: unknown): void {
   const detail = err instanceof Error ? (err.stack ?? String(err)) : String(err);
   console.error(`${fullName(ctx)} ... FAILED\n${detail}`);
 }
 
+/**
+ * Deno's failure overviews (`TestFailure::overview`) for the errors this
+ * bridge makes, where it is not `Uncaught <error>`.
+ */
+const overviews = new WeakMap<object, string>();
+
+function stepsError(message: string, overview: string): Error {
+  const error = new Error(message);
+  overviews.set(error, overview);
+  return error;
+}
+
 /** Throws Deno's parent-failure error if a step is still running or failed. */
 function assertStepsSettled(state: StepState): void {
   if (state.children.some((c) => !c.completed)) {
-    throw new Error(
+    throw stepsError(
       "Completed while steps were still running. Ensure all steps are awaited with `await t.step(...)`.",
+      "Completed while steps were still running",
     );
   }
   const failed = state.children.filter((c) => c.failed).length;
   if (failed > 0) {
-    throw new Error(
-      failed === 1 ? "1 test step failed." : `${failed} test steps failed.`,
-    );
+    const overview = failed === 1 ? "1 test step failed" : `${failed} test steps failed`;
+    throw stepsError(`${overview}.`, overview);
   }
 }
 
@@ -560,13 +680,18 @@ function register(
   const attempt = async () => {
     state.children = [];
     state.completed = false;
+    // A new buffer per attempt: a step an earlier, timed-out attempt left
+    // running keeps writing to its own.
+    const report = state.report = stepReportPath ? [] : undefined;
     try {
       // No receiver: Deno calls the test function with `this` undefined.
       const fn = normalized.fn;
       await fn(ctx);
       assertStepsSettled(state);
     } finally {
+      settleChildRecords(state);
       state.completed = true;
+      flushLateRecords(report);
     }
   };
 
@@ -590,6 +715,8 @@ function register(
         } catch (error) {
           failure = { error };
         }
+        // Deno's JUnit report lists the steps of every attempt and repetition.
+        flushStepReport(state.report);
         const afterEachFailure = await callHooks(file.afterEach, true);
         if (!failure) {
           if (afterEachFailure) throw afterEachFailure.error;
@@ -654,24 +781,34 @@ function withTimeout(start: () => Promise<void>, ms: number | undefined): Promis
 }
 
 /**
- * Deno's reporter line for a failed attempt that will be retried:
- * `(Uncaught Error: x)`, `(Uncaught "thrown value")`, `(Timed out after Nms)`.
+ * Deno's one-line description of a failure (`TestFailure::overview`), as its
+ * retry lines and JUnit `message` attributes give it: `Uncaught Error: x`,
+ * `Uncaught "thrown value"`, `Timed out after Nms`, `1 test step failed`.
  */
-function reportRetry(name: string, attempt: number, error: unknown): void {
-  let message: string;
-  const timedOut = typeof error === "object" && error !== null ? timeouts.get(error) : undefined;
-  if (timedOut !== undefined) {
-    message = `Timed out after ${timedOut}ms`;
-  } else if (error instanceof Error) {
-    message = `Uncaught ${error.name}: ${error.message}`;
-  } else {
-    try {
-      message = `Uncaught ${inspect(error)}`;
-    } catch {
-      message = "Uncaught";
-    }
+function failureOverview(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    const timedOut = timeouts.get(error);
+    if (timedOut !== undefined) return `Timed out after ${timedOut}ms`;
+    const overview = overviews.get(error);
+    if (overview !== undefined) return overview;
   }
-  process.stderr.write(`${name} ... retrying (attempt ${attempt} failed) (${message})\n`);
+  if (error instanceof Error) {
+    // As V8 words it (Error.prototype.toString): no `: ` when either part is empty.
+    const name = String(error.name ?? "");
+    const message = String(error.message ?? "");
+    const text = name && message ? `${name}: ${message}` : name || message;
+    return text ? `Uncaught ${text}` : "Uncaught";
+  }
+  try {
+    return `Uncaught ${inspect(error)}`;
+  } catch {
+    return "Uncaught";
+  }
+}
+
+/** Deno's reporter line for a failed attempt that will be retried. */
+function reportRetry(name: string, attempt: number, error: unknown): void {
+  process.stderr.write(`${name} ... retrying (attempt ${attempt} failed) (${failureOverview(error)})\n`);
 }
 
 /**

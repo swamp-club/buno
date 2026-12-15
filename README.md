@@ -135,6 +135,7 @@ cache directory. Configure the preload via environment variables:
 | `BUNO_IMPORTS_CACHE_DIR` | Cache directory created by `prepareExtensionDeps()` / `buno prepare`              |
 | `BUNO_REMOTE_CACHE_DIR`  | On-disk cache directory for `http(s)://` modules (default: OS cache `buno/remote`) |
 | `BUNO_ALLOW_REMOTE`      | Unset or `1`/`true` fetches remote modules, `cache-only` for offline use, `0`/`false` off |
+| `BUNO_STEP_REPORT`       | File to append each `t.step` result to, one JSON line in Deno's JUnit form (`test > step`), for test harnesses |
 
 #### Syncing a dual-runtime project (`buno sync`)
 

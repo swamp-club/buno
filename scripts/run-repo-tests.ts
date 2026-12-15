@@ -26,19 +26,21 @@
  *    test under the module that called `Deno.test` or `t.step` (a helper
  *    module, `@std/testing`'s BDD suite, `ext:cli/40_test.js`); its TAP output
  *    names the test file each test ran for, and the case is filed under that
- *    (`assignDenoOrigins`), as buno files it.
+ *    (`assignDenoOrigins`), as buno files it. Bun's JUnit lists only
+ *    top-level tests; buno writes each `t.step` case (BDD `describe`/`it`
+ *    included) to a `BUNO_STEP_REPORT` file, merged into buno's cases.
  *
  * Usage:
  *   bun scripts/run-repo-tests.ts <repo-url> [--deno <path>] [--group-timeout <s>] [--no-sandbox] [--keep] [--json]
  */
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { prepareExtensionDeps } from "../src/imports/mod.ts";
 import { removeBestEffort } from "./lib/fs_retry.ts";
-import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit } from "./lib/junit.ts";
+import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit, parseStepReport } from "./lib/junit.ts";
 import { bwrapAvailable, sandboxCommand } from "./lib/sandbox.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -211,6 +213,34 @@ export function readDenoCases(xml: string, tap: string, dir: string, testFiles: 
   return assignDenoOrigins(cases, origins, testFiles);
 }
 
+/**
+ * buno's cases: its JUnit cases, then the step cases from its
+ * `BUNO_STEP_REPORT` file (`stepReport`) that belong to the group's test files
+ * (`testFiles`, relative to `dir`). A nested `deno test` run under buno
+ * inherits the variable; its records are for other files and are dropped.
+ */
+export function readBunoCases(xml: string, stepReport: string, dir: string, testFiles: ReadonlySet<string>): JUnitCase[] | undefined {
+  const cases = readCases(xml, "file", dir);
+  if (!cases) return undefined;
+  if (!existsSync(stepReport)) return cases;
+  // The records name the test file by its real path (Bun.main): `dir` may sit
+  // below a symlink (macOS's /var -> /private/var temporary directory).
+  let realDir = dir;
+  try {
+    realDir = realpathSync(dir);
+  } catch {
+    // Keep `dir`.
+  }
+  const fileOf = (file: string) => {
+    const f = relFile(file, dir);
+    return testFiles.has(f) || realDir === dir ? f : relFile(file, realDir);
+  };
+  const steps = parseStepReport(readFileSync(stepReport, "utf8"))
+    .map((c) => ({ ...c, file: fileOf(c.file) }))
+    .filter((c) => testFiles.has(c.file));
+  return [...cases, ...steps];
+}
+
 function summarize(cases: JUnitCase[] | undefined, r: { code: number | null; out: string; timedOut: boolean }): RunSummary {
   const s: RunSummary = { passed: 0, failed: 0, skipped: 0, exitCode: r.code, timedOut: r.timedOut };
   for (const c of cases ?? []) s[c.outcome]++;
@@ -329,10 +359,16 @@ async function runGroup(
     inSandbox([deno, "test", "-A", "--no-check", "--cached-only", "--reporter=tap", `--junit-path=${denoXml}`, ...rel], denoEnv),
     { cwd: dir, env: denoEnv, timeoutMs },
   );
-  const denoCases = readDenoCases(denoXml, d.stdout, dir, new Set(rel.map((f) => relFile(f, dir))));
+  const testFiles = new Set(rel.map((f) => relFile(f, dir)));
+  const denoCases = readDenoCases(denoXml, d.stdout, dir, testFiles);
 
   // A remote cache turns buno's http(s) imports on (they are opt-in).
-  const bunoEnv = { BUNO_IMPORTS_CACHE_DIR: cacheDir, BUNO_REMOTE_CACHE_DIR: join(work, `buno-remote-${index}`) };
+  const bunoSteps = join(work, `buno-steps-${index}.jsonl`);
+  const bunoEnv = {
+    BUNO_IMPORTS_CACHE_DIR: cacheDir,
+    BUNO_REMOTE_CACHE_DIR: join(work, `buno-remote-${index}`),
+    BUNO_STEP_REPORT: bunoSteps,
+  };
   const bunoXml = join(work, `buno-${index}.xml`);
   const b = await exec(
     inSandbox([
@@ -350,7 +386,7 @@ async function runGroup(
     ], bunoEnv),
     { cwd: dir, env: bunoEnv, timeoutMs },
   );
-  const bunoCases = readCases(bunoXml, "file", dir);
+  const bunoCases = readBunoCases(bunoXml, bunoSteps, dir, testFiles);
 
   return {
     ...report,
