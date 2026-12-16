@@ -16,6 +16,8 @@ import {
   discoverFromManifest,
   discoverFromPath,
   type DiscoveryProblem,
+  hasEntryExport,
+  type HelperModule,
   isRegistrySpecifier,
   type LoadedEntry,
   MethodRunError,
@@ -398,6 +400,23 @@ describe("swamp-extension-runner helpers", () => {
     expect(validateContract("report", { report }).exportedType).toBe("@a/r");
   });
 
+  test("hasEntryExport tells an entry module from a helper module, as Swamp's loader does", () => {
+    expect(hasEntryExport("model", { model: {} })).toBe(true);
+    expect(hasEntryExport("model", { behavior: {} })).toBe(true);
+    expect(hasEntryExport("model", { extension: {} })).toBe(true);
+    expect(hasEntryExport("auto", { vault: {} })).toBe(true);
+    expect(hasEntryExport("vault", { vault: {} })).toBe(true);
+    // A malformed entry is still an entry, for validateContract to reject.
+    expect(hasEntryExport("auto", { model: "not an object" })).toBe(true);
+    // Helpers only: @svendowideit/wikipedia's models/wikipedia_http.ts, @magistr/fleet-probe's top-level names.
+    expect(hasEntryExport("auto", { expandHome: () => "", fnv1a: () => 0, normalizeUrl: () => "" })).toBe(false);
+    expect(hasEntryExport("auto", { description: "d", methods: {}, type: "@a/b", typeVersion: "1" })).toBe(false);
+    expect(hasEntryExport("auto", {})).toBe(false);
+    expect(hasEntryExport("model", { vault: {} })).toBe(false);
+    // A helper function that shares a kind's name is not that kind's export.
+    expect(hasEntryExport("auto", { report: () => "", extension: () => "" })).toBe(false);
+  });
+
   test("validateContract rejects exports missing required members", () => {
     const method = { description: "d", arguments: zod.z.object({}), execute: () => ({}) };
     const model = (methods: unknown) => ({ model: { type: "@a/b", version: "2026.12.10.1", methods } });
@@ -536,6 +555,42 @@ describe("discovery", () => {
     expect(problems.map((p) => [p.manifestPath, p.error])).toEqual([
       [join(repo, ".swamp", "pulled-extensions", "@t", "broken", "manifest.yaml"), expect.stringContaining("gone.ts")],
     ]);
+  });
+
+  test("manifest-declared files without their kind's export are skipped as helper modules, as in Swamp", () => {
+    const repo = writeTree(tempDir("helpers"), {
+      ".swamp.yaml": "swampVersion: 20261210.0.0\n",
+      ".swamp/pulled-extensions/@t/wiki/manifest.yaml":
+        "name: '@t/wiki'\nversion: 2026.12.10.1\nmodels:\n  - wiki.ts\n  - wiki_http.ts\nbehaviors:\n  - ignored.ts\nvaults:\n  - v.ts\n  - v_util.ts\n",
+      ".swamp/pulled-extensions/@t/wiki/models/wiki.ts": modelSource("@t/wiki", "run", 'import { fnv1a } from "./wiki_http.ts";'),
+      ".swamp/pulled-extensions/@t/wiki/models/wiki_http.ts": "export function fnv1a(s: string) { return s.length; }\n",
+      ".swamp/pulled-extensions/@t/wiki/vaults/v.ts": "export const vault = {};\n",
+      // Only the vault export counts in a vault file.
+      ".swamp/pulled-extensions/@t/wiki/vaults/v_util.ts": "export const model = {};\n",
+      ".swamp/pulled-extensions/@t/beh/manifest.yaml": "name: '@t/beh'\nversion: 2026.12.10.1\nbehaviors:\n  - b.ts\n",
+      ".swamp/pulled-extensions/@t/beh/models/b.ts": modelSource("@t/beh").replace("export const model", "export const behavior"),
+      ".swamp/pulled-extensions/@t/only-helpers/manifest.yaml": "name: '@t/only-helpers'\nversion: 2026.12.10.1\nmodels:\n  - h.ts\n",
+      ".swamp/pulled-extensions/@t/only-helpers/models/h.ts": "export const spec = {};\nexport function import_issue() {}\n",
+      "extensions/models/local_helper.ts": "export const util = 1;\n",
+    });
+    const pulled = join(repo, ".swamp", "pulled-extensions");
+    const helpers: HelperModule[] = [];
+    const found = discoverFromPath(repo, undefined, helpers);
+    expect(found.map((e) => [e.extensionName, e.kind, e.entryPath])).toEqual([
+      ["@t/beh", "model", join(pulled, "@t", "beh", "models", "b.ts")],
+      ["@t/wiki", "model", join(pulled, "@t", "wiki", "models", "wiki.ts")],
+      ["@t/wiki", "vault", join(pulled, "@t", "wiki", "vaults", "v.ts")],
+    ]);
+    expect(helpers.map((h) => [h.kind, h.file]).sort()).toEqual([
+      ["model", join(pulled, "@t", "only-helpers", "models", "h.ts")],
+      ["model", join(pulled, "@t", "wiki", "models", "wiki_http.ts")],
+      ["model", join(repo, "extensions", "models", "local_helper.ts")],
+      ["vault", join(pulled, "@t", "wiki", "vaults", "v_util.ts")],
+    ].sort());
+    // An extension made only of helper modules has no entries.
+    expect(discoverFromManifest(join(pulled, "@t", "only-helpers", "manifest.yaml"))).toEqual([]);
+    // A file named as the target is always an entry.
+    expect(discoverFromPath(join(pulled, "@t", "wiki", "models", "wiki_http.ts")).length).toBe(1);
   });
 
   test("managed-config repos discover installed extensions next to local ones", () => {
@@ -1048,5 +1103,34 @@ export const model = {
     expect(selectDoc.failures.length).toBe(1);
     expect(selectDoc.failures[0].label).toContain("broken.ts");
     expect(selectDoc.loaded.length).toBe(2);
+  });
+
+  test("skips helper modules a manifest declares and reports them; only helpers means no entrypoints", () => {
+    const dir = writeTree(tempDir("cli-helpers"), {
+      "wiki/manifest.yaml": "name: '@t/wiki'\nversion: 2026.12.10.1\nmodels:\n  - wiki.ts\n  - wiki_http.ts\n",
+      "wiki/models/wiki.ts": modelSource("@t/wiki", "run", 'import { fnv1a } from "./wiki_http.ts";\nvoid fnv1a;'),
+      "wiki/models/wiki_http.ts": "export function fnv1a(s: string) { return s.length; }\n",
+      "helpers/manifest.yaml": "name: '@t/helpers'\nversion: 2026.12.10.1\nmodels:\n  - h.ts\n",
+      "helpers/models/h.ts": "export const spec = {};\n",
+    });
+    const ok = runCli([join(dir, "wiki"), "--json"]);
+    expect(ok.code).toBe(0);
+    const okDoc = JSON.parse(ok.stdout);
+    expect(okDoc.ok).toBe(true);
+    expect(okDoc.failures).toEqual([]);
+    expect(okDoc.loaded.map((l: { exportedType: string }) => l.exportedType)).toEqual(["@t/wiki"]);
+    expect(okDoc.helperModules).toEqual([{ file: join(dir, "wiki", "models", "wiki_http.ts"), kind: "model" }]);
+
+    const text = runCli([join(dir, "wiki")]);
+    expect(text.stdout).toContain(
+      `Treating ${join(dir, "wiki", "models", "wiki_http.ts")} as a helper module (no model export, so not a model entry point)`,
+    );
+
+    const none = runCli([join(dir, "helpers"), "--json"]);
+    expect(none.code).not.toBe(0);
+    const noneDoc = JSON.parse(none.stdout);
+    expect(noneDoc).toMatchObject({ ok: false, error: { stage: "discover" } });
+    expect(noneDoc.error.message).toStartWith("No Swamp extension entrypoints found");
+    expect(noneDoc.helperModules.length).toBe(1);
   });
 });

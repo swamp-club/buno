@@ -343,8 +343,13 @@ function label(extensionName: string, kind: DiscoveredKind, base: string, file: 
  * - a source checkout: `<root>/extensions/<kind>/<file>`, with `<root>` the
  *   nearest ancestor holding `extensions/` (or the repo root);
  * - finally next to the manifest.
+ *
+ * A declared file without its kind's export is a helper module: Swamp skips it
+ * (extension_loader.ts logHelperModuleSkip), so it is left out here and, given
+ * `helpers`, recorded there. A file that cannot be read stays an entry, so
+ * bundling reports why.
  */
-export function discoverFromManifest(manifestPath: string, repoDir?: string): DiscoveredEntry[] {
+export function discoverFromManifest(manifestPath: string, repoDir?: string, helpers?: HelperModule[]): DiscoveredEntry[] {
   const absManifest = resolve(manifestPath);
   const extDir = dirname(absManifest);
   const manifest = Bun.YAML.parse(readFileSync(absManifest, "utf8")) as Record<string, unknown> | null;
@@ -377,6 +382,10 @@ export function discoverFromManifest(manifestPath: string, repoDir?: string): Di
           `Missing ${kind} file "${f}" declared under ${field}: in ${absManifest} (checked ${candidates.join(", ")})`,
         );
       }
+      if (declaresKindExport(entryPath, kind) === false) {
+        helpers?.push({ file: entryPath, kind });
+        continue;
+      }
       entries.push({
         extensionName,
         extensionVersion,
@@ -399,23 +408,45 @@ function isExtensionSourceFile(name: string): boolean {
   return true;
 }
 
+/**
+ * Whether a source file declares `kind`'s export (extension_loader.ts tests the
+ * kind adapter's exportRegex against the raw source). Undefined when the file
+ * cannot be read.
+ */
+function declaresKindExport(file: string, kind: Kind): boolean | undefined {
+  let source: string;
+  try {
+    source = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  return EXPORT_DECLARATION_RE[kind].test(source);
+}
+
+/** A file skipped as a helper module, as Swamp's logHelperModuleSkip reports it. */
+export interface HelperModule {
+  file: string;
+  kind: Kind;
+}
+
+/** Swamp's debug line for a skipped helper module (extension_loader.ts logHelperModuleSkip). */
+export function describeHelperModule(h: HelperModule): string {
+  return `Treating ${h.file} as a helper module (no ${h.kind} export, so not a ${h.kind} entry point)`;
+}
+
 /** Source files under a kind directory that declare that kind's export (helper modules are skipped, as in Swamp). */
-function walkKindDir(dir: string, kind: Kind): string[] {
+function walkKindDir(dir: string, kind: Kind, helpers?: HelperModule[]): string[] {
   const out: string[] = [];
   if (!existsSync(dir)) return out;
   for (const ent of readdirSync(dir, { withFileTypes: true })) {
     if (ent.name.startsWith("_") || ent.name.startsWith(".") || ent.name === "node_modules") continue;
     const full = join(dir, ent.name);
     if (ent.isDirectory()) {
-      out.push(...walkKindDir(full, kind));
+      out.push(...walkKindDir(full, kind, helpers));
     } else if (isExtensionSourceFile(ent.name)) {
-      let source = "";
-      try {
-        source = readFileSync(full, "utf8");
-      } catch {
-        continue;
-      }
-      if (EXPORT_DECLARATION_RE[kind].test(source)) out.push(full);
+      const declares = declaresKindExport(full, kind);
+      if (declares) out.push(full);
+      else if (declares === false) helpers?.push({ file: full, kind });
     }
   }
   return out.sort();
@@ -442,12 +473,20 @@ export interface DiscoveryProblem {
  * that declares a missing file, is recorded there and skipped, so it does not
  * hide the other extensions; without it, the error is thrown. A manifest that
  * is the target itself always throws.
+ *
+ * Files without their kind's export are helper modules and are skipped, as in
+ * Swamp; given `helpers`, they are recorded there. A single file named as the
+ * target is always an entry.
  */
-export function discoverFromPath(targetPath: string, problems?: DiscoveryProblem[]): DiscoveredEntry[] {
+export function discoverFromPath(
+  targetPath: string,
+  problems?: DiscoveryProblem[],
+  helpers?: HelperModule[],
+): DiscoveredEntry[] {
   const fromNested = (manifestPath: string, repoDir?: string): DiscoveredEntry[] => {
-    if (!problems) return discoverFromManifest(manifestPath, repoDir);
+    if (!problems) return discoverFromManifest(manifestPath, repoDir, helpers);
     try {
-      return discoverFromManifest(manifestPath, repoDir);
+      return discoverFromManifest(manifestPath, repoDir, helpers);
     } catch (err) {
       problems.push({ manifestPath, error: String((err as Error)?.message ?? err) });
       return [];
@@ -460,7 +499,7 @@ export function discoverFromPath(targetPath: string, problems?: DiscoveryProblem
   const st = statSync(abs);
   if (st.isFile()) {
     if (basename(abs) === "manifest.yaml") {
-      return discoverFromManifest(abs);
+      return discoverFromManifest(abs, undefined, helpers);
     }
     const extDir = dirname(abs);
     const repoDir = findSwampRepoRoot(extDir) ?? extDir;
@@ -481,7 +520,7 @@ export function discoverFromPath(targetPath: string, problems?: DiscoveryProblem
   // Direct extension directory with manifest.yaml
   const directManifest = join(abs, "manifest.yaml");
   if (existsSync(directManifest)) {
-    return discoverFromManifest(directManifest);
+    return discoverFromManifest(directManifest, undefined, helpers);
   }
 
   const entries: DiscoveredEntry[] = [];
@@ -505,7 +544,7 @@ export function discoverFromPath(targetPath: string, problems?: DiscoveryProblem
   const seenPaths = new Set(entries.map((e) => e.entryPath));
   let localCount = 0;
   for (const [kd, kind] of kindDirs) {
-    for (const file of walkKindDir(kd, kind)) {
+    for (const file of walkKindDir(kd, kind, helpers)) {
       if (seenPaths.has(file)) continue;
       seenPaths.add(file);
       localCount++;

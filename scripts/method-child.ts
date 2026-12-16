@@ -26,6 +26,7 @@ import { pathToFileURL } from "node:url";
 import * as zod from "zod";
 import { clip, errorKind, type MethodOutcome, replacePaths, sampleFromSchema, seededRandom } from "./lib/method-diff.ts";
 import {
+  hasEntryExport,
   MethodRunError,
   type MethodRunResult,
   normalizeModelType,
@@ -84,6 +85,11 @@ const models = new Map<string, RunnableModel & { augmentation: boolean }>();
 for (const bundle of job.bundles) {
   try {
     const mod = (await import(pathToFileURL(bundle).href)) as Record<string, unknown>;
+    // A bundled helper module (no extension export): Swamp skips it, so it is not a load failure.
+    if (!hasEntryExport("auto", mod)) {
+      emit({ kind: "load", bundle, ok: true, helper: true, types: [] });
+      continue;
+    }
     const c = validateContract("auto", mod);
     const types: string[] = [];
     if (c.kind === "model") {

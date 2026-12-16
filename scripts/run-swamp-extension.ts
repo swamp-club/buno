@@ -27,9 +27,11 @@ import { removeBestEffort } from "./lib/fs_retry.ts";
 import {
   bundleAndLoadExtensions,
   bundleEntries,
+  describeHelperModule,
   type DiscoveredEntry,
   discoverFromPath,
   type DiscoveryProblem,
+  type HelperModule,
   isRegistrySpecifier,
   type LoadedEntry,
   MethodRunError,
@@ -334,16 +336,18 @@ async function main(): Promise<number> {
     const entries: DiscoveredEntry[] = [];
     // Installed or nested manifests that could not be read: reported like bundle failures.
     const skipped: DiscoveryProblem[] = [];
+    // Files without their kind's export: skipped as helper modules, as Swamp does.
+    const helpers: HelperModule[] = [];
     if (registryTargets.length > 0) {
       stage = "pull";
       log(`Pulling ${registryTargets.length} extension(s) from Swamp registry (${channel}): ${registryTargets.join(", ")}`);
       pullRegistryExtensions(registryTargets, scratchRepo, channel);
       stage = "discover";
-      entries.push(...discoverFromPath(scratchRepo, skipped));
+      entries.push(...discoverFromPath(scratchRepo, skipped, helpers));
     }
     stage = "discover";
     for (const local of localTargets) {
-      entries.push(...discoverFromPath(local, skipped));
+      entries.push(...discoverFromPath(local, skipped, helpers));
     }
     const discoveryFailures = skipped.map((p) => ({
       label: p.manifestPath,
@@ -353,6 +357,9 @@ async function main(): Promise<number> {
       error: p.error,
     }));
     report.failures = discoveryFailures;
+    const helperModules = [...new Map(helpers.map((h) => [h.file, h])).values()];
+    report.helperModules = helperModules;
+    for (const h of helperModules) log(describeHelperModule(h));
 
     if (entries.length === 0) {
       const why = skipped.map((p) => `\n  ${p.manifestPath}: ${p.error}`).join("");

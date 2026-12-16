@@ -61,6 +61,8 @@ interface LoadRecord {
   ok: boolean;
   error?: string;
   types?: string[];
+  /** A bundle without an extension export: skipped, as Swamp skips helper modules. */
+  helper?: boolean;
 }
 
 export interface ItemReport {
@@ -89,7 +91,7 @@ export interface MethodDiffReport {
   items: number;
   /** Planned methods whose generated inputs (and global arguments) validate. */
   inputsValid: number;
-  loads: Record<Variant, { ok: number; failed: { bundle: string; error: string }[] } | null>;
+  loads: Record<Variant, { ok: number; helpers?: number; failed: { bundle: string; error: string }[] } | null>;
   byAttribution: Record<string, number>;
   byLevel: Record<string, number>;
   results: ItemReport[];
@@ -429,7 +431,8 @@ export async function methodDiff(target: string, options: MethodDiffOptions): Pr
       }
       const records = [...loads.values()];
       if (dirName === variant) report.loads[variant] = {
-        ok: records.filter((r) => r.ok).length,
+        ok: records.filter((r) => r.ok && !r.helper).length,
+        helpers: records.filter((r) => r.helper).length,
         failed: records.filter((r) => !r.ok).map((r) => ({ bundle: r.bundle.replace(work, "<work>").replace(targetDir, "<repo>"), error: String(r.error ?? "") })),
       };
       return outcomes;

@@ -132,6 +132,23 @@ function checkTyped(kind: string, primary: Record<string, unknown>, callable: st
 const looksLikeDefinition = (v: unknown) => isRecord(v) && "type" in v && "methods" in v;
 
 /**
+ * Whether a loaded module exports any key {@link validateContract} looks for
+ * with `expectedKind`. A module without one is a helper module, which Swamp
+ * skips rather than failing on (extension_loader.ts logHelperModuleSkip); a
+ * module with one, however malformed, is an entry for validateContract to judge.
+ * A function under one of those names (`export function report()` in a model
+ * helper) is not: Swamp's export check matches only `export const <name>`.
+ */
+export function hasEntryExport(expectedKind: DiscoveredKind, mod: Record<string, unknown>): boolean {
+  const keys: string[] = [];
+  if (expectedKind === "auto" || expectedKind === "model") keys.push("model", "behavior", "extension");
+  for (const k of ["vault", "datastore", "report", "webhook"] as const) {
+    if (expectedKind === "auto" || expectedKind === k) keys.push(k);
+  }
+  return keys.some((k) => k in mod && typeof mod[k] !== "function");
+}
+
+/**
  * Validates a loaded extension module against Swamp's kind adapter contracts
  * and returns its primary export. Every advertised method, callable, and
  * required field is checked before the module is accepted.
