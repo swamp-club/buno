@@ -678,7 +678,9 @@ function register(
   const state: StepState = { completed: false, failed: false, children: [] };
   const ctx = createContext(normalized.name, normalized.origin, undefined, state);
   const attempt = async () => {
-    state.children = [];
+    // This attempt's steps: a timed-out attempt that ends during a retry must
+    // settle its own steps' records, not the retry's.
+    const children: StepState[] = state.children = [];
     state.completed = false;
     // A new buffer per attempt: a step an earlier, timed-out attempt left
     // running keeps writing to its own.
@@ -689,7 +691,7 @@ function register(
       await fn(ctx);
       assertStepsSettled(state);
     } finally {
-      settleChildRecords(state);
+      settleChildRecords({ completed: false, failed: false, children });
       state.completed = true;
       flushLateRecords(report);
     }
