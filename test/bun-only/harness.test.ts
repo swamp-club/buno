@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { validateManifest } from "../../conformance/manifest.ts";
 import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit, parseStepReport } from "../../scripts/lib/junit.ts";
-import { extensionSources, mergeCases, readBunoCases, readDenoCases } from "../../scripts/run-repo-tests.ts";
+import { readAliasManifest } from "../../src/imports/mod.ts";
+import { extensionSources, mergeCases, prepareSources, readBunoCases, readDenoCases } from "../../scripts/run-repo-tests.ts";
 import { testName, triageFile } from "../../scripts/lib/triage.ts";
 
 describe("parseJUnit", () => {
@@ -454,10 +455,49 @@ describe("extensionSources", () => {
     }
   });
 
+  test("adds the sources of .swamp.yaml's modelsDir, but not one outside the project", () => {
+    const work = mkdtempSync(join(tmpdir(), "buno-ext-"));
+    try {
+      const project = join(work, "p");
+      for (const f of ["p/extensions/models/a.ts", "p/models/m.ts", "p/models/m_test.ts", "outside/o.ts"]) {
+        mkdirSync(join(work, f, ".."), { recursive: true });
+        writeFileSync(join(work, f), "");
+      }
+      writeFileSync(join(project, ".swamp.yaml"), "modelsDir: models\n");
+      expect(extensionSources(project).map((f) => f.slice(project.length + 1))).toEqual([
+        "extensions/models/a.ts",
+        "models/m.ts",
+      ]);
+      writeFileSync(join(project, ".swamp.yaml"), "modelsDir: ../outside\n");
+      expect(extensionSources(project).map((f) => f.slice(project.length + 1))).toEqual(["extensions/models/a.ts"]);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   test("is empty without an extensions directory", () => {
     const work = mkdtempSync(join(tmpdir(), "buno-ext-"));
     try {
       expect(extensionSources(work)).toEqual([]);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("prepareSources", () => {
+  test("prepares the sources that parse when another does not", async () => {
+    const work = mkdtempSync(join(tmpdir(), "buno-ext-"));
+    try {
+      const good = join(work, "good.ts");
+      const bad = join(work, "bad.ts");
+      writeFileSync(good, 'import leftPad from "npm:left-pad@1.3.0";\nexport const x = leftPad;\n');
+      writeFileSync(bad, "export const = ;\n");
+      const cacheDir = join(work, "cache");
+      const errors = await prepareSources([bad, good], { cacheDir, install: false });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("bad.ts");
+      expect(Object.keys(readAliasManifest(cacheDir))).toEqual(["npm:left-pad@1.3.0"]);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

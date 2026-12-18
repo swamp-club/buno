@@ -42,9 +42,9 @@
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { prepareExtensionDeps } from "../src/imports/mod.ts";
+import { prepareExtensionDeps, type PrepareExtensionDepsOptions, scanExtensionGraph } from "../src/imports/mod.ts";
 import { removeBestEffort } from "./lib/fs_retry.ts";
 import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit, parseStepReport } from "./lib/junit.ts";
 import { bwrapAvailable, sandboxCommand } from "./lib/sandbox.ts";
@@ -190,15 +190,66 @@ export function findTests(root: string): string[] {
   return walkFiles(root, (name) => TEST_FILE.test(name));
 }
 
+/** `.swamp.yaml`'s `modelsDir` in `dir`, when it names a directory inside `dir`. */
+function swampModelsDir(dir: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = Bun.YAML.parse(readFileSync(join(dir, ".swamp.yaml"), "utf8"));
+  } catch {
+    return undefined;
+  }
+  const value = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>).modelsDir : undefined;
+  if (typeof value !== "string" || value === "") return undefined;
+  const abs = resolve(dir, value);
+  const rel = relative(dir, abs);
+  return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? undefined : abs;
+}
+
 /**
  * The Swamp extension sources of the project in `dir`: script files under
- * `<dir>/extensions/` (skipping node_modules, dot-directories, declaration
- * files and test files, which are entries already).
+ * `<dir>/extensions/` and under the directory `.swamp.yaml`'s `modelsDir`
+ * names, as Swamp loads models from both (skipping node_modules,
+ * dot-directories, declaration files and test files, which are entries
+ * already).
  */
 export function extensionSources(dir: string): string[] {
-  return walkFiles(join(dir, "extensions"), (name) =>
-    SCRIPT_FILE.test(name) && !name.endsWith(".d.ts") && !TEST_FILE.test(name)
-  );
+  const keep = (name: string) => SCRIPT_FILE.test(name) && !name.endsWith(".d.ts") && !TEST_FILE.test(name);
+  const models = swampModelsDir(dir);
+  const files = new Set(walkFiles(join(dir, "extensions"), keep));
+  if (models) for (const f of walkFiles(models, keep)) files.add(f);
+  return [...files].sort();
+}
+
+/**
+ * `prepareExtensionDeps(files)`, and when that fails, again over just the
+ * files whose module graph parses: one source that does not parse fails the
+ * whole scan, which would leave every other source's packages unprepared.
+ * Returns the error messages (empty on success).
+ */
+export async function prepareSources(files: string[], options: PrepareExtensionDepsOptions): Promise<string[]> {
+  const message = (err: unknown) => String((err as Error)?.message ?? err);
+  try {
+    await prepareExtensionDeps(files, options);
+    return [];
+  } catch (err) {
+    const errors = [message(err)];
+    const parsed = files.filter((f) => {
+      try {
+        scanExtensionGraph([f], options);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (parsed.length > 0 && parsed.length < files.length) {
+      try {
+        await prepareExtensionDeps(parsed, options);
+      } catch (err2) {
+        errors.push(message(err2));
+      }
+    }
+    return errors;
+  }
 }
 
 /** The nearest directory at or above `file` (within `root`) with a project config, else `root`. */
@@ -383,11 +434,8 @@ async function runGroup(
       truncate([prev, `extension sources: ${msg}`].filter(Boolean).join("\n"), 4000);
     const de = await exec([deno, "install", "--entrypoint", ...extRel], { cwd: dir, env: denoEnv, timeoutMs });
     if (de.code !== 0) report.denoInstallError = append(report.denoInstallError, tailOf(de.out));
-    try {
-      await prepareExtensionDeps(ext, { cacheDir, env: bunInstallEnv });
-    } catch (err) {
-      report.prepareError = append(report.prepareError, String((err as Error)?.message ?? err));
-    }
+    const errors = await prepareSources(ext, { cacheDir, env: bunInstallEnv });
+    if (errors.length > 0) report.prepareError = append(report.prepareError, errors.join("\n"));
   }
 
   // The repository's code: in the sandbox, with network for both runtimes so
