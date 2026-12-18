@@ -141,16 +141,21 @@ function isOptionsObject(v: unknown): v is DenoWebSocketOptions {
  * it differs from the one Bun connects to (a direct-TCP client).
  */
 function translate(urlArg: unknown, second: unknown): [string | URL, unknown, string?] {
+  // A template literal, not `String()`: a Symbol throws a `TypeError`, as in Deno.
+  const href = urlArg instanceof URL ? urlArg.href : `${urlArg}`;
   let url: URL;
   try {
-    url = new URL(String(urlArg instanceof URL ? urlArg.href : urlArg), (globalThis as { location?: { href: string } }).location?.href);
+    url = new URL(href, (globalThis as { location?: { href: string } }).location?.href);
   } catch {
-    // Let the native constructor reject it, with the `DOMException`
-    // ("SyntaxError") that Deno throws too, not URL's `TypeError`.
-    return [urlArg as string, second];
+    // Deno's `DOMException` ("SyntaxError"), not URL's `TypeError`; Bun
+    // throws a plain `SyntaxError` ("Invalid url for WebSocket …").
+    throw new DOMException(`Invalid URL: '${href}'`, "SyntaxError");
   }
   if (url.protocol === "http:") url.protocol = "ws:";
   else if (url.protocol === "https:") url.protocol = "wss:";
+  else if (url.protocol !== "ws:" && url.protocol !== "wss:") {
+    throw new DOMException(`Only ws & wss schemes are allowed in a WebSocket URL: received ${url.protocol}`, "SyntaxError");
+  }
   const opts: Record<string, unknown> = {};
   let headers: Headers | undefined;
   let settings: ReturnType<typeof clientSettings> | undefined;

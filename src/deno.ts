@@ -30,7 +30,7 @@ import { createPermissions, type PermissionPolicy, Permissions, PermissionStatus
 import * as proc from "./process.ts";
 import { consoleSize, createStdio, isatty } from "./stdio.ts";
 import { bench, test } from "./test.ts";
-import { installFetchPatch, uninstallFetchPatch } from "./globals/fetch.ts";
+import { installFetchPatch, installUrlPatch, uninstallFetchPatch, uninstallUrlPatch } from "./globals/fetch.ts";
 import { installWebSocketPatch, uninstallWebSocketPatch } from "./globals/websocket.ts";
 import { installWorkerPatch, uninstallWorkerPatch } from "./globals/worker.ts";
 import { createHttpClient, HttpClient } from "./http/client.ts";
@@ -46,6 +46,11 @@ export interface InstallOptions {
   force?: boolean;
   /** Wrap `globalThis.fetch` for Deno's `{ client }` option (default: true). */
   patchFetch?: boolean;
+  /**
+   * Wrap `globalThis.URL` and `globalThis.Request` so a URL they cannot
+   * parse throws Deno's `TypeError: Invalid URL: '<input>'` (default: true).
+   */
+  patchUrl?: boolean;
   /** Wrap `globalThis.WebSocket` for Deno's options object (default: true). */
   patchWebSocket?: boolean;
   /**
@@ -411,6 +416,7 @@ interface Installed {
   installed: DenoNamespace;
   globalEvents: boolean;
   fetch: boolean;
+  url: boolean;
   webSocket: boolean;
   worker: boolean;
   timers: boolean;
@@ -459,10 +465,12 @@ export function installDenoGlobal(options: InstallOptions = {}): DenoNamespace {
   if (timers) installTimerRegistry();
   const fetch = options.patchFetch ?? true;
   const webSocket = options.patchWebSocket ?? true;
+  const url = options.patchUrl ?? true;
   if (fetch) installFetchPatch();
+  if (url) installUrlPatch();
   if (webSocket) installWebSocketPatch();
   const worker = (options.patchWorker ?? true) && installWorkerPatch(options.workerPreload);
-  installed = { previous, installed: Deno, globalEvents, fetch, webSocket, worker, timers, overridden };
+  installed = { previous, installed: Deno, globalEvents, fetch, url, webSocket, worker, timers, overridden };
   return Deno;
 }
 
@@ -479,6 +487,7 @@ function teardown(removeSignalListeners: boolean): void {
   if (state.globalEvents) uninstallGlobalEvents();
   if (state.timers) uninstallTimerRegistry();
   if (state.fetch) uninstallFetchPatch();
+  if (state.url) uninstallUrlPatch();
   if (state.webSocket) uninstallWebSocketPatch();
   if (state.worker) uninstallWorkerPatch();
   if (removeSignalListeners) proc.removeAllSignalListeners();

@@ -198,6 +198,22 @@ describe("global patches", () => {
     expect(globalThis.WebSocket).toBe(wsBefore);
   });
 
+  test("requests Bun creates are instances of the patched Request", async () => {
+    installDenoGlobal({ force: true });
+    let seen: [boolean, boolean] | undefined;
+    const server = listen((req) => {
+      seen = [req instanceof Request, req.constructor === Request];
+      return new Response("ok");
+    });
+    try {
+      const res = await fetch(new URL(`http://127.0.0.1:${server.addr.port}/`));
+      expect(await res.text()).toBe("ok");
+      expect(seen).toEqual([true, true]);
+    } finally {
+      await server.shutdown();
+    }
+  });
+
   test("the patched WebSocket keeps instanceof, statics and subclassing", async () => {
     const native = globalThis.WebSocket;
     installDenoGlobal({ force: true });

@@ -167,6 +167,34 @@ describe("installDenoGlobal", () => {
     expect(globalThis.fetch).toBe(fetchBefore);
     expect(globalThis.WebSocket).toBe(wsBefore);
   });
+
+  test("patchUrl wraps URL and Request, and uninstall restores them", () => {
+    delete g.Deno;
+    const urlBefore = globalThis.URL;
+    const requestBefore = globalThis.Request;
+    installDenoGlobal({ patchUrl: true });
+    expect(globalThis.URL).not.toBe(urlBefore);
+    expect(globalThis.Request).not.toBe(requestBefore);
+    expect(globalThis.URL.prototype).toBe(urlBefore.prototype);
+    expect(new URL("http://a/").constructor).toBe(globalThis.URL);
+    expect(new Request("http://a/").constructor).toBe(globalThis.Request);
+    expect(() => new URL("nope")).toThrow("Invalid URL: 'nope'");
+    uninstallDenoGlobal();
+    expect(globalThis.URL).toBe(urlBefore);
+    expect(globalThis.Request).toBe(requestBefore);
+    expect(urlBefore.prototype.constructor).toBe(urlBefore);
+    expect(requestBefore.prototype.constructor).toBe(requestBefore);
+    expect(() => new URL("nope")).toThrow("Invalid URL");
+  });
+
+  test("patchUrl: false leaves URL and Request alone", () => {
+    delete g.Deno;
+    const urlBefore = globalThis.URL;
+    const requestBefore = globalThis.Request;
+    installDenoGlobal({ patchUrl: false });
+    expect(globalThis.URL).toBe(urlBefore);
+    expect(globalThis.Request).toBe(requestBefore);
+  });
 });
 
 describe("exports", () => {
