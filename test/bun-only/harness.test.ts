@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { validateManifest } from "../../conformance/manifest.ts";
 import { assignDenoOrigins, type JUnitCase, type JUnitOutcome, parseDenoTap, parseJUnit, parseStepReport } from "../../scripts/lib/junit.ts";
-import { mergeCases, readBunoCases, readDenoCases } from "../../scripts/run-repo-tests.ts";
+import { extensionSources, mergeCases, readBunoCases, readDenoCases } from "../../scripts/run-repo-tests.ts";
 import { testName, triageFile } from "../../scripts/lib/triage.ts";
 
 describe("parseJUnit", () => {
@@ -420,5 +420,46 @@ describe("manifest", () => {
       "a.ts: invalid filter (",
       "a.ts › t: bad skip tag inspect-format",
     ]);
+  });
+});
+
+describe("extensionSources", () => {
+  test("lists extension scripts, not tests, declarations, dot-directories or node_modules", () => {
+    const work = mkdtempSync(join(tmpdir(), "buno-ext-"));
+    try {
+      const files = [
+        "extensions/models/a.ts",
+        "extensions/models/_lib/b.ts",
+        "extensions/reports/c.tsx",
+        "extensions/models/a_test.ts",
+        "extensions/models/a.test.ts",
+        "extensions/models/types.d.ts",
+        "extensions/.hidden/x.ts",
+        "extensions/node_modules/y/index.js",
+        "extensions/models/readme.md",
+        "tests/property/schemas_test.ts",
+        "scripts/tool.ts",
+      ];
+      for (const f of files) {
+        mkdirSync(join(work, f, ".."), { recursive: true });
+        writeFileSync(join(work, f), "");
+      }
+      expect(extensionSources(work).map((f) => f.slice(work.length + 1))).toEqual([
+        "extensions/models/_lib/b.ts",
+        "extensions/models/a.ts",
+        "extensions/reports/c.tsx",
+      ]);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  test("is empty without an extensions directory", () => {
+    const work = mkdtempSync(join(tmpdir(), "buno-ext-"));
+    try {
+      expect(extensionSources(work)).toEqual([]);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
 });

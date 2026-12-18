@@ -13,7 +13,13 @@
  *    `bun install --ignore-scripts` when it has a package.json with
  *    dependencies (both runtimes then see the same node_modules),
  *    `deno install --entrypoint` of the test files into a shared Deno cache,
- *    and `prepareExtensionDeps()` into a buno cache of its own.
+ *    and `prepareExtensionDeps()` into a buno cache of its own. The group's
+ *    Swamp extension sources (`extensions/**`, `extensionSources`) get both
+ *    steps as well, separately: tests often import them by a path computed
+ *    at run time (`await import(new URL(file, modelsDir).href)` over
+ *    `extensions/models/`), which neither scan can follow. Without this,
+ *    Deno's result would depend on what earlier runs left in the shared
+ *    cache, and buno could not resolve their packages.
  * 4. Per group, the repository's code: `deno test -A --no-check --cached-only
  *    --reporter=tap` and the buno run, each with a JUnit report, inside a
  *    bubblewrap sandbox (scripts/lib/sandbox.ts): no home directory, a
@@ -47,6 +53,7 @@ const REPO = resolve(import.meta.dir, "..");
 const POLYFILL = join(REPO, "src", "polyfill.ts");
 const IMPORTS = join(REPO, "src", "imports.ts");
 const TEST_FILE = /(?:_test|\.test)\.(?:ts|tsx|mts|js|mjs|jsx)$/;
+const SCRIPT_FILE = /\.(?:ts|tsx|mts|js|mjs|jsx)$/;
 const CONFIGS = ["deno.json", "deno.jsonc", "package.json"];
 const ALLOWED_REPO = /^https:\/\/(?:github\.com|codeberg\.org)\/[\w.-]+\/[\w.-]+?(?:\.git)?\/?$/;
 const MESSAGE_LIMIT = 1500;
@@ -98,6 +105,8 @@ export interface GroupReport {
   /** Project directory, relative to the repository root ("." for the root). */
   dir: string;
   testFiles: number;
+  /** Swamp extension sources (`extensions/**`) prepared alongside the tests, when there are any. */
+  extensionFiles?: number;
   installError?: string;
   denoInstallError?: string;
   prepareError?: string;
@@ -155,8 +164,8 @@ async function exec(
   return { code: proc.signalCode ? null : code, out: `${stdout}\n${stderr}`, stdout, timedOut: proc.signalCode === "SIGKILL" };
 }
 
-/** Test files under `root`, skipping node_modules and dot-directories. */
-export function findTests(root: string): string[] {
+/** Files under `root` whose name passes `keep`, skipping node_modules and dot-directories; sorted. */
+function walkFiles(root: string, keep: (name: string) => boolean): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
     let entries;
@@ -169,11 +178,27 @@ export function findTests(root: string): string[] {
       if (e.name.startsWith(".") || e.name === "node_modules") continue;
       const p = join(dir, e.name);
       if (e.isDirectory()) walk(p);
-      else if (e.isFile() && TEST_FILE.test(e.name)) out.push(p);
+      else if (e.isFile() && keep(e.name)) out.push(p);
     }
   };
   walk(root);
   return out.sort();
+}
+
+/** Test files under `root`, skipping node_modules and dot-directories. */
+export function findTests(root: string): string[] {
+  return walkFiles(root, (name) => TEST_FILE.test(name));
+}
+
+/**
+ * The Swamp extension sources of the project in `dir`: script files under
+ * `<dir>/extensions/` (skipping node_modules, dot-directories, declaration
+ * files and test files, which are entries already).
+ */
+export function extensionSources(dir: string): string[] {
+  return walkFiles(join(dir, "extensions"), (name) =>
+    SCRIPT_FILE.test(name) && !name.endsWith(".d.ts") && !TEST_FILE.test(name)
+  );
 }
 
 /** The nearest directory at or above `file` (within `root`) with a project config, else `root`. */
@@ -345,6 +370,24 @@ async function runGroup(
     await prepareExtensionDeps(files, { cacheDir, env: bunInstallEnv });
   } catch (err) {
     report.prepareError = truncate(String((err as Error)?.message ?? err), 4000);
+  }
+  // The extension sources, in calls of their own so that a failure among
+  // them (a helper that does not parse, a package that does not install)
+  // leaves the test files' packages prepared. prepareExtensionDeps merges
+  // into the cache's alias map.
+  const ext = extensionSources(dir);
+  if (ext.length > 0) {
+    report.extensionFiles = ext.length;
+    const extRel = ext.map((f) => `./${relative(dir, f).replace(/\\/g, "/")}`);
+    const append = (prev: string | undefined, msg: string) =>
+      truncate([prev, `extension sources: ${msg}`].filter(Boolean).join("\n"), 4000);
+    const de = await exec([deno, "install", "--entrypoint", ...extRel], { cwd: dir, env: denoEnv, timeoutMs });
+    if (de.code !== 0) report.denoInstallError = append(report.denoInstallError, tailOf(de.out));
+    try {
+      await prepareExtensionDeps(ext, { cacheDir, env: bunInstallEnv });
+    } catch (err) {
+      report.prepareError = append(report.prepareError, String((err as Error)?.message ?? err));
+    }
   }
 
   // The repository's code: in the sandbox, with network for both runtimes so
