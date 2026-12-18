@@ -190,6 +190,26 @@ export function findTests(root: string): string[] {
   return walkFiles(root, (name) => TEST_FILE.test(name));
 }
 
+/** Whether `path` is strictly below `dir`, by name. */
+function below(dir: string, path: string): boolean {
+  const rel = relative(dir, path);
+  return !(rel === "" || rel.startsWith("..") || isAbsolute(rel));
+}
+
+/**
+ * Whether `path` exists and its real path is strictly below `dir`'s: the
+ * clone is untrusted, and a symlinked `extensions` or `modelsDir`
+ * (`extensions -> /home/me`) must not lead the unsandboxed preparation into
+ * host files.
+ */
+function realBelow(dir: string, path: string): boolean {
+  try {
+    return below(realpathSync(dir), realpathSync(path));
+  } catch {
+    return false;
+  }
+}
+
 /** `.swamp.yaml`'s `modelsDir` in `dir`, when it names a directory inside `dir`. */
 function swampModelsDir(dir: string): string | undefined {
   let parsed: unknown;
@@ -201,8 +221,7 @@ function swampModelsDir(dir: string): string | undefined {
   const value = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>).modelsDir : undefined;
   if (typeof value !== "string" || value === "") return undefined;
   const abs = resolve(dir, value);
-  const rel = relative(dir, abs);
-  return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? undefined : abs;
+  return below(dir, abs) ? abs : undefined;
 }
 
 /**
@@ -210,13 +229,13 @@ function swampModelsDir(dir: string): string | undefined {
  * `<dir>/extensions/` and under the directory `.swamp.yaml`'s `modelsDir`
  * names, as Swamp loads models from both (skipping node_modules,
  * dot-directories, declaration files and test files, which are entries
- * already).
+ * already). A directory whose real path leaves `dir` is skipped; the walk
+ * itself does not follow symlinks.
  */
 export function extensionSources(dir: string): string[] {
   const keep = (name: string) => SCRIPT_FILE.test(name) && !name.endsWith(".d.ts") && !TEST_FILE.test(name);
-  const models = swampModelsDir(dir);
-  const files = new Set(walkFiles(join(dir, "extensions"), keep));
-  if (models) for (const f of walkFiles(models, keep)) files.add(f);
+  const roots = [join(dir, "extensions"), swampModelsDir(dir)].filter((r): r is string => !!r && realBelow(dir, r));
+  const files = new Set(roots.flatMap((r) => walkFiles(r, keep)));
   return [...files].sort();
 }
 

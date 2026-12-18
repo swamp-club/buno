@@ -475,6 +475,23 @@ describe("extensionSources", () => {
     }
   });
 
+  test("skips an extensions directory or modelsDir that is a symlink out of the project", () => {
+    const work = mkdtempSync(join(tmpdir(), "buno-ext-"));
+    try {
+      const project = join(work, "p");
+      for (const f of ["p/src/keep.ts", "outside/o.ts"]) {
+        mkdirSync(join(work, f, ".."), { recursive: true });
+        writeFileSync(join(work, f), "");
+      }
+      symlinkSync(join(work, "outside"), join(project, "extensions"));
+      symlinkSync(join(work, "outside"), join(project, "models"));
+      writeFileSync(join(project, ".swamp.yaml"), "modelsDir: models\n");
+      expect(extensionSources(project)).toEqual([]);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   test("is empty without an extensions directory", () => {
     const work = mkdtempSync(join(tmpdir(), "buno-ext-"));
     try {
