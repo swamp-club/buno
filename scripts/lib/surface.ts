@@ -127,7 +127,6 @@ export const EXPECTED: Record<string, string> = {
   "missing:run": PHASE4,
   "missing:Process": PHASE4,
   "missing:serveHttp": PHASE4,
-  "missing:resolveDns": PHASE4,
   "missing:telemetry": PHASE4,
   "missing:jupyter": PHASE4,
   "missing:openKv": PHASE4,

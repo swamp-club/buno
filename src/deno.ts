@@ -91,6 +91,8 @@ function loadHttp(): HttpModule {
 }
 
 type NetModule = typeof import("./net/mod.ts");
+type DnsRecordTypes = import("./net/mod.ts").DnsRecordTypes;
+type ResolveDnsOptions = import("./net/mod.ts").ResolveDnsOptions;
 let netModule: NetModule | undefined;
 function loadNet(): NetModule {
   // node:net and node:tls load on first use, not at startup.
@@ -116,6 +118,13 @@ function startTls(
   options: Parameters<NetModule["startTls"]>[1] = {},
 ): ReturnType<NetModule["startTls"]> {
   return loadNet().startTls(conn, options);
+}
+async function resolveDns<T extends keyof DnsRecordTypes>(
+  query: string,
+  recordType: T,
+  options: ResolveDnsOptions | null | undefined,
+): Promise<DnsRecordTypes[T][]> {
+  return await loadNet().resolveDns(query, recordType, options);
 }
 
 function data(ns: object, name: PropertyKey, value: unknown): void {
@@ -232,6 +241,7 @@ export function createDenoNamespace(options: InstallOptions = {}): DenoNamespace
   ];
   for (const [name, value] of members) data(ns, name, value);
   lazy(ns, "serve", () => loadHttp().serve);
+  data(ns, "resolveDns", resolveDns);
   lazy(ns, "upgradeWebSocket", () => loadHttp().upgradeWebSocket);
   data(ns, "utime", fs.utime);
   data(ns, "utimeSync", fs.utimeSync);
@@ -353,6 +363,7 @@ export interface DenoNamespace {
   connectTls: typeof connectTls;
   listenTls: typeof listenTls;
   startTls: typeof startTls;
+  resolveDns: NetModule["resolveDns"];
   symlink: typeof fs.symlink;
   symlinkSync: typeof fs.symlinkSync;
   link: typeof fs.link;

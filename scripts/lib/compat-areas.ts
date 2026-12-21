@@ -168,7 +168,7 @@ export const MEMBERS: Readonly<Record<string, MemberEntry>> = {
   connectTls: net,
   listenTls: net,
   startTls: net,
-  resolveDns: phase4("Networking", "stable in Deno; deferred with the rest of Phase 4"),
+  resolveDns: net,
   listenDatagram: phase4("Networking", "unstable (`--unstable-net`)"),
   connectQuic: phase4("Networking", "unstable (`--unstable-net`)"),
   QuicEndpoint: phase4("Networking", "unstable (`--unstable-net`)"),

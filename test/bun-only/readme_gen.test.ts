@@ -204,7 +204,7 @@ describe("compat areas", () => {
   test("every one of Deno 2.9.8's 136 members is classified once", () => {
     expect(Object.keys(MEMBERS).length).toBe(136);
     const phase4 = Object.entries(MEMBERS).filter(([, e]) => e.status === "phase4").map(([n]) => n);
-    expect(phase4.length).toBe(25);
+    expect(phase4.length).toBe(24);
     // Every partial entry says what differs.
     for (const [n, e] of Object.entries(MEMBERS)) if (e.status === "partial") expect([n, e.note ?? ""]).not.toEqual([n, ""]);
   });

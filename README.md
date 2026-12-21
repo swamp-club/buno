@@ -235,7 +235,7 @@ builds, or `allowRemote: false` (`BUNO_ALLOW_REMOTE=0`) to turn them off. A
 
 <!-- BEGIN GENERATED: compat-matrix (bun run docs:readme; do not edit) -->
 
-Deno 2.9.8 exposes 136 members on its namespace with every `--unstable-*` flag. buno implements 111 of them: 97 as Deno does, 13 with a documented difference, and the `internal` key (Deno's runtime internals, not public API). 25 are not implemented yet (Phase 4: unstable and legacy APIs); `@swamp-club/buno/types` still declares them, as types only.
+Deno 2.9.8 exposes 136 members on its namespace with every `--unstable-*` flag. buno implements 112 of them: 98 as Deno does, 13 with a documented difference, and the `internal` key (Deno's runtime internals, not public API). 24 are not implemented yet (Phase 4: unstable and legacy APIs); `@swamp-club/buno/types` still declares them, as types only.
 
 Status and shape are measured by `bun run audit:surface` against Deno on every CI platform; the area and notes come from `scripts/lib/compat-areas.ts`.
 
@@ -245,7 +245,7 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 | Stdio and inspect | 7 | 6 | 1 | 0 | 0 |
 | Process, OS and environment | 27 | 25 | 2 | 0 | 0 |
 | Subprocess | 7 | 5 | 0 | 2 | 0 |
-| Networking | 15 | 5 | 0 | 10 | 0 |
+| Networking | 15 | 6 | 0 | 9 | 0 |
 | HTTP and WebSocket | 6 | 2 | 2 | 2 | 0 |
 | FFI | 5 | 2 | 3 | 0 | 0 |
 | Permissions | 3 | 0 | 3 | 0 | 0 |
@@ -255,7 +255,7 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 | WebGPU | 2 | 0 | 0 | 2 | 0 |
 | Tooling and telemetry | 3 | 0 | 0 | 3 | 0 |
 | Internal | 1 | 0 | 0 | 0 | 1 |
-| **all** | 136 | 97 | 13 | 25 | 1 |
+| **all** | 136 | 98 | 13 | 24 | 1 |
 
 <details><summary>All 136 members</summary>
 
@@ -365,7 +365,7 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 | Networking | `listen` | function | yes | exact |  |
 | Networking | `listenDatagram` | function | Phase 4 | — | unstable (`--unstable-net`) |
 | Networking | `listenTls` | function | yes | exact |  |
-| Networking | `resolveDns` | function | Phase 4 | — | stable in Deno; deferred with the rest of Phase 4 |
+| Networking | `resolveDns` | function | yes | exact |  |
 | Networking | `startTls` | function | yes | exact |  |
 | HTTP and WebSocket | `HttpClient` | class | yes | exact |  |
 | HTTP and WebSocket | `createHttpClient` | function | partial | exact | SOCKS5 and vsock proxies reject with `NotSupported` |
@@ -481,8 +481,8 @@ These are inherent differences between running on Bun vs. Deno's runtime:
   top-level `await` hangs instead of exiting with code 1.
 - **Unimplemented APIs (Phase 4).** `Deno.openKv`, `Deno.cron`, `Deno.bundle`,
   `Deno.run`/`Deno.Process`, `Deno.serveHttp`, `Deno.listenDatagram`,
-  `Deno.resolveDns`, QUIC, WebTransport, WebGPU, `Deno.telemetry`, and
-  `Deno.jupyter` are not implemented at runtime (declared as types only in
+  QUIC, WebTransport, WebGPU, `Deno.telemetry`, and `Deno.jupyter` are not
+  implemented at runtime (declared as types only in
   `@swamp-club/buno/types`).
 
 ## Verification
