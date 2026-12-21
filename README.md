@@ -127,14 +127,20 @@ bun test --isolate --preload @swamp-club/buno/polyfill --preload @swamp-club/bun
 Config discovery walks up to the nearest `deno.json` / `deno.jsonc` from the
 main module's directory (or the working directory under `bun test`). Packages
 resolve from `node_modules` (populated with `buno sync`) or a `buno prepare`
-cache directory. Configure the preload via environment variables:
+cache directory. A package an import reaches that is in neither (one a
+generated module imports, or a computed `import()` names) is installed when
+the import runs, as in Deno: into the `buno prepare` cache directory, or
+without one into a per-user cache (`buno/npm` under the OS cache directory).
+`BUNO_ALLOW_REMOTE=cache-only` or `0` turns that off. Configure the preload via
+environment variables:
 
 | Variable                 | Purpose                                                                           |
 | ------------------------ | --------------------------------------------------------------------------------- |
 | `BUNO_DENO_CONFIG`       | Explicit `deno.json(c)` path, or `none` to disable config discovery               |
 | `BUNO_IMPORTS_CACHE_DIR` | Cache directory created by `prepareExtensionDeps()` / `buno prepare`              |
+| `BUNO_PACKAGE_CACHE_DIR` | Where missing packages are installed without `BUNO_IMPORTS_CACHE_DIR` (default: OS cache `buno/npm`) |
 | `BUNO_REMOTE_CACHE_DIR`  | On-disk cache directory for `http(s)://` modules (default: OS cache `buno/remote`) |
-| `BUNO_ALLOW_REMOTE`      | Unset or `1`/`true` fetches remote modules, `cache-only` for offline use, `0`/`false` off |
+| `BUNO_ALLOW_REMOTE`      | Unset or `1`/`true` fetches remote modules and installs missing packages, `cache-only` for offline use, `0`/`false` off |
 | `BUNO_STEP_REPORT`       | File to append each `t.step` result to, one JSON line in Deno's JUnit form (`test > step`), for test harnesses |
 
 #### Syncing a dual-runtime project (`buno sync`)
@@ -207,6 +213,8 @@ accept:
 | `allowRemote`    | `true` to fetch `http(s)` modules (default, as in Deno), `"cache-only"` for offline mode, or `false` to turn them off          |
 | `remoteCacheDir` | Remote module cache directory (default: OS cache dir under `buno/remote`)                                                     |
 | `fetchTimeoutMs` | Per-request timeout for remote fetches (default: `30000`)                                                                     |
+| `installMissing` | Install an `npm:`/`jsr:` package that is not prepared when an import reaches it (default: at runtime, when `allowRemote` fetches; off under `Bun.build`) |
+| `packageCacheDir`| Where `installMissing` installs without a `cacheDir` (default: OS cache dir under `buno/npm`)                                  |
 
 #### Remote modules
 

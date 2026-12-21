@@ -23,6 +23,7 @@ export { prefetchRemote } from "./prefetch.ts";
 export type { PrefetchRemoteOptions, PrefetchRemoteResult } from "./prefetch.ts";
 export {
   createRemoteCache,
+  defaultPackageCacheDir,
   defaultRemoteCacheDir,
   remoteCacheKey,
   remoteLoaderFor,
@@ -44,6 +45,7 @@ export type {
   DenoResolver,
   DenoResolverOptions,
   MaybePromise,
+  PackageInstaller,
   RemoteModuleHandler,
 } from "./resolver.ts";
 export {
@@ -67,7 +69,7 @@ export type { PackageSpecifier } from "./specifiers.ts";
 export { ensureBunfigScope, JSR_REGISTRY } from "./bunfig.ts";
 export { scanExtensionGraph } from "./scan.ts";
 export type { ExtensionGraph, ScannedPackage, ScanOptions } from "./scan.ts";
-export { ALIAS_MANIFEST, prepareExtensionDeps, readAliasManifest } from "./install.ts";
-export type { PreparedExtensionDeps, PrepareExtensionDepsOptions } from "./install.ts";
+export { ALIAS_MANIFEST, installPackages, prepareExtensionDeps, readAliasManifest } from "./install.ts";
+export type { InstallOptions, PreparedExtensionDeps, PrepareExtensionDepsOptions } from "./install.ts";
 export { importMapDependency, isValidPackageName, syncProject } from "./sync.ts";
 export type { SyncFile, SyncOptions, SyncResult } from "./sync.ts";

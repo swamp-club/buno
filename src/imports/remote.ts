@@ -87,13 +87,26 @@ export function remoteCacheKey(url: string): string {
   return createHash("sha256").update(normalizeRemoteUrl(url)).digest("hex");
 }
 
-/** Where remote modules are cached when no `remoteCacheDir` is given (a per-user cache, like DENO_DIR). */
-export function defaultRemoteCacheDir(env: Record<string, string | undefined> = process.env): string {
+/** The per-user `buno` cache directory under the OS cache directory. */
+function userCacheDir(env: Record<string, string | undefined>): string {
   let base: string;
   if (process.platform === "win32") base = env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
   else if (process.platform === "darwin") base = join(homedir(), "Library", "Caches");
   else base = env.XDG_CACHE_HOME || join(homedir(), ".cache");
-  return join(base, "buno", "remote");
+  return join(base, "buno");
+}
+
+/** Where remote modules are cached when no `remoteCacheDir` is given (a per-user cache, like DENO_DIR). */
+export function defaultRemoteCacheDir(env: Record<string, string | undefined> = process.env): string {
+  return join(userCacheDir(env), "remote");
+}
+
+/**
+ * Where packages an import names only at run time are installed when no
+ * `cacheDir` is given (`packageCacheDir`): a per-user cache, like DENO_DIR's npm cache.
+ */
+export function defaultPackageCacheDir(env: Record<string, string | undefined> = process.env): string {
+  return join(userCacheDir(env), "npm");
 }
 
 /**

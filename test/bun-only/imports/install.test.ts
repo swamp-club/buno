@@ -18,6 +18,8 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createDenoImportsPlugin,
+  installPackages,
+  parsePackageSpecifier,
   prepareExtensionDeps,
   type PrepareExtensionDepsOptions,
   readAliasManifest,
@@ -393,5 +395,39 @@ describe("a prepared cache drives the plugin", () => {
     const r = await run(["--no-install", out], join(tmp, "bundle"));
     expect(r.stderr).toBe("");
     expect(JSON.parse(r.stdout)).toEqual(expected);
+  });
+});
+
+describe("installPackages", () => {
+  const options = (cacheDir: string, extra: Record<string, unknown> = {}) => ({
+    cacheDir,
+    jsrRegistry: registry.url,
+    env: { NPM_CONFIG_REGISTRY: registry.url, BUN_INSTALL_CACHE_DIR: join(tmp, "bun-cache") },
+    ...extra,
+  });
+
+  test("merges packages into the cache's alias map, ignoring subpaths, and skips installed ones", async () => {
+    const cacheDir = join(tmp, "cache-packages");
+    await prepare(extension("one.ts", 'import { version } from "npm:buno-test-isodep@1";\nexport { version };\n'), cacheDir);
+    const r = await installPackages(["npm:buno-test-isodep@2.0.0/extra", "jsr:@fix/dual@1"], options(cacheDir));
+    expect(r.installed).toBe(true);
+    expect(r.specifiers).toEqual(["jsr:@fix/dual@1", "npm:buno-test-isodep@2.0.0"]);
+    expect(Object.keys(r.aliases).sort()).toEqual(["jsr:@fix/dual@1", "npm:buno-test-isodep@1", "npm:buno-test-isodep@2.0.0"]);
+    expect(readAliasManifest(cacheDir)).toEqual(r.aliases);
+    expect(version(cacheDir, "__buno_npm_buno-test-isodep_2_0_0")).toBe("2.0.0");
+    // The earlier extension keeps its package under its own name.
+    expect(version(cacheDir, "buno-test-isodep")).toBe("1.0.0");
+
+    const again = await installPackages(
+      [parsePackageSpecifier("npm:buno-test-isodep@2.0.0")!],
+      options(cacheDir, { bunPath: join(tmp, "no-such-bun") }),
+    );
+    expect(again.installed).toBe(false);
+  });
+
+  test("rejects anything but npm: and jsr: specifiers", async () => {
+    await expect(installPackages(["zod"], options(join(tmp, "cache-bad")))).rejects.toThrow(
+      "installPackages: not an npm: or jsr: specifier: zod",
+    );
   });
 });

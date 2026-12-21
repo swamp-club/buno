@@ -474,7 +474,10 @@ async function runGroup(
 
   // A remote cache turns buno's http(s) imports on (they are opt-in).
   const bunoSteps = join(work, `buno-steps-${index}.jsonl`);
+  // bunInstallEnv: packages a test imports that were not prepared are
+  // installed when the import runs, and only `work` is writable in the sandbox.
   const bunoEnv = {
+    ...bunInstallEnv,
     BUNO_IMPORTS_CACHE_DIR: cacheDir,
     BUNO_REMOTE_CACHE_DIR: join(work, `buno-remote-${index}`),
     BUNO_STEP_REPORT: bunoSteps,

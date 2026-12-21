@@ -205,6 +205,18 @@ describe("findDynamicImportCalls", () => {
     expect(findDynamicImportCalls(src)).toEqual([]);
     expect(findImportLiterals(src).map((l) => [l.value, l.dynamic])).toEqual([["./a.ts", false]]);
   });
+
+  test("a regular expression after the head of if / while / for is not a call", () => {
+    const src = [
+      "if (s) /^import(\\w*)/.test(s) && n++;",
+      "while (i--) /import(x)/.exec(s);",
+      "for (const l of ls) /import(y)/.test(l);",
+      "for await (const l of ls) /import(z)/.test(l);",
+      // A `/` after any other `)` divides.
+      "const q = f(a) / import(b);",
+    ].join("\n");
+    expect(findDynamicImportCalls(src).map((c) => src.slice(c.end, c.end + 1))).toEqual(["b"]);
+  });
 });
 
 describe("rewriteImports", () => {

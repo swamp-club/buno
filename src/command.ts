@@ -227,8 +227,18 @@ function isOwnExecutable(path: string): boolean {
   }
 }
 
-/** The import plugin's settings a `clearEnv` child keeps (it would otherwise lose its prepared cache). */
-const IMPORT_ENV = ["BUNO_IMPORTS_CACHE_DIR", "BUNO_REMOTE_CACHE_DIR", "BUNO_ALLOW_REMOTE"];
+/**
+ * The import plugin's settings a `clearEnv` child keeps (it would otherwise
+ * lose its prepared cache), and the Bun install cache its on-demand
+ * `bun install` uses.
+ */
+const IMPORT_ENV = [
+  "BUNO_IMPORTS_CACHE_DIR",
+  "BUNO_PACKAGE_CACHE_DIR",
+  "BUNO_REMOTE_CACHE_DIR",
+  "BUNO_ALLOW_REMOTE",
+  "BUN_INSTALL_CACHE_DIR",
+];
 
 /** Rewrites `deno run` / `deno eval` arguments to `Deno.execPath()` into bun's (src/deno_cli.ts). */
 function translateDenoChild(p: Prepared): void {

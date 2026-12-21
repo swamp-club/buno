@@ -23,9 +23,14 @@
  * the path, and onLoad serves the cached or fetched body. At runtime an
  * http(s) import is rewritten to the cached body file, and the onLoad filter
  * also covers the cache directory, so the cached module's own imports are
- * rewritten in turn (relative ones against its URL). A dynamic import with a
- * computed specifier in a cached module calls a helper that resolves it
- * against the module's URL when it runs.
+ * rewritten in turn (relative ones against its URL).
+ *
+ * At runtime a dynamic import with a computed specifier calls a helper that
+ * resolves it when it runs (in a cached remote module, against the module's
+ * URL), so an `npm:` / `jsr:` specifier or import-map key built at run time
+ * resolves as a literal one does. A package that is not prepared is
+ * installed then (`installMissing`), when remote modules are fetched, as
+ * Deno installs a package the first time an import reaches it.
  *
  * A runtime onLoad is told only the path, never the `type` an import asked
  * for, so a script imported as something else (`with { type: "text" }`) is
@@ -64,7 +69,7 @@ import {
   type MaybePromise,
 } from "./resolver.ts";
 import { compileWasmFile, wasmImportModules } from "./files.ts";
-import { createRemoteCache, REMOTE_URL, RemoteModuleCache } from "./remote.ts";
+import { createRemoteCache, REMOTE_URL, remoteModeFor, RemoteModuleCache } from "./remote.ts";
 import { externalMatcher } from "./specifiers.ts";
 import {
   findDynamicImportCalls,
@@ -252,6 +257,7 @@ function rootedAt(entry: string | undefined, options: DenoResolverOptions): Deno
     root: dirname(resolve(entry)),
     cacheDir: abs(options.cacheDir),
     remoteCacheDir: abs(options.remoteCacheDir),
+    packageCacheDir: abs(options.packageCacheDir),
   };
 }
 
@@ -448,11 +454,13 @@ function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
   const options = given.root !== undefined || given.config !== undefined ? given : rootedAt(runtimeEntry(), given);
   const remote = options.remote ?? createRemoteCache(options);
   // `external` is a bundling notion: at runtime every import must load.
-  const resolver = createDenoResolver({ ...options, external: [], remote });
+  // Packages are installed on demand with the same network permission as remote modules.
+  const installMissing = options.installMissing ?? remoteModeFor(options) === "fetch";
+  const resolver = createDenoResolver({ ...options, external: [], remote, installMissing });
   const cache = remote instanceof RemoteModuleCache ? remote : undefined;
   const filter = runtimeLoadFilter(undefined, cache?.dirs);
   const asType = nativeTypeSpecifier(filter);
-  const helper = remote ? installDynamicImportHelper(resolver, asType) : undefined;
+  const helper = installDynamicImportHelper(resolver, asType);
   build.onLoad({ filter }, (args): MaybePromise<OnLoadResult> => {
     const loader = loaderFor(args.path) ?? "js";
     const source = readFileSync(args.path, "utf8");
@@ -463,8 +471,8 @@ function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
       loader,
       (spec, type) =>
         then(resolver.resolveMaybeAsync(spec, args.path), (r) => asType(r?.path, spec, args.path, type)),
-      // A computed dynamic import in a remote module resolves against its URL, not the cache file.
-      isRemote && helper ? { dynamicImport: `${helper}(${JSON.stringify(args.path)}, ` } : {},
+      // The module's own `import()` loads what the helper does not resolve, from the module.
+      { dynamicImport: `${helper}(${JSON.stringify(args.path)}, (s, o) => import(s, o), ` },
     );
     return then(rewritten, (code): OnLoadResult => {
       const contents = code ?? source;
@@ -498,11 +506,14 @@ function asEsModule(source: string, loader: ScriptLoader): string {
 }
 
 /**
- * Registers the global function that computed dynamic imports of remote
- * modules call instead of `import(`, and returns the expression naming it.
- * It resolves the specifier from the importing module (relative ones
- * against its URL, bare ones through the import map) and imports the result,
- * as the type its options ask for.
+ * Registers the global function that computed dynamic imports call instead
+ * of `import(`, and returns the expression naming it. It resolves the
+ * specifier from the importing module (in a remote module, relative ones
+ * against its URL; bare ones through the import map; `npm:` / `jsr:`
+ * packages, installing them when they are missing) and imports the result,
+ * as the type its options ask for, with `nativeImport`: the module's own
+ * `import()`, so what the resolver leaves alone (relative paths of a local
+ * module, `node:`, packages from node_modules) resolves from the module.
  */
 function installDynamicImportHelper(
   resolver: ReturnType<typeof createDenoResolver>,
@@ -511,13 +522,14 @@ function installDynamicImportHelper(
   const key = `buno.imports.dynamicImport.${randomUUID()}`;
   (globalThis as Record<symbol, unknown>)[Symbol.for(key)] = (
     importer: string,
+    nativeImport: (specifier: string, options?: ImportCallOptions) => Promise<unknown>,
     specifier: unknown,
     importOptions?: ImportCallOptions,
   ): Promise<unknown> => {
     try {
       const spec = String(specifier);
       return Promise.resolve(resolver.resolveMaybeAsync(spec, importer)).then((r) =>
-        import(asType(r?.path, spec, importer, typeAttribute(importOptions)) ?? spec, importOptions)
+        nativeImport(asType(r?.path, spec, importer, typeAttribute(importOptions)) ?? spec, importOptions)
       );
     } catch (e) {
       return Promise.reject(e);
@@ -681,15 +693,17 @@ function loadCommonJs(path: string, source: string, asType: NativeTypeSpecifier)
 
 /**
  * Plugin options from `BUNO_DENO_CONFIG`, `BUNO_IMPORTS_CACHE_DIR`,
- * `BUNO_REMOTE_CACHE_DIR` and `BUNO_ALLOW_REMOTE` (`1`/`true`/`yes`/`on`,
- * `0`/`false`/`no`/`off` (no remote modules), or `cache-only`; anything else
- * is an error). Unset, remote modules are fetched as in Deno.
+ * `BUNO_PACKAGE_CACHE_DIR`, `BUNO_REMOTE_CACHE_DIR` and `BUNO_ALLOW_REMOTE`
+ * (`1`/`true`/`yes`/`on`, `0`/`false`/`no`/`off` (no remote modules), or
+ * `cache-only`; anything else is an error). Unset, remote modules are fetched
+ * and missing packages installed, as in Deno.
  */
 export function optionsFromEnv(env: Record<string, string | undefined> = process.env): DenoImportsOptions {
   const options: DenoImportsOptions = {};
   const config = env.BUNO_DENO_CONFIG;
   if (config) options.config = config === "none" ? false : config;
   if (env.BUNO_IMPORTS_CACHE_DIR) options.cacheDir = env.BUNO_IMPORTS_CACHE_DIR;
+  if (env.BUNO_PACKAGE_CACHE_DIR) options.packageCacheDir = env.BUNO_PACKAGE_CACHE_DIR;
   if (env.BUNO_REMOTE_CACHE_DIR) options.remoteCacheDir = env.BUNO_REMOTE_CACHE_DIR;
   const allow = env.BUNO_ALLOW_REMOTE?.trim().toLowerCase();
   if (allow) {

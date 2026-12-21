@@ -72,6 +72,8 @@ interface Token {
   type: "id" | "punct" | "str" | "num" | "tmpl" | "regex";
   value: string;
   start: number;
+  /** A `)` that closes the head of `if (…)`, `while (…)`, `for (…)` or `with (…)`: a statement, not an operand, follows. */
+  statementHead?: boolean;
 }
 
 /** A literal just recorded in an import position. */
@@ -153,6 +155,9 @@ const REGEX_AFTER_KEYWORD = new Set([
   "extends",
 ]);
 
+/** Keywords whose parenthesized head is followed by a statement, so a `/` after its `)` starts a regex. */
+const STATEMENT_HEADS = new Set(["if", "while", "for", "with"]);
+
 /** Words that, right before `import(`, make it the definition of a method named `import`. */
 const METHOD_MODIFIERS = new Set([
   "async",
@@ -181,7 +186,8 @@ function expressionAllowed(prev: Token | undefined): boolean {
     case "id":
       return REGEX_AFTER_KEYWORD.has(prev.value);
     case "punct":
-      return prev.value !== ")" && prev.value !== "]" && prev.value !== "}";
+      if (prev.value === ")") return prev.statementHead === true;
+      return prev.value !== "]" && prev.value !== "}";
     default:
       return false;
   }
@@ -228,6 +234,8 @@ class ImportLexer {
   #t3: Token | undefined;
   /** Open `(`s, innermost last: the `import(` call each one starts, if any. */
   #parens: (DynamicImportCall | undefined)[] = [];
+  /** Open `(`s, innermost last: whether each one starts the head of `if` / `while` / `for` / `with`. */
+  #heads: boolean[] = [];
   /** The token before each call's `import`. */
   readonly #before = new Map<DynamicImportCall, Token | undefined>();
   /** The `import(…)` whose `)` was the last token; the next token tells a call from a method definition. */
@@ -383,6 +391,7 @@ class ImportLexer {
       } else {
         const t1 = this.#t1;
         let closed: DynamicImportCall | undefined;
+        let statementHead = false;
         if (c === 40 /* ( */) {
           let call: DynamicImportCall | undefined;
           if (t1?.type === "id" && t1.value === "import" && !isMemberAccess(this.#t2)) {
@@ -391,10 +400,17 @@ class ImportLexer {
             this.#before.set(call, this.#t2);
           }
           this.#parens.push(call);
+          const head = t1?.type === "id" && t1.value === "await" && this.#t2?.value === "for" ? this.#t2 : t1;
+          this.#heads.push(
+            head?.type === "id" && STATEMENT_HEADS.has(head.value) &&
+              !isMemberAccess(head === t1 ? this.#t2 : this.#t3),
+          );
         } else if (c === 41 /* ) */) {
           closed = this.#parens.pop();
+          statementHead = this.#heads.pop() ?? false;
         }
-        this.#push({ type: "punct", value: src[i]!, start: i });
+        // `if (a) /re/.test(s)`: a `/` after such a `)` starts a regular expression.
+        this.#push({ type: "punct", value: src[i]!, start: i, ...(statementHead ? { statementHead } : {}) });
         this.#closed = closed;
         this.#i++;
       }

@@ -33,7 +33,14 @@ import { join, resolve } from "node:path";
 import { ensureBunfigScope, JSR_REGISTRY } from "./bunfig.ts";
 import { isRecord, readTextIfExists, runBun, stableJson, writeIfChanged } from "./files.ts";
 import { scanExtensionGraph, type ScanOptions } from "./scan.ts";
-import { aliasName, canonicalKey, installName, npmInstallTarget, parsePackageSpecifier } from "./specifiers.ts";
+import {
+  aliasName,
+  canonicalKey,
+  installName,
+  npmInstallTarget,
+  type PackageSpecifier,
+  parsePackageSpecifier,
+} from "./specifiers.ts";
 
 export interface PrepareExtensionDepsOptions extends ScanOptions {
   /** The managed cache directory (created if missing). Relative paths are resolved from the working directory. */
@@ -311,27 +318,35 @@ function primaryDependencies(aliases: Record<string, string>, existing: unknown)
   return out;
 }
 
-/**
- * Scans `entries`, merges their packages into `cacheDir`'s alias map,
- * writes the cache's package.json / bunfig.toml / buno-aliases.json, and
- * runs `bun install` when the dependency set changed.
- */
-export async function prepareExtensionDeps(
-  entries: string | string[],
-  options: PrepareExtensionDepsOptions,
-): Promise<PreparedExtensionDeps> {
-  const cacheDir = resolve(options.cacheDir);
-  const graph = scanExtensionGraph(entries, options);
+/** Options of `installIntoCache` / `installPackages`: those of `prepareExtensionDeps` that are not about scanning. */
+export type InstallOptions = Pick<
+  PrepareExtensionDepsOptions,
+  "cacheDir" | "install" | "jsrRegistry" | "env" | "bunPath" | "lockTimeoutMs"
+>;
+
+/** `{ canonicalKey: alias }` for the packages `specs` name (subpaths ignored). */
+function wantedFor(specs: Iterable<string | PackageSpecifier>, caller: string): Record<string, string> {
   const wanted: Record<string, string> = {};
-  for (const p of graph.packages) wanted[p.key] = aliasName(p.package);
-  for (const spec of options.specifiers ?? []) {
-    const p = parsePackageSpecifier(spec);
-    if (!p) throw new Error(`prepareExtensionDeps: not an npm: or jsr: specifier: ${spec}`);
+  for (const spec of specs) {
+    const p = typeof spec === "string" ? parsePackageSpecifier(spec) : spec;
+    if (!p) throw new Error(`${caller}: not an npm: or jsr: specifier: ${spec}`);
     const pkg = { ...p, subpath: "" };
     wanted[canonicalKey(pkg)] = aliasName(pkg);
   }
-  const specifiers = Object.keys(wanted).sort();
+  return wanted;
+}
 
+/**
+ * Merges `wanted` (`canonicalKey` → alias) into `cacheDir`'s alias map,
+ * writes the cache's package.json / bunfig.toml / buno-aliases.json, and runs
+ * `bun install` when the dependency set changed: one caller at a time per
+ * cache directory, in this process and across processes.
+ */
+async function installIntoCache(
+  wanted: Record<string, string>,
+  options: InstallOptions,
+): Promise<{ cacheDir: string; aliases: Record<string, string>; installed: boolean }> {
+  const cacheDir = resolve(options.cacheDir);
   return await serialize(cacheDir, async () => {
     mkdirSync(cacheDir, { recursive: true });
     return await withInstallLock(cacheDir, options.lockTimeoutMs ?? 600_000, async () => {
@@ -393,7 +408,40 @@ export async function prepareExtensionDeps(
         }
       }
       writeIfChanged(join(cacheDir, ALIAS_MANIFEST), stableJson({ aliases }));
-      return { cacheDir, aliases, installed, specifiers, remote: graph.remote };
+      return { cacheDir, aliases, installed };
     });
   });
+}
+
+/**
+ * Scans `entries`, merges their packages into `cacheDir`'s alias map,
+ * writes the cache's package.json / bunfig.toml / buno-aliases.json, and
+ * runs `bun install` when the dependency set changed.
+ */
+export async function prepareExtensionDeps(
+  entries: string | string[],
+  options: PrepareExtensionDepsOptions,
+): Promise<PreparedExtensionDeps> {
+  const graph = scanExtensionGraph(entries, options);
+  const wanted: Record<string, string> = {};
+  for (const p of graph.packages) wanted[p.key] = aliasName(p.package);
+  Object.assign(wanted, wantedFor(options.specifiers ?? [], "prepareExtensionDeps"));
+  const specifiers = Object.keys(wanted).sort();
+  const r = await installIntoCache(wanted, options);
+  return { ...r, specifiers, remote: graph.remote };
+}
+
+/**
+ * Installs the `npm:` / `jsr:` packages `specs` name (subpaths ignored) into
+ * the cache `cacheDir`, merged with what it already holds, as
+ * `prepareExtensionDeps` does for a scanned module graph. The import plugin
+ * uses it for packages an import only names at run time.
+ */
+export async function installPackages(
+  specs: Iterable<string | PackageSpecifier>,
+  options: InstallOptions,
+): Promise<{ cacheDir: string; aliases: Record<string, string>; installed: boolean; specifiers: string[] }> {
+  const wanted = wantedFor(specs, "installPackages");
+  const r = await installIntoCache(wanted, options);
+  return { ...r, specifiers: Object.keys(wanted).sort() };
 }

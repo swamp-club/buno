@@ -2,12 +2,13 @@
 // Bun only calls runtime onResolve for the entry, so these prove the onLoad
 // rewriting; each fixture fails to run without the preload.
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { optionsFromEnv, remoteModeFor, runtimeLoadFilter } from "../../../src/imports/mod.ts";
 import { cache, project, projectOutput, repo, run, versions, versionsOutput } from "./_fixtures.ts";
+import { type FakeRegistry, fixturePackages, startRegistry } from "./_registry.ts";
 
 const preload = join(repo, "src/imports.ts");
 
@@ -78,13 +79,16 @@ describe("bun --preload buno/imports", () => {
     expect(JSON.parse(r.stdout)).toEqual(versionsOutput);
   });
 
+  // cache-only: otherwise the plugin would install it (into the fixture cache, from the real registry).
   test("an unresolvable npm: import fails with the resolver's message", async () => {
     const r = await run(["--preload", preload, "missing.ts"], versions, {
       BUNO_DENO_CONFIG: "none",
       BUNO_IMPORTS_CACHE_DIR: cache,
+      BUNO_ALLOW_REMOTE: "cache-only",
     });
     expect(r.code).not.toBe(0);
     expect(r.stderr).toContain('Cannot resolve "npm:isodep@9"');
+    expect(r.stderr).toContain("on-demand install is off");
   });
 
   // buno/imports goes first: the polyfill's `load` event timer imports
@@ -106,6 +110,134 @@ describe("bun --preload buno/imports", () => {
     });
     expect(r.stderr).toBe("");
     expect(JSON.parse(r.stdout)).toEqual(versionsOutput);
+  });
+});
+
+describe("packages installed on demand", () => {
+  let registry: FakeRegistry;
+  const dirs: string[] = [];
+  beforeAll(() => {
+    registry = startRegistry(fixturePackages());
+  });
+  afterAll(() => {
+    registry.stop();
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  /** A temp project with `files`, an empty cache whose bunfig points `@jsr` at the fake registry, and the env for it. */
+  function setup(files: Record<string, string>) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "buno-on-demand-")));
+    dirs.push(dir);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    const cacheDir = join(dir, ".cache");
+    mkdirSync(cacheDir);
+    writeFileSync(join(cacheDir, "bunfig.toml"), `[install.scopes]\n"@jsr" = ${JSON.stringify(registry.url)}\n`);
+    const env: Record<string, string | undefined> = {
+      BUNO_DENO_CONFIG: "none",
+      BUNO_IMPORTS_CACHE_DIR: cacheDir,
+      NPM_CONFIG_REGISTRY: registry.url,
+      BUN_INSTALL_CACHE_DIR: join(dir, ".bun-cache"),
+      BUNO_ALLOW_REMOTE: undefined,
+    };
+    return { dir, cacheDir, env };
+  }
+
+  const computed = {
+    "main.ts": 'const v = "2.0.0";\n' +
+      "const m = await import(`npm:buno-test-isodep@${v}`);\n" +
+      'const major = "1";\n' +
+      "const s = await import(`jsr:@fix/dual@${major}/sub`);\n" +
+      "console.log(JSON.stringify({ version: m.version, sub: s.sub }));\n",
+  };
+
+  test("a computed npm:/jsr: dynamic import installs the package", async () => {
+    const { dir, env } = setup(computed);
+    const r = await run(["--preload", preload, "main.ts"], dir, env);
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toEqual({ version: "isodep@2", sub: "@fix/dual@1/sub" });
+    // Installed once: a second run fetches nothing.
+    const before = registry.requests.length;
+    const again = await run(["--preload", preload, "main.ts"], dir, env);
+    expect(again.stderr).toBe("");
+    expect(registry.requests.length).toBe(before);
+  });
+
+  test("with BUNO_ALLOW_REMOTE=cache-only it fails, naming the package and why", async () => {
+    const { dir, env } = setup(computed);
+    const before = registry.requests.length;
+    const r = await run(["--preload", preload, "main.ts"], dir, { ...env, BUNO_ALLOW_REMOTE: "cache-only" });
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain('Cannot resolve "npm:buno-test-isodep@2.0.0"');
+    expect(r.stderr).toContain("on-demand install is off");
+    expect(registry.requests.length).toBe(before);
+  });
+
+  test("a module generated at run time may import a package nobody prepared", async () => {
+    const { dir, env } = setup({
+      "main.ts": 'import { mkdtempSync, writeFileSync } from "node:fs";\n' +
+        'import { tmpdir } from "node:os";\n' +
+        'import { join } from "node:path";\n' +
+        'import { pathToFileURL } from "node:url";\n' +
+        'const out = join(mkdtempSync(join(tmpdir(), "buno-gen-")), "gen.ts");\n' +
+        'writeFileSync(out, \'import { version } from "npm:buno-test-isodep@1.0.0";\\nexport const v = version;\\n\');\n' +
+        "const m = await import(pathToFileURL(out).href);\n" +
+        "console.log(JSON.stringify(m.v));\n",
+    });
+    const r = await run(["--preload", preload, "main.ts"], dir, env);
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toBe("isodep@1");
+  });
+
+  test("a package that does not exist fails with the install error", async () => {
+    const { dir, env } = setup({
+      "main.ts": 'const name = "buno-test-nope";\nawait import(`npm:${name}@1`);\n',
+    });
+    const r = await run(["--preload", preload, "main.ts"], dir, env);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/Cannot resolve "npm:buno-test-nope@1": installing npm:buno-test-nope@1 into .* failed/);
+  });
+
+  test("computed relative and node: imports still resolve from the importing module", async () => {
+    const { dir, env } = setup({
+      "main.ts": 'import { out } from "./sub/a.ts";\nconsole.log(JSON.stringify(await out()));\n',
+      "sub/a.ts": "export async function out() {\n" +
+        '  const rel = "./b" + ".ts";\n' +
+        '  const node = "node:" + "path";\n' +
+        "  const b = await import(rel);\n" +
+        "  const p = await import(node);\n" +
+        "  return { b: b.b, sep: p.sep };\n" +
+        "}\n",
+      "sub/b.ts": 'export const b = "sub/b";\n',
+    });
+    const r = await run(["--preload", preload, "main.ts"], dir, env);
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toEqual({ b: "sub/b", sep: "/" });
+    // A missing relative module keeps Bun's own error, from the importing module.
+    rmSync(join(dir, "sub/b.ts"));
+    const missing = await run(["--preload", preload, "main.ts"], dir, env);
+    expect(missing.code).not.toBe(0);
+    expect(missing.stderr).toContain(`Cannot find module './b.ts' from '${join(dir, "sub/a.ts")}'`);
+  });
+
+  test("without BUNO_IMPORTS_CACHE_DIR, packages go to BUNO_PACKAGE_CACHE_DIR", async () => {
+    const { dir, env } = setup(computed);
+    const pkgCache = join(dir, ".pkg-cache");
+    mkdirSync(pkgCache);
+    writeFileSync(join(pkgCache, "bunfig.toml"), `[install.scopes]\n"@jsr" = ${JSON.stringify(registry.url)}\n`);
+    const r = await run(["--preload", preload, "main.ts"], dir, {
+      ...env,
+      BUNO_IMPORTS_CACHE_DIR: undefined,
+      BUNO_PACKAGE_CACHE_DIR: pkgCache,
+    });
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toEqual({ version: "isodep@2", sub: "@fix/dual@1/sub" });
+    expect(Object.keys(JSON.parse(readFileSync(join(pkgCache, "buno-aliases.json"), "utf8")).aliases).sort()).toEqual([
+      "jsr:@fix/dual@1",
+      "npm:buno-test-isodep@2.0.0",
+    ]);
   });
 });
 

@@ -3,10 +3,16 @@
 // the alias map, externals, and the remote-module hook.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createDenoResolver, DenoResolveError, type RemoteModuleHandler } from "../../../src/imports/resolver.ts";
+import {
+  createDenoResolver,
+  DenoResolveError,
+  type PackageInstaller,
+  type RemoteModuleHandler,
+} from "../../../src/imports/resolver.ts";
+import { aliasName, canonicalKey, parsePackageSpecifier } from "../../../src/imports/specifiers.ts";
 import { repo, run } from "./_fixtures.ts";
 import { startRegistry } from "./_registry.ts";
 
@@ -524,5 +530,179 @@ describe("remote module hook", () => {
     expect(await r.resolveAsync("https://example.com/x.ts")).toEqual({ path: "/cache/file.ts", external: false });
     expect(r.resolveMaybeAsync("https://example.com/x.ts")).toBeInstanceOf(Promise);
     expect(r.resolveMaybeAsync("greet")).toEqual({ path: join(project, "src/greet/root.ts"), external: false });
+  });
+});
+
+describe("installMissing", () => {
+  /**
+   * An installer that writes `<dir>/node_modules/<alias>` for each package
+   * (its `index.js` exports the canonical key) and merges the alias map, as
+   * installPackages does; `fail` names packages whose install throws.
+   */
+  function fakeInstaller(fail: (key: string) => boolean = () => false) {
+    const calls: string[][] = [];
+    const installer: PackageInstaller = async (packages, dir) => {
+      const keys = packages.map(canonicalKey);
+      calls.push(keys);
+      const bad = keys.find(fail);
+      if (bad) throw new Error(`no such package ${bad}`);
+      const file = join(dir, "buno-aliases.json");
+      let aliases: Record<string, string> = {};
+      try {
+        aliases = JSON.parse(readFileSync(file, "utf8")).aliases;
+      } catch {
+        // First install.
+      }
+      for (const p of packages) {
+        const alias = aliasName(p);
+        const pkgDir = join(dir, "node_modules", alias);
+        mkdirSync(pkgDir, { recursive: true });
+        writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: alias, version: "1.0.0", main: "index.js" }));
+        writeFileSync(join(pkgDir, "index.js"), `export default ${JSON.stringify(canonicalKey(p))};\n`);
+        aliases[canonicalKey(p)] = alias;
+      }
+      writeFileSync(file, JSON.stringify({ aliases }));
+      return aliases;
+    };
+    return { calls, installer };
+  }
+
+  const aliasFile = (dir: string, spec: string) =>
+    join(dir, "node_modules", aliasName(parsePackageSpecifier(spec)!), "index.js");
+
+  test("installs a missing package into cacheDir and resolves it", async () => {
+    const dir = temp();
+    const cacheDir = join(dir, "cache");
+    const { calls, installer } = fakeInstaller();
+    const r = createDenoResolver({ root: dir, config: false, cacheDir, installMissing: true, installer });
+    expect((await r.resolveAsync("npm:pkg-a@1", join(dir, "main.ts")))?.path).toBe(aliasFile(cacheDir, "npm:pkg-a@1"));
+    expect(calls).toEqual([["npm:pkg-a@1"]]);
+    // Installed now: no second install.
+    expect((await r.resolveAsync("npm:pkg-a@1", join(dir, "main.ts")))?.path).toBe(aliasFile(cacheDir, "npm:pkg-a@1"));
+    expect(calls).toHaveLength(1);
+  });
+
+  test("packages missing in the same tick are installed together", async () => {
+    const dir = temp();
+    const { calls, installer } = fakeInstaller();
+    const r = createDenoResolver({ root: dir, config: false, cacheDir: join(dir, "cache"), installMissing: true, installer });
+    const importer = join(dir, "main.ts");
+    await Promise.all([
+      r.resolveMaybeAsync("npm:pkg-a@1", importer),
+      r.resolveMaybeAsync("npm:pkg-b@2", importer),
+      r.resolveMaybeAsync("npm:pkg-a@1/sub", importer),
+    ]).catch(() => {}); // pkg-a has no ./sub file; only the install count matters here.
+    expect(calls).toEqual([["npm:pkg-a@1", "npm:pkg-b@2"]]);
+  });
+
+  test("resolve() never installs; resolveAsync() does", () => {
+    const dir = temp();
+    const { calls, installer } = fakeInstaller();
+    const r = createDenoResolver({ root: dir, config: false, cacheDir: join(dir, "cache"), installMissing: true, installer });
+    expect(() => r.resolve("npm:pkg-a@1", join(dir, "main.ts"))).toThrow(/resolveAsync\(\) installs npm:pkg-a@1/);
+    expect(calls).toEqual([]);
+  });
+
+  test("off by default; with allowRemote cache-only or false the error says so", async () => {
+    const dir = temp();
+    const { calls, installer } = fakeInstaller();
+    const importer = join(dir, "main.ts");
+    const plain = createDenoResolver({ root: dir, config: false, cacheDir: join(dir, "cache"), installer });
+    await expect(plain.resolveAsync("npm:pkg-a@1", importer)).rejects.toThrow(/^Cannot resolve "npm:pkg-a@1" \(tried [^)]*\)$/);
+    for (const allowRemote of ["cache-only", false] as const) {
+      const r = createDenoResolver({ root: dir, config: false, cacheDir: join(dir, "cache"), allowRemote, installer });
+      await expect(r.resolveAsync("npm:pkg-a@1", importer)).rejects.toThrow(
+        allowRemote ? /on-demand install is off .*BUNO_ALLOW_REMOTE=cache-only/ : /on-demand install is off .*BUNO_ALLOW_REMOTE=0/,
+      );
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test("a failed install is reported, then tried again by the next import; it fails only its own package", async () => {
+    const dir = temp();
+    const cacheDir = join(dir, "cache");
+    let registryDown = true;
+    const { calls, installer } = fakeInstaller((k) => registryDown && k === "npm:nope@1");
+    const r = createDenoResolver({ root: dir, config: false, cacheDir, installMissing: true, installer });
+    const importer = join(dir, "main.ts");
+    const [good, bad] = await Promise.allSettled([
+      r.resolveAsync("npm:pkg-a@1", importer),
+      r.resolveAsync("npm:nope@1", importer),
+    ]);
+    expect(good).toEqual({ status: "fulfilled", value: { path: aliasFile(cacheDir, "npm:pkg-a@1"), external: false } });
+    expect((bad as PromiseRejectedResult).reason).toBeInstanceOf(DenoResolveError);
+    expect(String((bad as PromiseRejectedResult).reason.message)).toBe(
+      `Cannot resolve "npm:nope@1": installing npm:nope@1 into ${cacheDir} failed: no such package npm:nope@1`,
+    );
+    // The batch, then each package alone.
+    expect(calls).toEqual([["npm:pkg-a@1", "npm:nope@1"], ["npm:pkg-a@1"], ["npm:nope@1"]]);
+    // The failure is not remembered: the next import installs again.
+    await expect(r.resolveAsync("npm:nope@1", importer)).rejects.toThrow(/installing npm:nope@1 .* failed/);
+    expect(calls).toHaveLength(4);
+    expect(calls[3]).toEqual(["npm:nope@1"]);
+    // Once the install works, the import resolves, and later ones need no install.
+    registryDown = false;
+    expect((await r.resolveAsync("npm:nope@1", importer))?.path).toBe(aliasFile(cacheDir, "npm:nope@1"));
+    expect(calls).toHaveLength(5);
+    expect((await r.resolveAsync("npm:nope@1", importer))?.path).toBe(aliasFile(cacheDir, "npm:nope@1"));
+    expect(calls).toHaveLength(5);
+  });
+
+  test("an install that does not provide the package is an error, not a loop", async () => {
+    const dir = temp();
+    const calls: string[][] = [];
+    const installer: PackageInstaller = async (packages) => {
+      calls.push(packages.map(canonicalKey));
+      return {};
+    };
+    const r = createDenoResolver({ root: dir, config: false, cacheDir: join(dir, "cache"), installMissing: true, installer });
+    await expect(r.resolveAsync("npm:pkg-a@1", join(dir, "main.ts"))).rejects.toThrow(
+      /npm:pkg-a@1 was installed into .*, but it still does not resolve/,
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  test("without a cacheDir it installs into packageCacheDir, searched after the project's node_modules", async () => {
+    const dir = temp();
+    const pkgCache = join(dir, "pkg-cache");
+    const own = join(dir, "node_modules", "pkg-own");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, "package.json"), JSON.stringify({ name: "pkg-own", version: "1.0.0", main: "index.js" }));
+    writeFileSync(join(own, "index.js"), "export default 1;\n");
+    const { calls, installer } = fakeInstaller();
+    const r = createDenoResolver({ root: dir, config: false, packageCacheDir: "pkg-cache", installMissing: true, installer });
+    const importer = join(dir, "main.ts");
+    expect((await r.resolveAsync("npm:pkg-own@1", importer))?.path).toBe(join(own, "index.js"));
+    expect((await r.resolveAsync("npm:pkg-a@1", importer))?.path).toBe(aliasFile(pkgCache, "npm:pkg-a@1"));
+    expect(calls).toEqual([["npm:pkg-a@1"]]);
+    // Another resolver (another process) finds it there without installing.
+    const again = fakeInstaller();
+    const r2 = createDenoResolver({ root: dir, config: false, packageCacheDir: pkgCache, installMissing: true, installer: again.installer });
+    expect(r2.resolve("npm:pkg-a@1", importer)?.path).toBe(aliasFile(pkgCache, "npm:pkg-a@1"));
+    expect(again.calls).toEqual([]);
+  });
+
+  test("a missing subpath of an installed package that exports only subpaths installs nothing", async () => {
+    const dir = temp();
+    const pkg = join(dir, "node_modules", "only-sub");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "only-sub", version: "1.0.0", exports: { "./a": "./a.js" } }));
+    writeFileSync(join(pkg, "a.js"), "export default 1;\n");
+    const { calls, installer } = fakeInstaller();
+    const r = createDenoResolver({ root: dir, config: false, packageCacheDir: "pkg-cache", installMissing: true, installer });
+    const importer = join(dir, "main.ts");
+    expect((await r.resolveAsync("npm:only-sub@1/a", importer))?.path).toBe(join(pkg, "a.js"));
+    await expect(r.resolveAsync("npm:only-sub@1/b", importer)).rejects.toThrow(
+      /^Cannot resolve "npm:only-sub@1\/b" \(tried [^)]*\)$/,
+    );
+    expect(calls).toEqual([]);
+  });
+
+  test("explicit aliases still see what was installed on demand", async () => {
+    const dir = temp();
+    const cacheDir = join(dir, "cache");
+    const { installer } = fakeInstaller();
+    const r = createDenoResolver({ root: dir, config: false, cacheDir, aliases: {}, installMissing: true, installer });
+    expect((await r.resolveAsync("npm:pkg-a@1", join(dir, "main.ts")))?.path).toBe(aliasFile(cacheDir, "npm:pkg-a@1"));
   });
 });

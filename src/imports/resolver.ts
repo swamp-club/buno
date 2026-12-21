@@ -32,6 +32,13 @@
  *    packages that depend on it (peer dependencies) share one instance.
  *    Only directories with a `node_modules` above them are searched, so
  *    Bun's auto-install never fetches a package behind the cache's back.
+ * 6. With `installMissing`, a package rule 5 does not find is installed into
+ *    `<cacheDir>` (without one, the per-user `packageCacheDir`, searched
+ *    last, also with `allowRemote: "cache-only"`) and resolved again, as
+ *    Deno installs a package the first time an import reaches it: a
+ *    generated module's imports, a computed dynamic import. Only
+ *    `resolveAsync` / `resolveMaybeAsync` install; after a failed install,
+ *    the next import of the package tries again.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -45,7 +52,7 @@ import {
   loadWorkspace,
   type SpecifierMap,
 } from "./config.ts";
-import { createRemoteCache } from "./remote.ts";
+import { createRemoteCache, defaultPackageCacheDir } from "./remote.ts";
 import {
   canonicalKey,
   externalMatcher,
@@ -89,6 +96,19 @@ export interface DenoImportsOptions {
   allowRemote?: boolean | "cache-only";
   /** Remote fetch timeout per request. Default 30 000 ms. */
   fetchTimeoutMs?: number;
+  /**
+   * Install an `npm:` / `jsr:` package that is not prepared when an import
+   * reaches it (`resolveAsync` / `resolveMaybeAsync` only), as Deno does,
+   * then resolve the import again. Default false; the runtime plugin turns
+   * it on when `allowRemote` fetches (the default).
+   */
+  installMissing?: boolean;
+  /**
+   * Where `installMissing` installs when there is no `cacheDir` (relative to
+   * `root`); searched after every other place. Default: a per-user cache
+   * directory (`defaultPackageCacheDir()`, like DENO_DIR's npm cache).
+   */
+  packageCacheDir?: string;
 }
 
 /**
@@ -111,7 +131,16 @@ export interface DenoResolverOptions extends DenoImportsOptions {
    * modules are turned off (`allowRemote: false`).
    */
   remote?: RemoteModuleHandler;
+  /**
+   * Installs packages for `installMissing` into the cache directory `dir`
+   * and returns its whole alias map. Default: `installPackages()`
+   * (install.ts), loaded on first use.
+   */
+  installer?: PackageInstaller;
 }
+
+/** See `DenoResolverOptions.installer`. */
+export type PackageInstaller = (packages: PackageSpecifier[], dir: string) => Promise<Record<string, string>>;
 
 export interface DenoResolution {
   /** Absolute file path, or the specifier itself when `external`. */
@@ -169,6 +198,58 @@ export type MaybePromise<T> = T | Promise<T>;
 export class DenoResolveError extends Error {
   override name = "DenoResolveError";
 }
+
+/** An `npm:` / `jsr:` package that is not installed anywhere the resolver looks. */
+class MissingPackageError extends DenoResolveError {
+  constructor(message: string, readonly pkg: PackageSpecifier) {
+    super(message);
+  }
+}
+
+/** How `run` treats a missing package: install it, report that only an async call would, or report that the install did not help. */
+type InstallMode = "install" | "sync" | "retry";
+
+/** A cache directory's `buno-aliases.json`, re-read when it changes (or after `invalidate()`). */
+interface AliasReader {
+  read(): Readonly<Record<string, string>>;
+  invalidate(): void;
+}
+
+function aliasReader(dir: string): AliasReader {
+  const file = resolve(dir, ALIAS_MANIFEST);
+  let map: Record<string, string> = {};
+  let stamp = "";
+  return {
+    read() {
+      let now = "";
+      try {
+        const st = statSync(file);
+        now = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        now = "";
+      }
+      if (now !== stamp) {
+        stamp = now;
+        map = {};
+        if (now) {
+          const parsed = JSON.parse(readFileSync(file, "utf8")) as { aliases?: unknown };
+          const a = parsed.aliases;
+          if (typeof a === "object" && a !== null) {
+            for (const [k, v] of Object.entries(a)) if (typeof v === "string") map[k] = v;
+          }
+        }
+      }
+      return map;
+    },
+    invalidate() {
+      stamp = "?";
+    },
+  };
+}
+
+/** `installPackages()`, imported when first needed: most processes never install. */
+const defaultInstaller: PackageInstaller = async (packages, dir) =>
+  (await import("./install.ts")).installPackages(packages, { cacheDir: dir }).then((r) => r.aliases);
 
 interface CompiledMap {
   exact: Map<string, string>;
@@ -354,33 +435,21 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     named.sort((a, b) => b.name!.length - a.name!.length);
   }
 
-  // Alias map: explicit, or the installer's manifest (re-read when it changes).
-  let manifestAliases: Record<string, string> = {};
-  let manifestStamp = "";
-  const aliases = (): Readonly<Record<string, string>> => {
-    if (options.aliases) return options.aliases;
-    if (!cacheDir) return manifestAliases;
-    const file = resolve(cacheDir, ALIAS_MANIFEST);
-    let stamp = "";
-    try {
-      const st = statSync(file);
-      stamp = `${st.mtimeMs}:${st.size}`;
-    } catch {
-      stamp = "";
-    }
-    if (stamp !== manifestStamp) {
-      manifestStamp = stamp;
-      manifestAliases = {};
-      if (stamp) {
-        const parsed = JSON.parse(readFileSync(file, "utf8")) as { aliases?: unknown };
-        const a = parsed.aliases;
-        if (typeof a === "object" && a !== null) {
-          for (const [k, v] of Object.entries(a)) if (typeof v === "string") manifestAliases[k] = v;
-        }
-      }
-    }
-    return manifestAliases;
-  };
+  // On-demand installs (rule 6) go to the cache directory, else to a per-user
+  // one that is searched only after everything else.
+  const installMissing = options.installMissing === true;
+  const installDir = cacheDir ??
+    (options.packageCacheDir === undefined ? defaultPackageCacheDir() : resolve(rootDir, options.packageCacheDir));
+  // Offline (`allowRemote: "cache-only"`) still finds what an earlier run installed there.
+  const fallbackDir = !cacheDir && (installMissing || options.allowRemote === "cache-only") ? installDir : undefined;
+  const fallbackAliases = fallbackDir ? aliasReader(fallbackDir) : undefined;
+
+  // Alias map: explicit (plus what was installed on demand), or the installer's
+  // manifest (re-read when it changes).
+  const manifest = cacheDir ? aliasReader(cacheDir) : undefined;
+  let installedAliases: Record<string, string> = {};
+  let explicitAliases = options.aliases;
+  const aliases = (): Readonly<Record<string, string>> => explicitAliases ?? manifest?.read() ?? {};
 
   function workspaceExport(name: string, subpath: string, spec: string): string | undefined {
     for (const cfg of named) {
@@ -452,7 +521,46 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
       if (best) return best;
       tried.push(`${requests.map(([r]) => r).join(" | ")} from ${dir}`);
     }
-    throw new DenoResolveError(`Cannot resolve "${spec}" (tried ${tried.join("; ")})`);
+    const fallback = fallbackDir ? fallbackAliases!.read()[canonicalKey(p)] : undefined;
+    if (fallback) {
+      const shared = sharedCopy(fallback, installName(p), fallbackDir!);
+      const hit = (shared ? tryResolveSync(shared + p.subpath, fallbackDir!, true) : undefined) ??
+        tryResolveSync(fallback + p.subpath, fallbackDir!, true);
+      if (hit) return hit;
+      tried.push(`${fallback + p.subpath} from ${fallbackDir}`);
+    }
+    const message = `Cannot resolve "${spec}" (tried ${tried.join("; ")})`;
+    // The package is there, only the subpath is not: installing it again would not help.
+    if (p.subpath !== "" && packagePresent(p, spec, importerDir, key)) throw new DenoResolveError(message);
+    throw new MissingPackageError(message, p);
+  }
+
+  /**
+   * Whether `p`'s package is installed where `resolvePackage` looks: its root
+   * resolves, or (a package that exports only subpaths) its package.json is
+   * there, under its alias or its own name.
+   */
+  function packagePresent(p: PackageSpecifier, spec: string, importerDir: string, key?: string): boolean {
+    try {
+      resolvePackage({ ...p, subpath: "" }, spec, importerDir, key);
+      return true;
+    } catch {
+      // No root export, or not installed: look for the package itself.
+    }
+    const name = installName(p);
+    const alias = aliases()[canonicalKey(p)];
+    if (alias && cacheDir && readManifest(join(cacheDir, "node_modules", alias)) !== undefined) return true;
+    const fallback = fallbackDir ? fallbackAliases!.read()[canonicalKey(p)] : undefined;
+    if (fallback && readManifest(join(fallbackDir!, "node_modules", fallback)) !== undefined) return true;
+    for (const dir of searchDirs(importerDir)) {
+      for (let d = dir;; d = dirname(d)) {
+        for (const n of new Set([name, p.name, ...(key === undefined ? [] : [key])])) {
+          if (readManifest(join(d, "node_modules", n))?.name === name) return true;
+        }
+        if (dirname(d) === d) break;
+      }
+    }
+    return false;
   }
 
   /**
@@ -591,8 +699,115 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     );
   }
 
-  function run(specifier: string, importer: string | undefined): MaybePromise<DenoResolution | undefined> {
-    const o = core(specifier, importer);
+  const installer = options.installer ?? defaultInstaller;
+  /** On-demand installs by package (`canonicalKey`, no subpath): in flight or done; a failure is forgotten once its waiters have it. */
+  const installs = new Map<string, Promise<void>>();
+  /** Packages asked for in this tick, installed together. */
+  let batch: Map<string, PackageSpecifier> | undefined;
+  /** The current batch's install: the error of each package that failed. */
+  let batchDone: Promise<Map<string, unknown>> | undefined;
+
+  async function installNow(packages: PackageSpecifier[]): Promise<void> {
+    const installed = await installer(packages, installDir);
+    if (installDir === cacheDir) manifest?.invalidate();
+    else fallbackAliases?.invalidate();
+    if (options.aliases && installDir === cacheDir) {
+      installedAliases = { ...installedAliases, ...installed };
+      explicitAliases = { ...installedAliases, ...options.aliases };
+    }
+  }
+
+  /**
+   * Installs `p` into `installDir`, with the other packages missing in this
+   * tick (one module's imports). When that fails, each is installed alone,
+   * so one package that does not exist fails only its own imports.
+   */
+  function installPackage(p: PackageSpecifier): Promise<void> {
+    const pkg = { ...p, subpath: "" };
+    const key = canonicalKey(pkg);
+    const known = installs.get(key);
+    if (known) return known;
+    if (!batch) {
+      const packages = batch = new Map<string, PackageSpecifier>();
+      batchDone = Promise.resolve().then(async () => {
+        batch = undefined;
+        const failures = new Map<string, unknown>();
+        try {
+          await installNow([...packages.values()]);
+        } catch (e) {
+          if (packages.size === 1) failures.set([...packages.keys()][0]!, e);
+          else {
+            for (const [k, one] of packages) {
+              try {
+                await installNow([one]);
+              } catch (e1) {
+                failures.set(k, e1);
+              }
+            }
+          }
+        }
+        return failures;
+      });
+    }
+    batch.set(key, pkg);
+    const done = batchDone!.then((failures) => {
+      if (failures.has(key)) throw failures.get(key);
+    });
+    done.catch(() => {
+      // Each caller reports it. Forget a failure, so the next import tries again
+      // (as Deno does); the imports waiting now have all seen it.
+      if (installs.get(key) === done) installs.delete(key);
+    });
+    installs.set(key, done);
+    return done;
+  }
+
+  /** `e` (a package found nowhere) for a resolution in `mode`: an install and a second try, or an error. */
+  function missing(
+    e: MissingPackageError,
+    specifier: string,
+    importer: string | undefined,
+    mode: InstallMode,
+  ): MaybePromise<DenoResolution | undefined> {
+    const key = canonicalKey({ ...e.pkg, subpath: "" });
+    if (!installMissing) {
+      const allow = options.allowRemote;
+      if (allow === false || allow === "cache-only") {
+        throw new DenoResolveError(
+          `${e.message}: it is not prepared, and on-demand install is off (allowRemote: ${JSON.stringify(allow)}; ` +
+            `for the @swamp-club/buno/imports preload, BUNO_ALLOW_REMOTE=${allow === false ? "0" : "cache-only"}). ` +
+            `Prepare it with buno prepare or prepareExtensionDeps()`,
+        );
+      }
+      throw e;
+    }
+    if (mode === "sync") throw new DenoResolveError(`${e.message}; resolveAsync() installs ${key}`);
+    if (mode === "retry") {
+      throw new DenoResolveError(`${e.message}: ${key} was installed into ${installDir}, but it still does not resolve`);
+    }
+    return installPackage(e.pkg).then(
+      () => run(specifier, importer, "retry"),
+      (err: unknown) => {
+        throw new DenoResolveError(
+          `Cannot resolve "${specifier}": installing ${key} into ${installDir} failed: ` +
+            `${(err as Error | undefined)?.message ?? String(err)}`,
+        );
+      },
+    );
+  }
+
+  function run(
+    specifier: string,
+    importer: string | undefined,
+    mode: InstallMode,
+  ): MaybePromise<DenoResolution | undefined> {
+    let o: Outcome;
+    try {
+      o = core(specifier, importer);
+    } catch (e) {
+      if (e instanceof MissingPackageError) return missing(e, specifier, importer, mode);
+      throw e;
+    }
     if (!o || "path" in o) return o;
     if (!remote) return remoteUnavailable(o, specifier);
     const importerUrl = importer ? remote.urlForPath(importer) : undefined;
@@ -614,14 +829,14 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     aliases,
     isExternal,
     resolve(specifier, importer) {
-      const r = run(specifier, importer);
+      const r = run(specifier, importer, "sync");
       if (r instanceof Promise) {
         throw new DenoResolveError(`"${specifier}" needs an asynchronous remote fetch; use resolveAsync()`);
       }
       return r;
     },
-    resolveMaybeAsync: run,
-    resolveAsync: async (specifier, importer) => await run(specifier, importer),
+    resolveMaybeAsync: (specifier, importer) => run(specifier, importer, "install"),
+    resolveAsync: async (specifier, importer) => await run(specifier, importer, "install"),
     packageFor,
     importMapTarget,
   };

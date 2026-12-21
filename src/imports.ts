@@ -14,11 +14,17 @@
  * under `bun test`, from the working directory, as `deno test` does) to the
  * nearest deno.json / deno.jsonc. Environment:
  * - `BUNO_DENO_CONFIG`: a config path, or `none` to use no config
- * - `BUNO_IMPORTS_CACHE_DIR`: the installer's cache directory (alias map)
+ * - `BUNO_IMPORTS_CACHE_DIR`: the installer's cache directory (alias map);
+ *   a package an import reaches that is not prepared is installed into it
+ * - `BUNO_PACKAGE_CACHE_DIR`: where such packages are installed when
+ *   `BUNO_IMPORTS_CACHE_DIR` is unset (default: a per-user cache, `buno/npm`
+ *   under the OS cache directory)
  * - `BUNO_REMOTE_CACHE_DIR`: the remote module cache directory (default: a
  *   per-user cache, `buno/remote` under the OS cache directory)
- * - `BUNO_ALLOW_REMOTE`: http(s) imports are fetched by default, as in Deno;
- *   `cache-only` serves only cached modules, `0` / `false` forbids them
+ * - `BUNO_ALLOW_REMOTE`: http(s) imports are fetched, and missing packages
+ *   installed, by default, as in Deno; `cache-only` serves only cached
+ *   modules and prepared (or earlier installed) packages, `0` / `false` forbids remote modules (and
+ *   installs)
  */
 
 import { rmSync } from "node:fs";
