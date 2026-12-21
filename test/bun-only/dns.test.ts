@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { candidateNames, hostsRecords, parseResolvConf } from "../../src/net/dns.ts";
+import dgram from "node:dgram";
+import { askServers, candidateNames, hostsRecords, parseResolvConf } from "../../src/net/dns.ts";
 import { decodeReply, encodeQuery, formatName, MalformedMessage, type Name, parseName, RECORD_TYPES, sameName } from "../../src/net/dns_wire.ts";
 
 const nameOf = (text: string): Name => parseName(text)!.name;
@@ -117,4 +118,50 @@ test("hosts file records", () => {
   expect(find("two.test", "A")).toEqual([]);
   expect(find("1.0.0.10.in-addr.arpa", "PTR")).toEqual(["one.test.", "alias."]);
   expect(find(`1.${"0.".repeat(29)}d.f.ip6.arpa`, "PTR")).toEqual(["one.test."]);
+});
+
+describe("askServers, as measured on Deno 2.9.9", () => {
+  // Differential tests cannot give Deno two servers without changing resolv.conf.
+  const SOA = [0, 0, ...Array(20).fill(1)];
+
+  /** Asks a server that sends `first` at once, and one that sends an A record later. */
+  async function ask(first: { rcode?: number; authority?: number[] }): Promise<string> {
+    const sockets: dgram.Socket[] = [];
+    const listen = async (build: (msg: Uint8Array) => Uint8Array, delay: number) => {
+      const socket = dgram.createSocket("udp4");
+      sockets.push(socket);
+      socket.on("message", (msg, from) => {
+        setTimeout(() => {
+          if (sockets.length > 0) socket.send(build(msg), from.port, from.address);
+        }, delay);
+      });
+      await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+      return { address: "127.0.0.1", port: socket.address().port };
+    };
+    const { rcode = 0, authority = [] } = first;
+    const count = authority.length > 0 ? 1 : 0;
+    const done = new AbortController();
+    try {
+      const question = (msg: Uint8Array) => msg.subarray(12, 12 + 8 + 4);
+      const servers = [
+        await listen((m) => Uint8Array.from([m[0]!, m[1]!, 0x81, 0x80 | rcode, 0, 1, 0, 0, 0, count, 0, 0, ...question(m), ...authority]), 0),
+        await listen((m) => Uint8Array.from([m[0]!, m[1]!, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0, ...question(m), ...record(1, [10, 0, 0, 2])]), 100),
+      ];
+      const reply = await askServers(servers, { name: ["a", "test"], type: RECORD_TYPES.A, timeoutMs: 3000, done: done.signal });
+      return reply.answers.length > 0 ? "second" : "first";
+    } finally {
+      done.abort();
+      for (const socket of sockets.splice(0)) socket.close();
+    }
+  }
+
+  test("a reply without records waits for the other server", async () => {
+    for (const rcode of [0, 2, 3, 5]) expect(await ask({ rcode })).toBe("second");
+    expect(await ask({ rcode: 3, authority: record(RECORD_TYPES.SOA, []) })).toBe("second"); // an SOA without data
+  });
+
+  test("one with an SOA or NS record in its authority section decides at once", async () => {
+    for (const rcode of [0, 2, 3, 5]) expect(await ask({ rcode, authority: record(RECORD_TYPES.SOA, SOA) })).toBe("first");
+    expect(await ask({ authority: record(RECORD_TYPES.NS, [1, 0x6e, 0]) })).toBe("first");
+  });
 });

@@ -15,7 +15,9 @@
  *   A truncated reply is fetched again over TCP. Replies that are malformed
  *   or do not match the query are ignored.
  * - Two servers are asked at a time. The first with records wins; a server
- *   without them only decides once the others have answered or timed out.
+ *   without them only decides once the others have answered or timed out,
+ *   unless its authority section has an SOA or NS record: then it decides at
+ *   once, whatever its code.
  * - Any reply without records (NXDOMAIN, SERVFAIL, REFUSED, empty) is
  *   `NotFound`, naming the last name asked for, which may be a CNAME's target.
  *   Records of an NXDOMAIN reply count; those of other errors do not.
@@ -271,7 +273,7 @@ const LOOPBACK_V6 = reverseName("::1");
 
 /** `localhost`, a name under it, or the reverse name of a loopback address. */
 function isLoopback(name: Name): boolean {
-  return name.at(-1) === "localhost" || name.slice(-3).join(".") === "127.in-addr.arpa" || sameName(name, LOOPBACK_V6);
+  return sameName(name.slice(-1), ["localhost"]) || sameName(name.slice(-3), ["127", "in-addr", "arpa"]) || sameName(name, LOOPBACK_V6);
 }
 
 /** Records of names no server is asked for, or `[]` when the answer is that there are none. */
@@ -281,7 +283,7 @@ function specialRecords(name: Name, type: number): string[] | undefined {
     if (type === RECORD_TYPES.AAAA) return ["::1"];
     return type === RECORD_TYPES.PTR ? ["localhost."] : [];
   }
-  const top = name.at(-1);
+  const top = name.at(-1)?.toLowerCase(); // a CNAME's target keeps its case
   return top === "invalid" || top === "onion" ? [] : undefined;
 }
 
@@ -439,8 +441,8 @@ function hasRecords(reply: DnsReply, name: Name, type: number): boolean {
   return reply.answers.length > 0 || reply.others.some((r) => isOfType(r, type) && sameName(r.name, name));
 }
 
-/** One try: asks the servers, two at a time, for a reply with records. */
-function askServers(servers: Server[], query: Query): Promise<DnsReply> {
+/** One try: asks the servers, two at a time, for a reply that decides. */
+export function askServers(servers: Server[], query: Query): Promise<DnsReply> {
   return new Promise((resolve, reject) => {
     let next = 0;
     let running = 0;
@@ -452,7 +454,9 @@ function askServers(servers: Server[], query: Query): Promise<DnsReply> {
       while (running < CONCURRENT_SERVERS && next < servers.length) {
         running++;
         ask(servers[next++]!, query).then((reply) => {
-          if (!hasRecords(reply, query.name, query.type)) {
+          // As in Deno, a negative reply that names its zone is final.
+          const final = reply.hasZone && !reply.truncated;
+          if (!final && !hasRecords(reply, query.name, query.type)) {
             negative ??= reply;
             return;
           }

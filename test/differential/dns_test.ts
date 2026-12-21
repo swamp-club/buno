@@ -263,6 +263,9 @@ Deno.test("resolveDns: follows CNAMEs, within a reply and across queries", async
     if (n === "gone.test") return { rcode: 3 };
     if (n === "local.test") return { records: [cname(n, "x.localhost")] };
     if (n === "never.test") return { records: [cname(n, "x.invalid")] };
+    if (n === "upper-local.test") return { records: [cname(n, "x.LOCALHOST")] };
+    if (n === "upper-never.test") return { records: [cname(n, "x.INVALID")] };
+    if (n === "upper-ptr.test") return { records: [cname(n, "1.0.0.127.IN-ADDR.ARPA")] };
     return { records: [a(n)] };
   });
   try {
@@ -281,6 +284,11 @@ Deno.test("resolveDns: follows CNAMEs, within a reply and across queries", async
     assertEquals(await resolve("local.test", "A", server.options), ["127.0.0.1"]);
     assertEquals(await failure(resolve("never.test", "A", server.options)), noRecords("x.invalid."));
     assertEquals(server.queries, ["udp local.test 1", "udp never.test 1"], "a target no server may be asked for");
+    server.queries.length = 0;
+    assertEquals(await resolve("upper-local.test", "A", server.options), ["127.0.0.1"]);
+    assertEquals(await failure(resolve("upper-never.test", "A", server.options)), noRecords("x.INVALID."));
+    assertEquals(await resolve("upper-ptr.test", "PTR", server.options), ["localhost."]);
+    assertEquals(server.queries.length, 3, "in any case");
   } finally {
     await server.close();
   }

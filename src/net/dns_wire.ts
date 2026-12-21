@@ -87,6 +87,8 @@ export interface DnsReply {
   answers: DnsRecord[];
   /** Records of class IN in the additional section, then the authority section: Deno's order. */
   others: DnsRecord[];
+  /** Whether the authority section says which zone the reply is about: it has an SOA or NS record. */
+  hasZone: boolean;
 }
 
 /** Thrown for a message that cannot be decoded. */
@@ -409,5 +411,6 @@ export function decodeReply(msg: Uint8Array): DnsReply {
     // A truncated reply may end within a record; those before it still count.
     if (!truncated) throw err;
   }
-  return { id, truncated, rcode: flags & 0xf, question, answers, others: [...additional, ...authority] };
+  const hasZone = authority.some((r) => r.data !== null && (r.type === RECORD_TYPES.SOA || r.type === RECORD_TYPES.NS));
+  return { id, truncated, rcode: flags & 0xf, question, answers, others: [...additional, ...authority], hasZone };
 }
