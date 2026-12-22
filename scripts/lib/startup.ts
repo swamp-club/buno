@@ -77,6 +77,7 @@ export const LAZY_MODULES: readonly string[] = [
   "src/http/compression.ts",
   "src/http/direct_tcp.ts",
   "src/http/mod.ts",
+  "src/http/network_errors.ts",
   "src/http/serve.ts",
   "src/http/websocket.ts",
   "src/imports.ts",

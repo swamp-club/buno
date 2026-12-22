@@ -13,6 +13,8 @@
  * - Unix, SOCKS5 and vsock proxies → `NotSupported`.
  * Every socket starts with `binaryType` "blob", Deno's default (Bun's is
  * "nodebuffer").
+ * A socket that fails to connect reports Deno's error and close code 0
+ * (`http/network_errors.ts`) in place of Bun's text and 1006.
  * Bun's `WebSocket` ignores `HTTP_PROXY`/`HTTPS_PROXY`, which Deno honors
  * (measured), so for a socket without a client proxy the wrapper resolves
  * them (and `NO_PROXY`) itself.
@@ -203,6 +205,39 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown, st
   return [url.href, opts];
 }
 
+/**
+ * Until the socket opens, gives its `error` event Deno's `message` and `error`
+ * and its `close` event Deno's code 0 (Bun: 1006). These are the socket's
+ * first listeners, and capturing ones (which run before the others), so every
+ * later one, and `onerror`/`onclose`, sees the new values. Events the caller dispatches on the socket are left alone.
+ */
+function reportConnectErrors(socket: WebSocket): void {
+  const onError = (event: Event) => {
+    if (!event.isTrusted) return;
+    const { webSocketError } = require("../http/network_errors.ts") as typeof import("../http/network_errors.ts");
+    const e = event as ErrorEvent;
+    const { message, error } = webSocketError(e.message, e.error, socket.url);
+    Object.defineProperty(e, "message", { value: message, enumerable: true, configurable: true });
+    Object.defineProperty(e, "error", { value: error, enumerable: true, configurable: true });
+  };
+  const onClose = (event: Event) => {
+    if (!event.isTrusted) return;
+    done();
+    Object.defineProperty(event, "code", { value: 0, enumerable: true, configurable: true });
+  };
+  const onOpen = (event: Event) => {
+    if (event.isTrusted) done();
+  };
+  const done = () => {
+    socket.removeEventListener("error", onError, true);
+    socket.removeEventListener("close", onClose, true);
+    socket.removeEventListener("open", onOpen, true);
+  };
+  socket.addEventListener("error", onError, true);
+  socket.addEventListener("close", onClose, true);
+  socket.addEventListener("open", onOpen, true);
+}
+
 export function installWebSocketPatch(): void {
   if (installed) return;
   const g = globalThis as { WebSocket: typeof WebSocket };
@@ -220,6 +255,7 @@ export function installWebSocketPatch(): void {
       if (reportedUrl !== undefined) {
         Object.defineProperty(socket, "url", { value: reportedUrl, enumerable: false, configurable: true });
       }
+      reportConnectErrors(socket);
       return socket;
     },
   });

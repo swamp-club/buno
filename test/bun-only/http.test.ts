@@ -5,7 +5,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { connect as h2connect } from "node:http2";
 import { Deno, installDenoGlobal, uninstallDenoGlobal } from "../../src/index.ts";
+import { formatOsErrorMessage } from "../../src/errors.ts";
 import { environmentProxy } from "../../src/globals/websocket.ts";
+import { fetchError, webSocketError } from "../../src/http/network_errors.ts";
+import { RemoteModuleCache } from "../../src/imports/remote.ts";
 import { caCert, clientCert, clientKey, serverCert, serverKey } from "../differential/_tls.ts";
 
 const g = globalThis as Record<string, unknown>;
@@ -271,5 +274,61 @@ describe("global patches", () => {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);
     }
+  });
+});
+
+describe("network error mapping", () => {
+  const bunError = (code: string, message = code) => Object.assign(new TypeError(message), { code, path: "", errno: 0 });
+  const causeOf = (code: string, url = "https://h.test/x") =>
+    ((fetchError(bunError(code), url, undefined) as Error).cause as Error).message.replace(`error sending request for url (${url}): `, "");
+
+  test("codes that are hard to trigger", () => {
+    for (const code of ["ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT", "EINVAL"]) {
+      expect(causeOf(code)).toBe(`client error (Connect): tcp connect error: ${formatOsErrorMessage(code)}`);
+    }
+    if (process.platform !== "win32") expect(causeOf("EAI_AGAIN")).toEndWith("dns error: failed to lookup address information: Temporary failure in name resolution");
+    for (const code of ["DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"]) {
+      expect(causeOf(code)).toBe("client error (Connect): invalid peer certificate: UnknownIssuer");
+    }
+    expect(causeOf("CERT_HAS_EXPIRED")).toBe("client error (Connect): invalid peer certificate: certificate expired");
+    expect(causeOf("ERR_TLS_CERT_ALTNAME_INVALID")).toBe(
+      'client error (Connect): invalid peer certificate: certificate not valid for name "h.test"',
+    );
+    // Reached by a redirect, so the certificate is not one for the URL's host.
+    expect(causeOf("ERR_TLS_CERT_ALTNAME_INVALID", "http://h.test/x")).toBe("client error (Connect): invalid peer certificate: NotValidForName");
+    // Bun fetches `s3:` URLs, so a failure is not about the scheme.
+    expect(causeOf("ECONNREFUSED", "s3://b/k")).toStartWith("client error (Connect): tcp connect error: ");
+    expect(causeOf("SOMETHING_NEW")).toBe("client error (Connect): SOMETHING_NEW");
+  });
+
+  test("errors that are not network errors are returned unchanged", () => {
+    const own = Object.assign(new TypeError("mine"), { code: "ECONNREFUSED" });
+    // As `fs.createReadStream()` fails when it is the request body.
+    const bodyError = Object.assign(new Error("ENOENT: no such file or directory, open '/nope'"), { code: "ENOENT", errno: -2, path: "/nope" });
+    for (const err of [own, bodyError, new Error("boom"), new DOMException("x", "AbortError"), "text", undefined]) {
+      expect(fetchError(err, "http://h.test/", undefined)).toBe(err);
+    }
+  });
+
+  test("argument errors pass through fetch, and uninstalling restores Bun's errors", async () => {
+    const native = fetch;
+    installDenoGlobal();
+    const err = await fetch("http://127.0.0.1:1/", { body: "x" }).catch((e) => e);
+    expect(err.code).toBe("ERR_INVALID_ARG_VALUE");
+    uninstallDenoGlobal();
+    expect(fetch).toBe(native);
+  });
+
+  test("a remote module that cannot be fetched names the reason", async () => {
+    installDenoGlobal();
+    const cache = new RemoteModuleCache({ dir: "/nope/buno-remote" });
+    await expect(Promise.resolve(cache.load("http://127.0.0.1:1/x.ts"))).rejects.toThrow("tcp connect error");
+  });
+
+  test("a WebSocket reason Bun words itself is kept", () => {
+    const url = "ws://h.test/";
+    const { message, error } = webSocketError(`WebSocket connection to '${url}' failed: Missing client protocol`, new Error("x"), url);
+    expect(message).toBe("NetworkError: failed to connect to WebSocket: Missing client protocol");
+    expect(error).toBeInstanceOf(DOMException);
   });
 });

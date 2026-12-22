@@ -1,8 +1,9 @@
 /**
  * `fetch(input, { client })`: `installDenoGlobal({
  * patchFetch: true })` wraps `globalThis.fetch`. Without `init.client` the
- * wrapper calls the native `fetch` unchanged; with a `Deno.HttpClient` it
- * applies the client's settings (`http/client.ts`).
+ * wrapper passes its arguments to the native `fetch`; with a `Deno.HttpClient` it
+ * applies the client's settings (`http/client.ts`). Either way a network
+ * error becomes Deno's `TypeError: fetch failed` (`http/network_errors.ts`).
  *
  * Invalid URLs: Deno rejects a URL it cannot parse with
  * `TypeError: Invalid URL: '<input>'` from `fetch()`, `new URL()` (adding
@@ -39,6 +40,12 @@ function hasCode(err: unknown, code: string): boolean {
   return typeof err === "object" && err !== null && (err as { code?: unknown }).code === code;
 }
 
+/** Rejects with Deno's error for a request that failed with `err`. */
+function rejectMapped(err: unknown, input: string | URL | Request, init: RequestInit | undefined): never {
+  const { fetchError } = require("../http/network_errors.ts") as typeof import("../http/network_errors.ts");
+  throw fetchError(err, input, init);
+}
+
 let installed: { native: Fetch; previous: PropertyDescriptor | undefined; patched: Fetch } | undefined;
 
 function makeFetch(native: Fetch): Fetch {
@@ -55,8 +62,12 @@ function makeFetch(native: Fetch): Fetch {
       if (!NativeURL.canParse(href, base)) return Promise.reject(invalidUrl(href));
       input = href;
     }
+    // The URL an error names: the caller may change a `URL` object meanwhile.
+    const requested = input instanceof NativeURL ? input.href : input;
     const client = init?.client;
-    if (client === undefined || client === null) return native(input, init);
+    if (client === undefined || client === null) {
+      return native(input, init).catch((err) => rejectMapped(err, requested, init));
+    }
     try {
       const settings = clientSettings(client);
       checkSupported(settings);
@@ -65,7 +76,8 @@ function makeFetch(native: Fetch): Fetch {
         const { directFetch } = require("../http/direct_tcp.ts") as typeof import("../http/direct_tcp.ts");
         return directFetch(native as never, input, rest, settings);
       }
-      return native(input, { ...rest, session: settings.session } as RequestInit);
+      return native(input, { ...rest, session: settings.session } as RequestInit)
+        .catch((err) => rejectMapped(err, requested, settings.unix === undefined ? init : { ...init, unix: settings.unix } as RequestInit));
     } catch (err) {
       return Promise.reject(err);
     }

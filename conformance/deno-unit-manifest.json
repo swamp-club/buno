@@ -1548,12 +1548,12 @@
         "Throw if disturbed": {
           "status": "expected-fail",
           "tag": "error-wording",
-          "reason": "Bun: 'Body is disturbed or locked' and its own fetch error (Deno: 'Body is unusable', 'fetch failed' caused by 'client error')"
+          "reason": "Bun: 'Body is disturbed or locked' (Deno: 'Body is unusable')"
         },
         "Throw if locked": {
           "status": "expected-fail",
           "tag": "error-wording",
-          "reason": "Bun: 'Body is disturbed or locked' and its own fetch error (Deno: 'Body is unusable', 'fetch failed' caused by 'client error')"
+          "reason": "Bun: 'Body is disturbed or locked' (Deno: 'Body is unusable')"
         },
         "httpServerVsockSocket": {
           "status": "expected-fail",

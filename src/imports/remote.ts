@@ -391,7 +391,9 @@ export class RemoteModuleCache implements RemoteModuleHandler {
         if (err.name === "TimeoutError" || err.name === "AbortError") {
           throw new RemoteModuleError(`Fetching ${url} timed out after ${this.fetchTimeoutMs} ms`);
         }
-        throw new RemoteModuleError(`Fetching ${url} failed: ${err.message}`);
+        // The patched `fetch` (`globals/fetch.ts`) gives the reason in `cause`.
+        const reason = err.message === "fetch failed" && err.cause instanceof Error ? err.cause.message : err.message;
+        throw new RemoteModuleError(`Fetching ${url} failed: ${reason}`);
       }
       const finalUrl = response.url || url;
       if (!response.ok) {

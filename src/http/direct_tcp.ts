@@ -37,6 +37,7 @@
  */
 
 import { type ClientSettings, urlBasicAuth } from "./client.ts";
+import { fetchError, REDIRECT_ERRORS, requestError } from "./network_errors.ts";
 
 type Body = ConstructorParameters<typeof Response>[0];
 type NativeFetch = (input: string | URL | Request, init?: RequestInit & Record<string, unknown>) => Promise<Response>;
@@ -153,7 +154,7 @@ async function absoluteFormRequest(
     req.on("error", (err) => {
       // An abort rejects with the signal's reason, as `fetch` does.
       if (signal.aborted) reject(signal.reason);
-      else reject(new TypeError(`error sending request for url (${target}):${err.message}`, { cause: err }));
+      else reject(requestError(err, url));
     });
     req.end(bytes ?? undefined);
   });
@@ -171,7 +172,11 @@ export async function directFetch(
   const mode = request.redirect;
   let url = new URL(request.url);
   // Only HTTP(S) goes to the endpoint; Deno fetches `data:`/`blob:` URLs as usual.
-  if (url.protocol !== "http:" && url.protocol !== "https:") return nativeFetch(request);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return nativeFetch(request).catch((err) => {
+      throw fetchError(err, request, undefined);
+    });
+  }
   let method = request.method;
   const headers = new Headers(request.headers);
   // Bun leaves the type a string body implies out of `request.headers`.
@@ -215,19 +220,23 @@ export async function directFetch(
         session: settings.session,
       };
       if (body instanceof ReadableStream) fetchInit.duplex = "half";
-      res = await nativeFetch(endpointUrl(url, direct), fetchInit);
+      const requested = url;
+      // The error names the requested URL, not the endpoint.
+      res = await nativeFetch(endpointUrl(url, direct), fetchInit).catch((err) => {
+        throw fetchError(err, requested, fetchInit);
+      });
     }
     const location = res.headers.get("location");
     if (mode === "manual" || !REDIRECT_STATUSES.has(res.status) || location === null) {
       return markResponse(res, withoutFragment(url), redirected);
     }
     await res.body?.cancel();
-    if (mode === "error") throw new TypeError("Fetch failed: Redirect mode is 'error'");
-    if (hop >= MAX_REDIRECTS) throw new TypeError("Fetch failed: Too many redirects");
+    if (mode === "error") throw new TypeError(REDIRECT_ERRORS.UnexpectedRedirect);
+    if (hop >= MAX_REDIRECTS) throw new TypeError(REDIRECT_ERRORS.TooManyRedirects);
     const next = new URL(location, url);
     // Only HTTP(S) hops go to the endpoint (fetch refuses other schemes on a redirect).
     if (next.protocol !== "http:" && next.protocol !== "https:") {
-      throw new TypeError("Fetch failed: Can not redirect to a non HTTP(s) url");
+      throw new TypeError(REDIRECT_ERRORS.UnsupportedRedirectProtocol);
     }
     if (res.status === 303 && method !== "GET" && method !== "HEAD" || (res.status === 301 || res.status === 302) && method === "POST") {
       method = "GET";
