@@ -162,7 +162,7 @@ export function mergeScans(scans: readonly ScanResult[]): ScanResult {
   return out;
 }
 
-/** How buno stands on one `Deno` member: the README matrix's status, or `not-in-deno` for a name Deno 2.9.8 lacks. */
+/** How buno stands on one `Deno` member: the README matrix's status, or `not-in-deno` for a name Deno 2.9.9 lacks. */
 export type MemberStatus = Status | "not-in-deno";
 
 export function memberStatus(member: string): { status: MemberStatus; area?: string; note?: string } {

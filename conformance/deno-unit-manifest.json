@@ -1,6 +1,6 @@
 {
   "$comment": "Upstream Deno unit conformance manifest. Files are allowlisted from denoland/deno tests/unit at the pinned tag. Per-test entries: status 'skip' (never executed) or 'expected-fail' (executed through test.failing), each with a mandatory tag. Skip tags: permission-model, rust-test-server, deno-cli, deno-internal, sanitizer, hang. Expected-fail tags: inspect-format, error-wording, not-supported, bun-runtime. An optional 'platforms' array (process.platform values) limits an entry to those platforms.",
-  "deno": "v2.9.8",
+  "deno": "v2.9.9",
   "repository": "https://github.com/denoland/deno.git",
   "fixtures": [
     "tests/testdata/tls/",
@@ -844,6 +844,26 @@
           "status": "expected-fail",
           "tag": "bun-runtime",
           "reason": "JavaScriptCore cannot allocate an ArrayBuffer over 4 GiB (RangeError: Out of memory)"
+        },
+        "consoleInspectAbortSignalPrototype": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node's formatter prints a web class prototype with its methods and tag (Object [Blob] {…}), and a subclass instance without its getters"
+        },
+        "consoleInspectAbortControllerPrototype": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node's formatter prints a web class prototype with its methods and tag (Object [Blob] {…}), and a subclass instance without its getters"
+        },
+        "consoleInspectBlobPrototype": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node's formatter prints a web class prototype with its methods and tag (Object [Blob] {…}), and a subclass instance without its getters"
+        },
+        "consoleInspectFilePrototype": {
+          "status": "expected-fail",
+          "tag": "inspect-format",
+          "reason": "Node's formatter prints a web class prototype with its methods and tag (Object [Blob] {…}), and a subclass instance without its getters"
         }
       }
     },

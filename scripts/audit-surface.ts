@@ -2,7 +2,7 @@
 /**
  * Deno namespace surface audit.
  *
- * Dumps the `Deno` namespace on Deno 2.9.8 (with every `--unstable-*` flag
+ * Dumps the `Deno` namespace on Deno 2.9.9 (with every `--unstable-*` flag
  * that adds members, giving 136 names)
  * and on Bun with `./src/polyfill.ts` preloaded, then compares:
  *   - `Object.getOwnPropertyNames(Deno)` and the order of shared names;
@@ -41,7 +41,7 @@ const verbose = argv.includes("--verbose");
 const { deno, buno, findings, unexpected, stale, byReason, present } = runAudit(repo, denoBin);
 
 console.log(
-  `audit-surface: Deno 2.9.8 has ${deno.names.length} names (+${deno.symbols.length} symbols); ` +
+  `audit-surface: Deno 2.9.9 has ${deno.names.length} names (+${deno.symbols.length} symbols); ` +
     `buno has ${present} of them, ${buno.names.length - present} extra`,
 );
 for (const [reason, keys] of byReason) {

@@ -95,7 +95,7 @@ Deno.test("the namespace is extensible and not frozen", () => {
 });
 
 Deno.test("Deno.version and Deno.build", () => {
-  assertStrictEquals(Deno.version.deno, "2.9.8");
+  assertStrictEquals(Deno.version.deno, "2.9.9");
   assertEquals(Object.keys(Deno.version), ["deno", "v8", "typescript"]);
   const keys = Object.keys(Deno.build);
   assertEquals(keys.slice(0, 4), ["target", "arch", "os", "vendor"]);

@@ -4,7 +4,7 @@
  * scripts/generate-readme.ts uses the same result for the README's
  * compatibility matrix, so the matrix cannot disagree with the audit.
  *
- * The namespace is dumped on Deno 2.9.8 (with every `--unstable-*` flag that
+ * The namespace is dumped on Deno 2.9.9 (with every `--unstable-*` flag that
  * adds members, giving 136 names; the same 136 on Linux x64, macOS arm64 and
  * Windows x64) and on Bun with `./src/polyfill.ts` preloaded, then compared:
  *   - `Object.getOwnPropertyNames(Deno)` and the order of shared names;
@@ -20,7 +20,7 @@
  * `unexpected`, and an EXPECTED entry that no longer matches is `stale`.
  */
 
-/** Every `--unstable-*` flag that adds `Deno` members on 2.9.8. */
+/** Every `--unstable-*` flag that adds `Deno` members on 2.9.9. */
 export const UNSTABLE_FLAGS = [
   "--unstable-kv",
   "--unstable-cron",
@@ -180,7 +180,7 @@ export function compare(deno: Dump, buno: Dump): Finding[] {
   const denoAll = [...deno.names, ...deno.symbols];
   const bunoAll = [...buno.names, ...buno.symbols];
   for (const k of denoAll) if (!bunoAll.includes(k)) add(`missing:${k}`, "absent from buno");
-  for (const k of bunoAll) if (!denoAll.includes(k)) add(`extra:${k}`, "not in Deno 2.9.8");
+  for (const k of bunoAll) if (!denoAll.includes(k)) add(`extra:${k}`, "not in Deno 2.9.9");
 
   const sharedDeno = deno.names.filter((k) => buno.names.includes(k));
   const sharedBuno = buno.names.filter((k) => deno.names.includes(k));
@@ -209,7 +209,7 @@ export function compare(deno: Dump, buno: Dump): Finding[] {
       const bk = b[aspect];
       if (!dk) continue;
       for (const k of dk) if (!bk?.includes(k)) add(`${name}.${aspect}:${k}`, "absent from buno");
-      for (const k of bk ?? []) if (!dk.includes(k)) add(`${name}.${aspect}:${k}:extra`, "not in Deno 2.9.8");
+      for (const k of bk ?? []) if (!dk.includes(k)) add(`${name}.${aspect}:${k}:extra`, "not in Deno 2.9.9");
     }
   }
   return findings;

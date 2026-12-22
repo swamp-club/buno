@@ -1,7 +1,7 @@
 # buno
 
 A `Deno.*` compatibility shim and opt-in Deno import resolver for running
-Deno 2.9.8 code on Bun 1.4.5+, verified directly against Deno itself. Zero
+Deno 2.9.9 code on Bun 1.4.5+, verified directly against Deno itself. Zero
 runtime dependencies.
 
 - [Usage](#usage) — install, polyfill/explicit import, TypeScript types, and
@@ -68,7 +68,7 @@ bun test --isolate --preload @swamp-club/buno/polyfill
 ### TypeScript
 
 `@swamp-club/buno/types` declares the global `Deno` namespace (extracted from
-Deno 2.9.8's `deno types`) plus Deno's web API additions (`WebSocketOptions`,
+Deno 2.9.9's `deno types`) plus Deno's web API additions (`WebSocketOptions`,
 `fetch(input, { client })`, and `WorkerOptions.deno`). Enable it in any one of
 three ways:
 
@@ -99,7 +99,7 @@ a global `Deno` type.
   works, including `skipLibCheck: false` and `noImplicitOverride`).
 
 **Type caveats:**
-- `@swamp-club/buno/types` declares the full Deno 2.9.8 namespace, including
+- `@swamp-club/buno/types` declares the full Deno 2.9.9 namespace, including
   unimplemented Phase 4 APIs — check the
   [Compatibility matrix](#compatibility-matrix) for runtime availability.
 - `new WebSocket(url, { client })` with an inline object literal fails excess
@@ -235,7 +235,7 @@ builds, or `allowRemote: false` (`BUNO_ALLOW_REMOTE=0`) to turn them off. A
 
 <!-- BEGIN GENERATED: compat-matrix (bun run docs:readme; do not edit) -->
 
-Deno 2.9.8 exposes 136 members on its namespace with every `--unstable-*` flag. buno implements 112 of them: 98 as Deno does, 13 with a documented difference, and the `internal` key (Deno's runtime internals, not public API). 24 are not implemented yet (Phase 4: unstable and legacy APIs); `@swamp-club/buno/types` still declares them, as types only.
+Deno 2.9.9 exposes 136 members on its namespace with every `--unstable-*` flag. buno implements 112 of them: 98 as Deno does, 13 with a documented difference, and the `internal` key (Deno's runtime internals, not public API). 24 are not implemented yet (Phase 4: unstable and legacy APIs); `@swamp-club/buno/types` still declares them, as types only.
 
 Status and shape are measured by `bun run audit:surface` against Deno on every CI platform; the area and notes come from `scripts/lib/compat-areas.ts`.
 
@@ -487,7 +487,7 @@ These are inherent differences between running on Bun vs. Deno's runtime:
 
 ## Verification
 
-buno is verified directly against **Deno 2.9.8** on **Bun 1.4.5** across
+buno is verified directly against **Deno 2.9.9** on **Bun 1.4.5** across
 **Linux x64**, **macOS arm64**, and **Windows x64** in CI. Every known
 difference is recorded in a checked-in list (conformance manifest tag, surface
 audit entry, or known-difference entry) that fails CI if it goes stale.
@@ -495,7 +495,7 @@ audit entry, or known-difference entry) that fails CI if it goes stale.
 | Layer                     | Command                                                                            | What it verifies                                                                                                     |
 | ------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Differential tests        | `bun run test:differential`                                                        | Runs `test/differential/` and OS error parity (`test/parity/os_errors.ts`) on both Deno and Bun, comparing per test  |
-| Upstream Deno conformance | `bun run test:conformance`                                                         | Runs 43 allowlisted files from `denoland/deno` v2.9.8 `tests/unit/` against buno with a strict manifest              |
+| Upstream Deno conformance | `bun run test:conformance`                                                         | Runs 43 allowlisted files from `denoland/deno` v2.9.9 `tests/unit/` against buno with a strict manifest              |
 | Namespace surface audit   | `bun run audit:surface`                                                            | Compares `Deno` member names, order, descriptors, `typeof`, `length`, prototypes, and nested shapes against Deno     |
 | Unit & standalone tests   | `bun test`                                                                         | Tests internals, `Deno.test`/`Deno.bench` failures, `bun build --compile` binaries, type guards, and README tooling  |
 | Types & package consumer  | `bun run typecheck`, `bun run types:check`, `bun run test:package`                 | Checks `deno.d.ts` against `deno types` and `@types/bun`; installs the packed tarball in a fresh project (6 `tsc` configs, zero deps, `--compile`) |
@@ -508,7 +508,7 @@ audit entry, or known-difference entry) that fails CI if it goes stale.
 
 <!-- BEGIN GENERATED: conformance-scorecard (bun run docs:readme; do not edit) -->
 
-Upstream Deno `tests/unit` at v2.9.8 against buno on Bun 1.4.5 (linux-x64, enforce mode, 43 allowlisted files): **697 of 1017 tests pass (68.5%)**. The other 320 are 64 expected failures and 256 skips, each a tagged manifest entry; 0 fail.
+Upstream Deno `tests/unit` at v2.9.9 against buno on Bun 1.4.5 (linux-x64, enforce mode, 43 allowlisted files): **697 of 1021 tests pass (68.3%)**. The other 324 are 68 expected failures and 256 skips, each a tagged manifest entry; 0 fail.
 
 | Subsystem | Files | Passed | Expected-fail by tag | Skipped by tag | Failed | Total | Score |
 |---|---|---|---|---|---|---|---|
@@ -518,9 +518,9 @@ Upstream Deno `tests/unit` at v2.9.8 against buno on Bun 1.4.5 (linux-x64, enfor
 | http | 3 | 158 | 43 (not-supported 4, bun-runtime 37, error-wording 2) | 85 (permission-model 3, rust-test-server 53, hang 21, deno-internal 6, upstream-ignore 2) | 0 | 286 | 55.2% |
 | net | 2 | 79 | 18 (not-supported 15, bun-runtime 3) | 28 (permission-model 14, upstream-ignore 10, deno-cli 1, rust-test-server 3) | 0 | 125 | 63.2% |
 | process-os | 7 | 103 | 0 | 24 (permission-model 14, upstream-ignore 10) | 0 | 127 | 81.1% |
-| stdio-inspect-timers-permissions | 6 | 66 | 3 (inspect-format 2, bun-runtime 1) | 60 (deno-internal 55, permission-model 5) | 0 | 129 | 51.2% |
+| stdio-inspect-timers-permissions | 6 | 66 | 7 (inspect-format 6, bun-runtime 1) | 60 (deno-internal 55, permission-model 5) | 0 | 133 | 49.6% |
 | test-bench | 1 | 7 | 0 | 0 | 0 | 7 | 100.0% |
-| **all** | 43 | 697 | 64 (not-supported 19, bun-runtime 41, error-wording 2, inspect-format 2) | 256 (permission-model 90, upstream-ignore 27, rust-test-server 56, hang 21, deno-internal 61, deno-cli 1) | 0 | 1017 | 68.5% |
+| **all** | 43 | 697 | 68 (not-supported 19, bun-runtime 41, error-wording 2, inspect-format 6) | 256 (permission-model 90, upstream-ignore 27, rust-test-server 56, hang 21, deno-internal 61, deno-cli 1) | 0 | 1021 | 68.3% |
 
 These are Linux x64 numbers. macOS and Windows differ slightly through platform-limited manifest entries and upstream's own `ignore: Deno.build.os …` conditions; every CI platform uploads its own scorecard (`.cache/conformance/scorecard.{md,json}`) as an artifact. Skips and expected failures count against the score.
 <!-- END GENERATED: conformance-scorecard -->

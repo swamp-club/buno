@@ -4,7 +4,7 @@
 
 import { assert, assertEquals, assertRejects, assertStrictEquals, assertThrows, errorShape } from "./_assert.ts";
 import { runScript } from "./_child.ts";
-import { caCert as CA, serverCert as CERT, serverKey as KEY } from "./_tls.ts";
+import { caCert as CA, clientKey as CLIENT_KEY, serverCert as CERT, serverKey as KEY } from "./_tls.ts";
 
 const unix = Deno.build.os !== "windows";
 
@@ -543,15 +543,51 @@ Deno.test("TLS option validation", async () => {
     "TypeError",
     "A key and certificate are required for `Deno.listenTls`",
   ]);
-  const badPem = "-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----\n";
-  assertEquals(errorShape(() => Deno.listenTls({ port: 0, cert: badPem, key: KEY })), [
+  const pem = (label: string, body: string) => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`;
+  const listenError = (cert: string, key: string) => {
+    try {
+      Deno.listenTls({ hostname: "127.0.0.1", port: 0, cert, key }).close();
+      return undefined;
+    } catch (e) {
+      return [(e as Error).name, (e as Error).message];
+    }
+  };
+  // Not base64: InvalidData, the certificate first.
+  const [textCert, textKey] = [pem("CERTIFICATE", "****"), pem("PRIVATE KEY", "****")];
+  const certDecode = ["InvalidData", "Unable to decode certificate"];
+  const keyDecode = ["InvalidData", "Unable to decode key"];
+  for (const body of ["****", "A", "AAAAA", "=", "AA=", "AAA==", "AAAA====", "A-_A"]) {
+    assertEquals(listenError(pem("CERTIFICATE", body), KEY), certDecode, body);
+    assertEquals(listenError(CERT, pem("PRIVATE KEY", body)), keyDecode, body);
+  }
+  assertEquals(listenError(textCert, textKey), certDecode);
+  assertEquals(listenError(CERT + textCert, KEY), certDecode);
+  assertEquals(listenError(CERT, KEY + textKey), keyDecode);
+  // Base64 of something else (Deno 2.9.9 ignores nonzero trailing bits, as in
+  // "INVALID"): a plain Error, the key first.
+  const [badCert, badKey] = [pem("CERTIFICATE", "INVALID"), pem("PRIVATE KEY", "INVALID")];
+  const certParse = ["Error", "invalid peer certificate: BadEncoding"];
+  const keyParse = ["Error", "unexpected error: failed to parse private key as RSA, ECDSA, or EdDSA"];
+  for (const body of ["INVALID", "INVALID=", "", "AA", "AA==", "AB==", "AA AA", "AAAA"]) {
+    assertEquals(listenError(pem("CERTIFICATE", body), KEY), certParse, body);
+    assertEquals(listenError(CERT, pem("PRIVATE KEY", body)), keyParse, body);
+  }
+  assertEquals(listenError(badCert, badKey), keyParse);
+  assertEquals(listenError(badCert, textKey), keyDecode);
+  assertEquals(listenError(badCert + CERT, KEY), certParse);
+  assertEquals(listenError(CERT, badKey + KEY), keyParse);
+  assertEquals(listenError(CERT, CLIENT_KEY), ["Error", "keys may not be consistent: KeyMismatch"]);
+  // Only the first certificate and key are parsed, and padding is optional.
+  assertEquals(listenError(CERT + badCert, KEY + badKey), undefined);
+  assertEquals(listenError(CERT.replace(/=+(?=\n-----END)/, ""), KEY), undefined);
+  // Other labels do not count.
+  assertEquals(listenError(CERT.replaceAll("CERTIFICATE", "TRUSTED CERTIFICATE"), KEY), [
     "InvalidData",
-    "Unable to decode certificate",
+    "No certificates found in certificate data",
   ]);
-  const badKey = "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----\n";
-  assertEquals(errorShape(() => Deno.listenTls({ port: 0, cert: CERT, key: badKey })), [
+  assertEquals(listenError(CERT, KEY.replaceAll("PRIVATE KEY", "ENCRYPTED PRIVATE KEY")), [
     "InvalidData",
-    "Unable to decode key",
+    "No keys found in key data",
   ]);
   assertEquals(
     errorShape(() => Deno.listenTls({ transport: "unix", path: "/x", cert: CERT, key: KEY } as unknown as Parameters<typeof Deno.listenTls>[0])),
@@ -563,6 +599,16 @@ Deno.test("TLS option validation", async () => {
   l.close();
   const refused = await asyncErrorShape(Deno.connectTls({ hostname: "127.0.0.1", port, caCerts: [CA] }));
   assertEquals([refused[0], refused[2]], ["ConnectionRefused", "ECONNREFUSED"]);
+  // connectTls decodes the pair before connecting and parses it after.
+  const connectError = async (port: number, cert: string, key: string) =>
+    (await asyncErrorShape(Deno.connectTls({ hostname: "127.0.0.1", port, cert, key }))).slice(0, 2);
+  assertEquals(await connectError(port, textCert, KEY), certDecode);
+  assertEquals((await connectError(port, badCert, KEY))[0], "ConnectionRefused");
+  const open = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const openPort = (open.addr as Deno.NetAddr).port;
+  assertEquals(await connectError(openPort, badCert, KEY), certParse);
+  assertEquals(await connectError(openPort, CERT, badKey), keyParse);
+  open.close();
 });
 
 Deno.test({ name: "realPath resolves a Unix socket path", ignore: !unix }, async () => {

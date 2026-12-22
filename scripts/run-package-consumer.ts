@@ -33,7 +33,7 @@
  *      no-skip-lib-check types-array with skipLibCheck: false, so
  *                        src/types/deno.d.ts is checked against @types/bun
  *    Each file has `// @ts-expect-error` lines (a member Deno lacks,
- *    `new Request(url, { client })`: Deno 2.9.8 types `client` on fetch's
+ *    `new Request(url, { client })`: Deno 2.9.9 types `client` on fetch's
  *    overload, not on RequestInit) that fail the run if the types were `any`.
  *    buno ships .ts sources, so each variant also checks buno's own source
  *    under the consumer's settings (noImplicitOverride included).
@@ -286,7 +286,7 @@ async function typescript(): Promise<void> {
     `file.close();`,
     `const client: Deno.HttpClient = Deno.createHttpClient({});`,
     `await fetch("http://127.0.0.1:9/", { client }).catch(() => undefined);`,
-    `// @ts-expect-error Deno 2.9.8 types \`client\` on fetch's overload, not on RequestInit`,
+    `// @ts-expect-error Deno 2.9.9 types \`client\` on fetch's overload, not on RequestInit`,
     `new Request("http://127.0.0.1:9/", { client });`,
     `// @ts-expect-error not a Deno member: the types are real, not any`,
     `Deno.notAMember();`,

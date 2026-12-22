@@ -404,7 +404,7 @@ describe("triage", () => {
 describe("manifest", () => {
   test("validates tags and statuses", () => {
     const ok = {
-      deno: "v2.9.8",
+      deno: "v2.9.9",
       repository: "x",
       fixtures: [],
       files: { "a_test.ts": { subsystem: "s", phase: 0, tests: { t: { status: "skip", tag: "hang" } } } },

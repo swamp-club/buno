@@ -573,8 +573,8 @@ export interface DenoVersion {
 
 /** The reference runtime: a clean semver, no buno suffix. */
 export const REFERENCE_VERSION: Readonly<DenoVersion> = {
-  deno: "2.9.8",
-  v8: "15.0.245.2-rusty",
+  deno: "2.9.9",
+  v8: "15.8.62.23-rusty",
   typescript: "6.0.3",
 };
 

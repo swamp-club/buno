@@ -201,7 +201,7 @@ describe("scorecard", () => {
 // ---------------------------------------------------------------------------
 
 describe("compat areas", () => {
-  test("every one of Deno 2.9.8's 136 members is classified once", () => {
+  test("every one of Deno 2.9.9's 136 members is classified once", () => {
     expect(Object.keys(MEMBERS).length).toBe(136);
     const phase4 = Object.entries(MEMBERS).filter(([, e]) => e.status === "phase4").map(([n]) => n);
     expect(phase4.length).toBe(24);
@@ -300,8 +300,8 @@ describe("surface audit evaluation", () => {
       openKv: { area: "KV and cron", status: "phase4" },
       stdin: { area: "Stdio and inspect", status: "yes" },
     };
-    const body = renderMatrix({ audit, members, denoVersion: "2.9.8" });
-    expect(body).toContain("Deno 2.9.8 exposes 4 members");
+    const body = renderMatrix({ audit, members, denoVersion: "2.9.9" });
+    expect(body).toContain("Deno 2.9.9 exposes 4 members");
     expect(body).toContain("buno implements 3 of them: 2 as Deno does, 1 with a documented difference");
     expect(body).toContain("| Filesystem | 2 | 1 | 1 | 0 | 0 |");
     expect(body).toContain("| **all** | 4 | 2 | 1 | 1 | 0 |");
@@ -310,7 +310,7 @@ describe("surface audit evaluation", () => {
     expect(body).toContain("| Stdio and inspect | `stdin` | object | yes | differs: `instanceOf:[REF]` (internal keys) |  |");
     // FsFile sorts before open (code-point order), whatever the locale.
     expect(body.indexOf("`FsFile`")).toBeLessThan(body.indexOf("`open`"));
-    expect(renderMatrix({ audit, members, denoVersion: "2.9.8" })).toBe(body);
+    expect(renderMatrix({ audit, members, denoVersion: "2.9.9" })).toBe(body);
   });
 });
 

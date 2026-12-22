@@ -2,7 +2,7 @@
 /**
  * Regenerates the README's generated regions, or checks them (`--check`).
  *
- * - `compat-matrix`: every member of Deno 2.9.8's namespace with its area,
+ * - `compat-matrix`: every member of Deno 2.9.9's namespace with its area,
  *   kind, status, shape and notes. Status and shape come from the surface
  *   audit (scripts/lib/surface.ts, so `deno` must be on PATH or given with
  *   `--deno`); area and notes from scripts/lib/compat-areas.ts. Refused

@@ -1,6 +1,6 @@
 /**
  * The README compatibility matrix's hand-maintained half: every member of
- * Deno 2.9.8's namespace (the 136 names the surface audit dumps with every
+ * Deno 2.9.9's namespace (the 136 names the surface audit dumps with every
  * `--unstable-*` flag; the same list on Linux x64, macOS arm64 and Windows
  * x64) mapped to an area, a status and an optional note.
  *

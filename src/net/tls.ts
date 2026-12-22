@@ -18,14 +18,19 @@
  *   (`TypeError` "Unsupported transport: '<t>'"), and defaults to
  *   `hostname: "0.0.0.0"`.
  * - PEM errors are `InvalidData`: no PEM block → "No certificates found in
- *   certificate data" / "No keys found in key data"; a block that does not
- *   decode → "Unable to decode certificate" / "Unable to decode key".
+ *   certificate data" / "No keys found in key data"; a block that is not
+ *   base64 → "Unable to decode certificate" / "Unable to decode key".
+ * - Base64 that decodes to no certificate or key is a plain `Error`, as is a
+ *   key that does not match (`verifyKeyPair`). `connectTls` reports these
+ *   after connecting, the PEM errors before. Since 2.9.9 (rustls 0.23.48)
+ *   nonzero trailing bits and inner whitespace count as base64.
  * - `startTls` on a conn with a pending read rejects `Busy` "TCP stream is
  *   currently in use"; either way the TCP conn is consumed (later use
  *   throws `BadResource`).
  * - `unsafelyDisableHostnameVerification` skips the name check only.
  */
 
+import type { KeyObject, X509Certificate } from "node:crypto";
 import type { Socket } from "node:net";
 import type * as tls from "node:tls";
 import { Busy, InvalidData } from "../errors.ts";
@@ -73,21 +78,59 @@ function pemBlocks(text: string): { label: string; body: string }[] {
   return [...text.matchAll(PEM_RE)].map((m) => ({ label: m[1]!, body: m[2]!.replace(/\s+/g, "") }));
 }
 
+/** rustls's base64: padding is optional, but complete when present. */
 function decodes(body: string): boolean {
-  return body.length > 0 && body.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(body);
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(body)) return false;
+  return body.endsWith("=") ? body.length % 4 === 0 : body.length % 4 !== 1;
 }
 
-/** rustls-pemfile's checks, with Deno's messages. */
-function checkCert(cert: string): void {
-  const blocks = pemBlocks(String(cert)).filter((b) => /CERTIFICATE$/.test(b.label));
-  if (blocks.length === 0) throw new InvalidData("No certificates found in certificate data");
-  if (!blocks.every((b) => decodes(b.body))) throw new InvalidData("Unable to decode certificate");
+/** The block with canonical base64, which is all BoringSSL reads. */
+function toPem({ label, body }: { label: string; body: string }): string {
+  return `-----BEGIN ${label}-----\n${Buffer.from(body, "base64").toString("base64")}\n-----END ${label}-----\n`;
 }
 
-function checkKey(key: string): void {
-  const blocks = pemBlocks(String(key)).filter((b) => /PRIVATE KEY$/.test(b.label));
-  if (blocks.length === 0) throw new InvalidData("No keys found in key data");
-  if (!blocks.every((b) => decodes(b.body))) throw new InvalidData("Unable to decode key");
+interface KeyPair {
+  /** One PEM text per certificate, leaf first. */
+  certs: string[];
+  key: string;
+}
+
+/** Reads a PEM pair as rustls does, with Deno's messages; `verifyKeyPair` checks the contents. */
+function loadKeyPair(cert: string, key: string): KeyPair {
+  const certs = pemBlocks(String(cert)).filter((b) => b.label === "CERTIFICATE");
+  if (!certs.every((b) => decodes(b.body))) throw new InvalidData("Unable to decode certificate");
+  if (certs.length === 0) throw new InvalidData("No certificates found in certificate data");
+  const keys = pemBlocks(String(key)).filter((b) => /^(RSA |EC )?PRIVATE KEY$/.test(b.label));
+  if (!keys.every((b) => decodes(b.body))) throw new InvalidData("Unable to decode key");
+  if (keys.length === 0) throw new InvalidData("No keys found in key data");
+  return { certs: certs.map(toPem), key: toPem(keys[0]!) };
+}
+
+function parseCert(pem: string): X509Certificate | undefined {
+  try {
+    return new (require("node:crypto") as typeof import("node:crypto")).X509Certificate(pem);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * rustls's checks on a loaded pair, in its order: the key, the leaf
+ * certificate, then whether they match. Returns what node:tls needs. rustls
+ * never parses the rest of the chain; BoringSSL does, so certificates it
+ * would refuse are left out.
+ */
+function verifyKeyPair({ certs, key }: KeyPair): { cert: string; key: string } {
+  let privateKey: KeyObject;
+  try {
+    privateKey = (require("node:crypto") as typeof import("node:crypto")).createPrivateKey(key);
+  } catch {
+    throw new Error("unexpected error: failed to parse private key as RSA, ECDSA, or EdDSA");
+  }
+  const leaf = parseCert(certs[0]!);
+  if (!leaf) throw new Error("invalid peer certificate: BadEncoding");
+  if (!leaf.checkPrivateKey(privateKey)) throw new Error("keys may not be consistent: KeyMismatch");
+  return { cert: certs.filter((c, i) => i === 0 || parseCert(c)).join(""), key };
 }
 
 /** rustls `ServerName` validation: an IP address or a syntactically valid DNS name. */
@@ -163,12 +206,17 @@ export async function connectTls(options: ConnectTlsOptions): Promise<TlsConn> {
   if (options.key !== undefined && options.cert === undefined) {
     throw new TypeError("If `key` is specified, `cert` must be specified as well for `Deno.connectTls`");
   }
-  if (options.cert !== undefined) {
-    checkCert(options.cert);
-    checkKey(options.key!);
-  }
+  const pair = options.cert !== undefined ? loadKeyPair(options.cert, options.key!) : undefined;
   const socket = await connectTcpSocket(hostname, port);
-  return clientTls(socket, serverName, options);
+  if (!pair) return clientTls(socket, serverName, options);
+  let verified: { cert: string; key: string };
+  try {
+    verified = verifyKeyPair(pair);
+  } catch (err) {
+    socket.destroy();
+    throw err;
+  }
+  return clientTls(socket, serverName, { ...options, ...verified });
 }
 
 export async function startTls(conn: TcpConn, options: StartTlsOptions = {}): Promise<TlsConn> {
@@ -197,11 +245,10 @@ export function listenTls(options: ListenTlsOptions): TlsListener {
   }
   const transport = options.transport ?? "tcp";
   if (transport !== "tcp") throw new TypeError(`Unsupported transport: '${transport}'`);
-  checkCert(options.cert);
-  checkKey(options.key);
+  const pair = verifyKeyPair(loadKeyPair(options.cert, options.key));
   let secureContext: tls.SecureContext;
   try {
-    secureContext = nodeTls.createSecureContext({ cert: options.cert, key: options.key });
+    secureContext = nodeTls.createSecureContext(pair);
   } catch (err) {
     throw secureContextError(err);
   }

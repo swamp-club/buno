@@ -2,7 +2,7 @@
 /**
  * Extracts the ambient `Deno` types for `buno/types` from `deno types`.
  *
- * `deno types` (Deno 2.9.8) prints one 23,336-line script: Deno's whole
+ * `deno types` (Deno 2.9.9) prints one 23,336-line script: Deno's whole
  * global environment (lib.deno.ns, deno.console, deno.url, deno.web,
  * deno.fetch, deno.webgpu, deno.websocket, ..., deno.net, deno.shared_globals,
  * Temporal, deno.window, deno.unstable). Next to `@types/bun` most of that
@@ -11,11 +11,11 @@
  * bun-types 1.4.5, the whole output gives 97 errors (TS2403, TS2430, TS6200,
  * TS2687, ...) before tsc stops reporting. So this keeps only:
  *
- *   - every top-level `declare namespace Deno` (three in 2.9.8: lib.deno.ns,
+ *   - every top-level `declare namespace Deno` (three in 2.9.9: lib.deno.ns,
  *     deno.net and deno.unstable). Unstable and not-yet-implemented members
  *     stay in, so code type-checks exactly as under `deno check`;
  *   - the global declarations that add Deno members to web APIs (three in
- *     2.9.8):
+ *     2.9.9):
  *       `interface WebSocketOptions` (with `client?: Deno.HttpClient`),
  *       the `fetch(input, init?: RequestInit & { client?: Deno.HttpClient })`
  *       overload (Deno has no `RequestInit.client`), and

@@ -142,7 +142,7 @@ describe("installDenoGlobal", () => {
     expect(Deno.version.typescript).toBe("6.0.3");
     uninstallDenoGlobal();
     installDenoGlobal();
-    expect(Deno.version.deno).toBe("2.9.8");
+    expect(Deno.version.deno).toBe("2.9.9");
   });
 
   test("a permissions policy applies until uninstall", () => {
@@ -204,7 +204,7 @@ describe("exports", () => {
   });
 
   test("Deno.version.deno is the clean reference semver", () => {
-    expect(Deno.version.deno).toBe("2.9.8");
+    expect(Deno.version.deno).toBe("2.9.9");
   });
 });
 
