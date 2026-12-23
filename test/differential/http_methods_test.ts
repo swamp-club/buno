@@ -147,6 +147,36 @@ Deno.test("a caller's Content-Length and Transfer-Encoding do not frame a LIST",
   assertStrictEquals(framing(both.text).filter((f) => f).length, 1);
 });
 
+Deno.test("a caller's Expect and Trailer leave the method and the framing alone", async () => {
+  const length = (text: string) => /\r\ncontent-length: (\d+)\r\n/i.exec(text)?.[1];
+  for (const body of [undefined, "hi"]) {
+    const { text } = await captured((base) => fetch(base, { method: "List", headers: { expect: "100-continue" }, body }));
+    assertEquals([text.split("\r\n")[0], length(text)], ["List / HTTP/1.1", body && "2"]);
+    assertEquals([/\r\nexpect: 100-continue\r\n/i.test(text), /\r\ntransfer-encoding:/i.test(text)], [true, false]);
+  }
+  const trailer = await captured((base) => fetch(base, { method: "LIST", headers: { trailer: "x-sum" } }));
+  assertEquals([trailer.text.split("\r\n")[0], trailer.body], ["LIST / HTTP/1.1", "ok"]);
+});
+
+Deno.test("a POST or PUT without a body says that it has none, the other methods do not", async () => {
+  // The path takes these through the same client as a LIST.
+  for (const [method, length] of [["POST", "0"], ["PUT", "0"], ["PATCH", undefined], ["DELETE", undefined], ["GET", undefined]] as const) {
+    const { text } = await captured((base) => fetch(`${base}//a`, { method }));
+    assertEquals([method, /\r\ncontent-length: (\d+)\r\n/i.exec(text)?.[1]], [method, length]);
+  }
+});
+
+Deno.test("a null body in init leaves a Request its own", async () => {
+  await withServer(echo, async (base) => {
+    for (const method of ["POST", "LIST"]) {
+      const request = () => new Request(base, { method, body: "b", headers: { "x-test": "1" } });
+      for (const res of [await fetch(request(), { body: null }), await fetch(new Request(request(), { body: null }))]) {
+        assertEquals(await res.json(), { method, url: "/", body: "b", x: "1", extra: [] });
+      }
+    }
+  });
+});
+
 Deno.test("fetch(url, init) reads an init whose options are accessors: a Request, a class instance", async () => {
   class Init {
     get method() {

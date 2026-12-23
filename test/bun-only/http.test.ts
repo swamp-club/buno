@@ -202,6 +202,42 @@ describe("global patches", () => {
     expect(globalThis.WebSocket).toBe(wsBefore);
   });
 
+  test("a fetch patched before buno's may copy its init", async () => {
+    const native = globalThis.fetch;
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => Response.json([req.method, req.headers.get("x-a"), await req.text()]) });
+    globalThis.fetch = Object.assign((input: string | URL | Request, init?: RequestInit) => native(input, { ...init }), native);
+    try {
+      installDenoGlobal({ force: true });
+      const send = async (init: RequestInit) => (await fetch(server.url, init)).json();
+      expect(await send({ method: "POST", body: "text", headers: { "x-a": "1" } })).toEqual(["POST", "1", "text"]);
+      expect(await send({ method: "PURGE", headers: { "x-a": "1" } })).toEqual(["PURGE", "1", ""]);
+    } finally {
+      uninstallDenoGlobal();
+      globalThis.fetch = native;
+      await server.stop(true);
+    }
+  });
+
+  test("Bun's own fetch options work for a path that starts with two slashes", async () => {
+    installDenoGlobal({ force: true });
+    const zipped = Bun.gzipSync("hello");
+    const paths: string[] = [];
+    await using server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        paths.push(new URL(req.url).pathname);
+        return req.url.endsWith("gz") ? new Response(zipped, { headers: { "content-encoding": "gzip" } }) : new Response("object");
+      },
+    });
+    for (const path of ["gz", "/gz"]) {
+      expect(await (await fetch(`${server.url}${path}`, { decompress: false } as RequestInit)).bytes()).toEqual(zipped);
+    }
+    const s3 = { endpoint: server.url.origin, accessKeyId: "a", secretAccessKey: "b" };
+    for (const key of ["key", "/key"]) expect(await (await fetch(`s3://bucket/${key}`, { s3 } as RequestInit)).text()).toBe("object");
+    expect(paths).toEqual(["/gz", "//gz", "/bucket/key", "/bucket/key"]);
+  });
+
   test("requests Bun creates are instances of the patched Request", async () => {
     installDenoGlobal({ force: true });
     let seen: [boolean, boolean] | undefined;
@@ -236,6 +272,21 @@ describe("global patches", () => {
       expect(a instanceof native && a instanceof Patched).toBe(true);
       expect(b instanceof Sub && b instanceof native).toBe(true);
       await Promise.all([closeOf(a), closeOf(b)]);
+    } finally {
+      await server.shutdown();
+    }
+  });
+
+  test("a WebSocket ended by Bun's terminate() closes as in Bun, without an error", async () => {
+    installDenoGlobal({ force: true });
+    const server = listen((req) => Deno.upgradeWebSocket(req).response);
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${server.addr.port}/`);
+      let errors = 0;
+      ws.onerror = () => errors++;
+      ws.onopen = () => ws.terminate();
+      expect(await closeOf(ws)).toEqual([1006, false]);
+      expect(errors).toBe(0);
     } finally {
       await server.shutdown();
     }

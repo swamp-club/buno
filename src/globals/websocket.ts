@@ -38,6 +38,7 @@ let installed: {
   previous: PropertyDescriptor | undefined;
   patched: typeof WebSocket;
   nativeClose: WebSocket["close"];
+  nativeTerminate: WebSocket["terminate"];
 } | undefined;
 
 /**
@@ -176,7 +177,8 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown, st
       if (settings.tls) opts.tls = { ...settings.tls };
       if (settings.proxy) opts.proxy = settings.proxy;
     }
-  } else if (second !== undefined) {
+  } else if (typeof second === "string" || (typeof second === "object" && second !== null)) {
+    // Deno takes anything else, `null` too, for no options.
     opts.protocols = second;
   }
   // Deno sends URL credentials as Basic auth and strips them from `url`.
@@ -212,6 +214,8 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown, st
 
 /** The sockets `close()` was called on. */
 const closing = new WeakSet<WebSocket>();
+/** Those Bun's own `terminate()` was called on. */
+const terminated = new WeakSet<WebSocket>();
 
 function setOn(event: Event, values: Record<string, unknown>): void {
   for (const [name, value] of Object.entries(values)) {
@@ -223,10 +227,11 @@ function setOn(event: Event, values: Record<string, unknown>): void {
  * Gives the `error` event of a socket that fails to connect Deno's `message`
  * and `error`, and the `close` event of a connection that fails Deno's code 0
  * (Bun: 1006), after an `error` event if there was none. One that ends without
- * an answer to `close()` closes cleanly, without a code. These are the socket's
- * first listeners, and capturing ones (which run before the others), so every
- * later one, and `onerror`/`onclose`, sees the new values. Events the caller
- * dispatches on the socket are left alone.
+ * an answer to `close()` closes cleanly, without a code; one ended by Bun's own
+ * `terminate()` closes as in Bun. These are the socket's first listeners, and
+ * capturing ones (which run before the others), so every later one, and
+ * `onerror`/`onclose`, sees the new values. Events the caller dispatches on the
+ * socket are left alone.
  */
 function reportFailures(socket: WebSocket): void {
   let opened = false;
@@ -243,7 +248,7 @@ function reportFailures(socket: WebSocket): void {
     setOn(event, webSocketError(message, error, socket.url));
   }, true);
   socket.addEventListener("close", (event) => {
-    if (!event.isTrusted || (opened && event.code !== 1006)) return;
+    if (!event.isTrusted || (opened && (event.code !== 1006 || terminated.has(socket)))) return;
     if (opened && !failed) {
       if (closing.has(socket)) return setOn(event, { code: 1005, wasClean: true });
       const error = new Error("Unexpected EOF");
@@ -280,12 +285,16 @@ export function installWebSocketPatch(): void {
     enumerable: previous?.enumerable ?? false,
     configurable: true,
   });
-  const nativeClose = native.prototype.close;
+  const { close: nativeClose, terminate: nativeTerminate } = native.prototype;
   native.prototype.close = function close(this: WebSocket, ...args: Parameters<WebSocket["close"]>) {
     nativeClose.apply(this, args);
     closing.add(this);
   };
-  installed = { previous, patched, nativeClose };
+  native.prototype.terminate = function terminate(this: WebSocket) {
+    terminated.add(this);
+    nativeTerminate.call(this);
+  };
+  installed = { previous, patched, nativeClose, nativeTerminate };
 }
 
 export function uninstallWebSocketPatch(): void {
@@ -296,5 +305,6 @@ export function uninstallWebSocketPatch(): void {
     else delete (g as Partial<typeof g>).WebSocket;
   }
   installed.patched.prototype.close = installed.nativeClose;
+  installed.patched.prototype.terminate = installed.nativeTerminate;
   installed = undefined;
 }

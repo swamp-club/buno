@@ -168,6 +168,9 @@ export function requestError(err: Error, url: URL, unix = false): TypeError {
 /** Bun's error, which has no `code`, for a redirect after a streaming body. */
 const BODY_NOT_REUSABLE = "Request body is a ReadableStream and cannot be replayed for this redirect";
 
+/** Bun's error, which has no `code` either, for a `data:` URL without a comma or with bad base64. */
+const BAD_DATA_URL = "failed to fetch the data URL";
+
 /** Deno's redirect errors, which have no `cause` (an invalid URL's in our words; see above). */
 export const REDIRECT_ERRORS = {
   TooManyRedirects: "Fetch failed: Maximum number of redirects (20) reached",
@@ -222,7 +225,12 @@ export async function fetchFile(
 export function fetchError(err: unknown, input: string | URL | Request, init: RequestInit | undefined): unknown {
   const code = codeOf(err);
   if (!(err instanceof Error)) return err;
-  if (code === undefined) return err.message === BODY_NOT_REUSABLE ? new TypeError(REDIRECT_ERRORS.RequestBodyNotReusable) : err;
+  if (code === undefined) {
+    if (err.message === BODY_NOT_REUSABLE) return new TypeError(REDIRECT_ERRORS.RequestBodyNotReusable);
+    // (Deno says what is wrong with the base64 too.)
+    if (err.message === BAD_DATA_URL) return new TypeError(/^data:[^,]*$/i.test(input instanceof Request ? input.url : String(input)) ? "NoComma" : "InvalidBase64");
+    return err;
+  }
   if (!(err instanceof TypeError) && code !== PROXY_TUNNEL) return err;
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   if (signal?.aborted && err === signal.reason) return err;
@@ -230,7 +238,8 @@ export function fetchError(err: unknown, input: string | URL | Request, init: Re
     input instanceof Request ? input.url : input,
     (globalThis as { location?: { href: string } }).location?.href,
   );
-  const unsupported = code === "ERR_INVALID_ARG_VALUE" && err.message.startsWith("protocol must be ");
+  // A scheme Bun does not fetch, or a `blob:` URL that was revoked.
+  const unsupported = code === "ERR_INVALID_ARG_VALUE" && /^(?:protocol must be |Failed to resolve blob:)/.test(err.message);
   if (!unsupported && !Object.hasOwn(err, "errno") && code !== PROXY_TUNNEL) return err;
   if (unsupported || !["http:", "https:", "s3:"].includes(url.protocol)) return schemeError(url);
   if (Object.hasOwn(REDIRECT_ERRORS, code)) return new TypeError(REDIRECT_ERRORS[code as keyof typeof REDIRECT_ERRORS]);

@@ -293,6 +293,30 @@ describe("scripts imported as something else (Bun.build)", () => {
     expect(ran.stderr).toBe("");
     expect(JSON.parse(ran.stdout)).toEqual([snippet, { json: true }, { json: true }]);
   });
+
+  test("a file Bun has another loader for is text too, through the import map as by a relative path", async () => {
+    const files = { "a.css": "body { color: red }\n", "a.html": "<p>hi</p>\n", "a.md": "# hi\n", "a.svg": "<svg/>\n", "a.toml": "a = 1\n" };
+    const names = Object.keys(files);
+    const d = tree({
+      ...files,
+      "deno.json": { imports: { "@/": "./" } },
+      "main.ts": names.flatMap((n, i) => [
+        `import m${i} from "@/${n}" with { type: "text" };`,
+        `import r${i} from "./${n}" with { type: "text" };`,
+      ]).join("\n") + `\nconsole.log(JSON.stringify([[${names.map((_, i) => `m${i}`)}], [${names.map((_, i) => `r${i}`)}]]));\n`,
+    });
+    const r = await Bun.build({
+      entrypoints: [join(d, "main.ts")],
+      target: "bun",
+      throw: false,
+      outdir: join(d, "out"),
+      plugins: [createDenoImportsPlugin()],
+    });
+    expect(r.logs.map(String)).toEqual([]);
+    const ran = await run([join(d, "out/main.js")], d);
+    expect(ran.stderr).toBe("");
+    expect(JSON.parse(ran.stdout)).toEqual([Object.values(files), Object.values(files)]);
+  });
 });
 
 /** wasmbuild's glue for a Deno target, around `wasmBindgenLike()`. */

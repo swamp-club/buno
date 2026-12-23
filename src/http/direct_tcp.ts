@@ -113,7 +113,7 @@ async function blob(this: Response): Promise<Blob> {
   return read.type === "" ? read.slice(0, read.size, this.headers.get("content-type") ?? "") : read;
 }
 
-function show(res: Response, values: Shown): Response {
+export function show(res: Response, values: Shown): Response {
   shownBy.set(res, { ...shownBy.get(res), ...values });
   // The getters on `Response.prototype` cannot be replaced.
   for (const [name, value] of Object.entries(values)) Object.defineProperty(res, name, { value, configurable: true });
@@ -322,6 +322,7 @@ async function nodeRequest(
   headers: Headers,
   body: Body | Upload | null,
   signal: AbortSignal,
+  decompress: boolean,
 ): Promise<Response> {
   const secure = url.protocol === "https:" && !plaintext;
   const http = (secure ? require("node:https") : require("node:http")) as typeof import("node:http");
@@ -336,6 +337,11 @@ async function nodeRequest(
   // Set below for the body: a caller's (copied from another request, say) may not fit them, or go out next to ours.
   delete outHeaders["content-length"];
   delete outHeaders["transfer-encoding"];
+  // Only a chunked body can have trailers; node:http refuses the header next to any other.
+  if (!upload) delete outHeaders["trailer"];
+  // Set on the request below: with it among the options node:http writes the request line before `method` is put right.
+  const expect = outHeaders["expect"];
+  delete outHeaders["expect"];
   // The defaults Bun's `fetch` sends on the plain-HTTP path (node:http sends none).
   outHeaders["accept"] ??= "*/*";
   outHeaders["accept-encoding"] ??= "gzip, deflate, br";
@@ -373,8 +379,9 @@ async function nodeRequest(
     });
     // node:http upper-cases it; the request line is written with the first of the body, or by `end()`.
     req.method = method;
-    // Else it sends `content-length: 0` for want of a body.
-    if (body === null) req.useChunkedEncodingByDefault = false;
+    if (expect !== undefined) req.setHeader("expect", expect);
+    // Else it sends `content-length: 0` for want of a body, which only these two methods have (some servers insist on it).
+    if (body === null && method !== "POST" && method !== "PUT") req.useChunkedEncodingByDefault = false;
     req.on("response", (res) => {
       settled = true;
       resolve(res);
@@ -416,7 +423,7 @@ async function nodeRequest(
   let source: import("node:stream").Readable = res;
   // Nothing to decode in an empty body: a decoder would fail on it (`unexpected end of file`).
   const empty = noBody || res.headers["content-length"] === "0";
-  const decoder = empty ? undefined : decoderFor(res.headers["content-encoding"]);
+  const decoder = empty || !decompress ? undefined : decoderFor(res.headers["content-encoding"]);
   if (decoder) {
     // A decoding error (or the connection failing) errors the body stream.
     pipeline(res, decoder, () => {});
@@ -485,6 +492,7 @@ export async function directFetch(
   const unix = settings ? settings.unix : typeof init.unix === "string" ? init.unix : undefined;
   const tls = settings ? settings.tls : init.tls as Record<string, unknown> | undefined;
   const session = settings ? { session: settings.session } : undefined;
+  const decompress = init.decompress !== false;
   const request = new Request(input as string, init);
   const mode = request.redirect;
   let url = new URL(request.url);
@@ -538,7 +546,7 @@ export async function directFetch(
       const sent = new Headers(headers);
       if (local !== undefined) sent.set(METHOD_HEADER, methodHeader(method));
       const to = { address: local === undefined ? direct : { hostname: local, port }, unix, plaintext, tls };
-      res = await nodeRequest(url, to, local === undefined ? method : CARRIER_METHOD, sent, body, request.signal);
+      res = await nodeRequest(url, to, local === undefined ? method : CARRIER_METHOD, sent, body, request.signal, decompress);
     } else {
       const fetchInit: RequestInit & Record<string, unknown> = {
         method,
@@ -546,6 +554,7 @@ export async function directFetch(
         body: isUpload(body) ? uploadStream(body) : body,
         redirect: "manual",
         signal: request.signal,
+        decompress,
         ...session,
       };
       if (!settings) {

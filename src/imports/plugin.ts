@@ -86,7 +86,14 @@ import {
   type ScriptLoader,
   withoutCommonJsGlobals,
 } from "./rewrite.ts";
-import { createUndiciRedirect, installedUndici, packageDir as nodeModulesPackageDir, redirectUndici, UNDICI } from "./undici.ts";
+import {
+  createUndiciRedirect,
+  installedUndici,
+  packageDir as nodeModulesPackageDir,
+  redirectMocks,
+  redirectUndici,
+  UNDICI,
+} from "./undici.ts";
 
 export const PLUGIN_NAME = "buno-deno-imports";
 /** Bun.build namespace of remote modules (the path is the module's final URL). */
@@ -361,6 +368,15 @@ function replacesFilesForBrowsers(dir: string): boolean {
   }
 }
 
+/** A filter for the relative specifiers `external` entries match (see `externalMatcher`); undefined when none can. */
+function relativeExternalFilter(entries: readonly string[]): RegExp | undefined {
+  const patterns = entries.filter((e) => e.includes("*") || /^\.\.?(?:\/|$)/.test(e)).map((e) => {
+    const star = e.indexOf("*");
+    return star < 0 ? `${escapeRegExp(e)}(?:/.*)?` : `${escapeRegExp(e.slice(0, star))}.*${escapeRegExp(e.slice(star + 1))}`;
+  });
+  return patterns.length === 0 ? undefined : new RegExp(`^(?=\\.\\.?/)(?:${patterns.join("|")})$`);
+}
+
 function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: DenoResolverOptions): void {
   const options = buildOptions(build, given);
   const external = [...(options.external ?? []), ...(build.config.external ?? [])];
@@ -486,7 +502,8 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     const path = r?.path ?? bunFile(specifier, importer);
     if (path === undefined) return undefined;
     const own = ownLoader(path);
-    if (own === type || (own === undefined && !mixed)) return undefined;
+    // (A path a hook answered Bun loads by its extension, a stylesheet or an HTML page too.)
+    if (own === type || (own === undefined && !mixed && !r)) return undefined;
     const typed = BUILD_TYPES.find((t) => t === type);
     if (typed && (r || bundledAlike(specifier, importer))) return asTyped(path, typed);
     // Which of the package's files Bun takes is not known here.
@@ -529,11 +546,11 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     const answered = types.size === 0 && url === undefined
       ? undefined
       : rewriteImports(source, loader, (specifier, type) => {
-        const other = url !== undefined && isRelative(specifier) ? new URL(specifier, url).href : undefined;
+        const other = url !== undefined && isRelative(specifier) && !isExternal(specifier) ? new URL(specifier, url).href : undefined;
         const mixed = (types.get(specifier)?.size ?? 1) > 1;
         if (type === undefined || !(mixed || isRelative(specifier))) return other;
         return then(marks(specifier, type, mixed), (marked) => (marked ? markTyped(specifier, type) : other));
-      });
+      }, { escapes: url !== undefined });
     return then(answered, (text) =>
       then(
         withUndici(text ?? source, loader, importer),
@@ -555,6 +572,14 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     if (inMemory.has(resolve(e))) skipped.push(`${e.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")}$`);
   }
   const filter = skipped.length === 0 ? /.*/ : new RegExp(`^(?!${skipped.join("|")})`);
+  // The relative imports `external` names, which that leaves out.
+  const relativeExternal = relativeExternalFilter(external);
+  if (relativeExternal) {
+    build.onResolve({ filter: relativeExternal }, (args) =>
+      SCRIPT_IMPORT_KINDS.has(args.kind) && !HTML_FILE.test(args.importer) && isExternal(args.path)
+        ? { path: args.path, external: true }
+        : undefined);
+  }
   build.onResolve({ filter }, (args) => {
     // Entry points, what a stylesheet refers to (`@import`, `url()`) and an HTML
     // page's `<script src>` are not Deno imports: Bun keeps or bundles them itself.
@@ -682,6 +707,7 @@ function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
   const cache = remote instanceof RemoteModuleCache ? remote : undefined;
   const filter = runtimeLoadFilter(undefined, cache?.dirs);
   const undici = createUndiciRedirect(resolver.rootDir, PLUGIN_NAME);
+  if (underBunTest()) redirectMocks();
   const native = nativeTypeSpecifier(filter);
   /** `path`, the resolver's answer to an import, as the import is to be written: see `nativeTypeSpecifier`. */
   const asType: NativeTypeSpecifier = (path, specifier, importer, type) => {
@@ -704,7 +730,7 @@ function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
       (spec, type) =>
         then(resolver.resolveMaybeAsync(spec, args.path), (r) => asType(r?.path, spec, args.path, type)),
       // The module's own `import()` loads what the helper does not resolve, from the module.
-      { dynamicImport: `${helper}(${JSON.stringify(args.path)}, (s, o) => import(s, o), ` },
+      { dynamicImport: `${helper}(${JSON.stringify(args.path)}, (s, o) => import(s, o), `, escapes: isRemote },
     );
     return then(rewritten, (code): OnLoadResult => {
       const contents = code ?? source;

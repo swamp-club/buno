@@ -32,8 +32,9 @@ const routes: Record<string, Route> = {
   "/old/rel.ts": { type: TS, body: `export const rel = "WRONG: resolved against the requested URL";` },
   "/v2/entry.ts": {
     type: TS,
+    // (Minifiers write escapes in specifiers.)
     body:
-      `import { rel } from "./rel.ts";\nimport { abs } from "/abs/root.ts";\nexport const moved: string = rel + "+" + abs;`,
+      `import { rel } from "./r\\x65l.ts";\nimport { abs } from "/abs/root.ts";\nexport const moved: string = rel + "+" + abs;`,
   },
   "/v2/rel.ts": { type: TS, body: `export const rel: string = "v2/rel";` },
   "/abs/root.ts": { type: TS, body: `export const abs: string = "abs";` },

@@ -286,6 +286,15 @@ const d = await import("/abs/x.js");
     );
   });
 
+  test("a literal with escapes is rewritten like any other when asked to", () => {
+    const src = String.raw`import a from "\x61\u0062\u{63}\'\/\
+d"; const l = () => import('\x61');`;
+    const seen: string[] = [];
+    const out = rewriteImports(src, "ts", (s) => (seen.push(s), s.toUpperCase()), { escapes: true });
+    expect(seen).toEqual(["abc'/d", "a"]);
+    expect(out).toBe(`import a from "ABC'/D"\n; const l = () => import("A");`);
+  });
+
   test("a #! line hides nothing: the imports after it are rewritten", () => {
     const src = '#!/usr/bin/env -S deno run --allow-read="./data"\nimport { x } from "npm:x@1";\n';
     expect(scanImportedSpecifiers(src, "ts")).toEqual(new Set(["npm:x@1"]));

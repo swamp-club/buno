@@ -18,6 +18,7 @@
  *   matches. `createUndiciRedirect` follows the dependencies of each package an
  *   import reaches, and hooks exactly the files that import `undici`.
  * - `require()`: `Module._resolveFilename`, which Bun does ask.
+ * - `mock.module("undici")` under `bun test`: `redirectMocks`.
  * - Bun.build for the `bun` target: the source is rewritten before it is
  *   bundled. (For other targets Bun bundles the package itself.)
  *
@@ -27,7 +28,7 @@
  */
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import Module from "node:module";
+import Module, { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { MaybePromise } from "./resolver.ts";
 import { hasModuleSyntax, rewriteImports, type ScriptLoader } from "./rewrite.ts";
@@ -55,12 +56,23 @@ function findPackage(name: string, from: string): string | undefined {
 export function installedUndici(from: string): string | undefined {
   const dir = findPackage(UNDICI, resolve(from));
   if (dir === undefined) return undefined;
+  let file: string;
   try {
-    return Bun.resolveSync(dir, dirname(dir)); // By path: the name would give Bun's module.
+    file = Bun.resolveSync(dir, dirname(dir)); // By path: the name would give Bun's module.
   } catch {
     return undefined;
   }
+  if (!found.has(file)) {
+    found.add(file);
+    mockFile?.(file);
+  }
+  return file;
 }
+
+/** The files `installedUndici` has answered. */
+const found = new Set<string>();
+/** Mocks one of them as the test last mocked `undici`, if it did. */
+let mockFile: ((file: string) => void) | undefined;
 
 /**
  * `source` with its imports and `require()` calls of `undici` changed to the
@@ -99,6 +111,30 @@ function redirectRequire(): void {
     return native.call(this, request, parent, isMain, options);
   };
   module._resolveFilename = Object.assign(redirecting, { [REDIRECTS]: true });
+}
+
+type MockModule = (specifier: string, factory: () => unknown) => void | Promise<void>;
+
+/**
+ * Under `bun test`: makes `mock.module("undici", …)` (`jest.mock`, `vi.mock`)
+ * mock the installed packages too, whose files the redirected imports name.
+ */
+export function redirectMocks(): void {
+  const { mock, jest, vi } = createRequire(import.meta.url)("bun:test") as unknown as {
+    mock: { module: MockModule };
+    jest: { mock: MockModule };
+    vi: { mock: MockModule };
+  };
+  const native = mock.module;
+  if (REDIRECTS in native) return;
+  const redirecting: MockModule = function (this: unknown, specifier, factory) {
+    const mocked = native.call(this, specifier, factory);
+    if (specifier !== UNDICI) return mocked;
+    mockFile = (file) => native.call(this, file, factory);
+    const all = [mocked, ...[...found].map(mockFile)];
+    return all.some((m) => m instanceof Promise) ? Promise.all(all).then(() => {}) : undefined;
+  };
+  mock.module = jest.mock = vi.mock = Object.assign(redirecting, { [REDIRECTS]: true });
 }
 
 /** The names of the packages that the one in `dir` may import. */

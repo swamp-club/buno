@@ -190,12 +190,21 @@ Deno.test({ name: "outputSync() works while Promise.prototype.then and array ite
   assertStrictEquals(got, "1 SIGKILL");
 });
 
-Deno.test({ name: "outputSync(): detached is ignored, spawn() honors it", ignore: Deno.build.os !== "linux" }, async () => {
+Deno.test({ name: "output() and outputSync(): detached is ignored, spawn() honors it", ignore: Deno.build.os !== "linux" }, async () => {
   // The fifth field is the process group: the child's own when it is detached.
   const own = ["-c", "read -r _ _ _ _ group _ < /proc/$$/stat; [ $group = $$ ] && echo own || echo ours"];
   const command = new Deno.Command("sh", { args: own, detached: true, stdout: "piped" });
   assertStrictEquals(dec.decode(command.outputSync().stdout), "ours\n");
+  assertStrictEquals(dec.decode((await command.output()).stdout), "ours\n");
   assertStrictEquals(await command.spawn().stdout.text(), "own\n");
+});
+
+Deno.test({ name: "an empty cwd is the current directory", ignore }, async () => {
+  const command = new Deno.Command("pwd", { cwd: "", stdout: "piped" });
+  const here = `${Deno.cwd()}\n`;
+  assertStrictEquals(dec.decode(command.outputSync().stdout), here);
+  assertStrictEquals(dec.decode((await command.output()).stdout), here);
+  assertStrictEquals(await command.spawn().stdout.text(), here);
 });
 
 Deno.test({ name: "cancelling stdout ends a child that keeps writing", ignore }, async () => {

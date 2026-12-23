@@ -38,7 +38,7 @@ export interface ImportLiteral {
   start: number;
   /** Offset just past the closing quote (or backtick). */
   end: number;
-  /** The literal's value; undefined when it has escapes (left alone). */
+  /** The literal's value; undefined when it has escapes (left alone, unless `RewriteOptions.escapes`). */
   value: string | undefined;
   /** `import("…")` rather than a static import/export/side-effect import. */
   dynamic: boolean;
@@ -761,6 +761,23 @@ export interface RewriteOptions {
   dynamicImport?: string;
   /** Rewrite the specifiers of `require("x")` calls too. */
   require?: boolean;
+  /** Rewrite specifiers written with escapes (`"./\x61.ts"`) too. */
+  escapes?: boolean;
+}
+
+const ESCAPE = /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|(\r\n|[^]))/g;
+const ESCAPED: Readonly<Record<string, string>> = {
+  n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v", "0": "\0",
+  // Line continuations.
+  "\n": "", "\r": "", "\r\n": "", "\u2028": "", "\u2029": "",
+};
+
+/** The string that `text`, a literal without its quotes, stands for. */
+function unescaped(text: string): string {
+  return text.replace(ESCAPE, (_, point?: string, unit?: string, byte?: string, other = "") => {
+    const hex = point ?? unit ?? byte;
+    return hex === undefined ? ESCAPED[other] ?? other : String.fromCodePoint(parseInt(hex, 16));
+  });
 }
 
 /**
@@ -784,8 +801,9 @@ export function rewriteImports(
     return undefined;
   }
   const lexer = new ImportLexer(source, loader === "tsx" || loader === "jsx", options.require).run();
+  if (options.escapes) for (const l of lexer.literals) l.value ??= unescaped(source.slice(l.start + 1, l.end - 1));
   const literals = lexer.literals.filter((l) => l.value !== undefined && imported.has(l.value));
-  // A literal with escapes is never rewritten, so its call is resolved when it runs, like a computed one.
+  // A literal with escapes that is left alone has its call resolved when it runs, like a computed one.
   const escaped = (c: DynamicImportCall) =>
     lexer.literals.find((l) => l.dynamic && l.start >= c.end)?.value === undefined;
   const calls = options.dynamicImport === undefined ? [] : lexer.calls.filter((c) => !c.literal || escaped(c));

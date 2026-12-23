@@ -349,6 +349,20 @@ Deno.test("WebSocket client options: headers reach the server", async () => {
   }
 });
 
+Deno.test("WebSocket: null in place of the options is none", async () => {
+  const { server, url } = echoServer();
+  try {
+    const ws = new WebSocket(url, null as unknown as string[]);
+    await open(ws);
+    assertStrictEquals(ws.protocol, "");
+    const end = closed(ws);
+    ws.close();
+    await end;
+  } finally {
+    await server.shutdown();
+  }
+});
+
 Deno.test("WebSocket client options: protocols in the options object", async () => {
   const { server, url } = echoServer({ protocol: "two" });
   try {

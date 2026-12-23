@@ -137,6 +137,26 @@ describe("at runtime", () => {
   });
 });
 
+test("mock.module(\"undici\") mocks the installed packages too", async () => {
+  write({
+    "app/b.test.ts": `import { expect, mock, test, vi } from "bun:test";
+test("t", async () => {
+  mock.module("undici", () => ({ Agent: { from: "mocked" } }));
+  const { default: esm } = await import("outer");
+  expect(esm).toEqual({ named: "mocked", star: "mocked", dynamic: "mocked" });
+  expect([(await import("undici")).Agent.from, require("undici").Agent.from, (await import("cjs")).default.from]).toEqual(["mocked", "mocked", "mocked"]);
+  vi.mock("undici", () => ({ Agent: { from: "again" } }));
+  expect((await import("undici")).Agent.from).toBe("again");
+});
+`,
+  });
+  for (const isolate of [[], ["--isolate"]]) {
+    const r = await run(["test", ...isolate, "--no-install", "--preload", preload, "./b.test.ts"], join(root, "app"));
+    expect(r.stderr).toContain("1 pass");
+    expect(r.code).toBe(0);
+  }
+});
+
 describe("Bun.build", () => {
   async function build(dir: string, config: Partial<Bun.BuildConfig>): Promise<string> {
     const result = await Bun.build({

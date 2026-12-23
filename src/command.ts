@@ -165,7 +165,8 @@ function prepare(command: string | URL, options: CommandOptions | undefined): Pr
   const o = options ?? {};
   const original = command instanceof URL ? pathFromURL(command) : String(command);
   const rawArgs = o.args ?? [];
-  const cwd = o.cwd === undefined ? undefined : pathFromURL(o.cwd);
+  // An empty one is none, as in Deno.
+  const cwd = o.cwd === undefined || o.cwd === "" ? undefined : pathFromURL(o.cwd);
   // Deno passes the environment as it is now (including Deno.env.set and
   // deletions), so it is always built from process.env; Bun would otherwise
   // inherit the environment the process started with.
@@ -750,7 +751,8 @@ function spawnOutput(command: string | URL, options: CommandOptions | undefined)
     stdin: options?.stdin ?? "null",
     stdout: options?.stdout ?? "piped",
     stderr: options?.stderr ?? "piped",
-    detached: !!options?.detached,
+    // Deno ignores the option here: the child stays in our process group, so Ctrl-C reaches it.
+    detached: false,
   };
   const cleanup = writeEvalScript(p);
   let spawned: Spawned;
@@ -819,8 +821,7 @@ function spawnOutputSync(command: string | URL, options: CommandOptions | undefi
     stdin: o.stdin ?? "null",
     stdout: o.stdout ?? "piped",
     stderr: o.stderr ?? "piped",
-    // Deno ignores the option here: the child stays in our process group, so Ctrl-C reaches it.
-    detached: false,
+    detached: false, // As in `spawnOutput`.
   };
   const cleanup = writeEvalScript(p);
   try {

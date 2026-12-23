@@ -295,6 +295,61 @@ Deno.test("an HTTP proxy that refuses the tunnel", async () => {
   }
 });
 
+Deno.test("fetch() of a blob: URL that was revoked", async () => {
+  const url = URL.createObjectURL(new Blob(["x"]));
+  assertStrictEquals(await (await fetch(url)).text(), "x");
+  URL.revokeObjectURL(url);
+  const err = await rejection(fetch(url));
+  assertEquals([err.constructor.name, err.message, "code" in err], ["TypeError", "Blob for the given URL not found.", false]);
+});
+
+Deno.test("fetch() of a data: URL leaves its fragment out", async () => {
+  for (const input of ["data:text/plain,a#b", new URL("data:text/plain,a#b"), new Request("data:text/plain,a#b")]) {
+    const res = await fetch(input);
+    assertEquals([res.url, await res.text()], ["data:text/plain,a", "a"]);
+  }
+});
+
+Deno.test("fetch() leaves the fragment out of a response's url, and out of a blob: URL", async () => {
+  const redirect = "HTTP/1.1 302 Found\r\nlocation: /b#new\r\ncontent-length: 0\r\n\r\n";
+  for (const [reply, init] of [["HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", {}], [redirect, { redirect: "manual" }]] as const) {
+    using server = rawServer(reply);
+    const base = `http://${LOCAL}:${server.port}`;
+    for (const input of [`${base}/a#old`, new URL(`${base}/a#old`), new Request(`${base}/a#old`)]) {
+      const res = await fetch(input, init);
+      const copy = res.clone();
+      assertEquals([res.url, copy.url], [`${base}/a`, `${base}/a`]);
+      await Promise.all([res.text(), copy.text()]);
+    }
+  }
+  const url = URL.createObjectURL(new Blob(["x"]));
+  for (const input of [`${url}#f`, new Request(`${url}#f`)]) assertStrictEquals(await (await fetch(input)).text(), "x");
+  URL.revokeObjectURL(url);
+});
+
+Deno.test("fetch() of a blob: URL is for GET only, and an aborted signal counts for blob: and data:", async () => {
+  const url = URL.createObjectURL(new Blob(["x"]));
+  for (const method of ["POST", "HEAD", "LIST"]) {
+    const err = await rejection(fetch(url, { method }));
+    assertEquals([err.constructor.name, err.message], ["TypeError", "Blob URL fetch only supports GET method"]);
+  }
+  const reason = new RangeError("mine");
+  const signal = AbortSignal.abort(reason);
+  for (const input of [url, "data:,x"]) {
+    assertStrictEquals(await rejection(fetch(input, { signal })), reason);
+    assertStrictEquals(await rejection(fetch(new Request(input, { signal }))), reason);
+  }
+  URL.revokeObjectURL(url);
+});
+
+Deno.test("fetch() of a malformed data: URL", async () => {
+  for (const [url, message] of [["data:nocomma", "NoComma"], ["data:text/plain;base64,***", "InvalidBase64"]] as const) {
+    const err = await rejection(fetch(url));
+    // Deno adds what is wrong with the base64.
+    assertEquals([err.constructor.name, err.message.replace(/\(.*/, "")], ["TypeError", message]);
+  }
+});
+
 Deno.test("fetch() of an unsupported scheme or an unknown blob", async () => {
   using direct = Deno.createHttpClient({ proxy: { transport: "tcp", hostname: LOCAL, port: closedPort() } });
   for (const [url, message] of [

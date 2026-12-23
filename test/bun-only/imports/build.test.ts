@@ -91,6 +91,29 @@ describe("Bun.build", () => {
     expect(code).not.toContain("BUNDLED");
   });
 
+  test("the plugin's external option covers relative imports, and only those it names", async () => {
+    const dir = join(out, "ext-relative");
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    writeFileSync(join(dir, "dep.ts"), 'export const dep = "dep-BODY";\n');
+    writeFileSync(join(dir, "sub/a.js"), 'export const a = "sub-BODY";\n');
+    writeFileSync(join(dir, "main.ts"), 'import { dep } from "./dep.ts";\nimport { a } from "./sub/a.js";\nconsole.log(dep, a);\n');
+    const cases: [string, string[]][] = [
+      ["./dep.ts", ["./dep.ts"]],
+      ["./sub", ["./sub/a.js"]],
+      ["./sub/*", ["./sub/a.js"]],
+      ["*/a.js", ["./sub/a.js"]],
+      ["./dep", []],
+    ];
+    for (const [entry, kept] of cases) {
+      const code = await bundle({ entrypoints: [join(dir, "main.ts")], plugins: [createDenoImportsPlugin({ external: [entry] })] });
+      const bodies = [["./dep.ts", "dep-BODY"], ["./sub/a.js", "sub-BODY"]] as const;
+      for (const [specifier, body] of bodies) {
+        expect([entry, specifier, code.includes(`"${specifier}"`), code.includes(body)])
+          .toEqual([entry, specifier, kept.includes(specifier), !kept.includes(specifier)]);
+      }
+    }
+  });
+
   test("one plugin object serves several builds", async () => {
     const plugin = createDenoImportsPlugin({ root: versions, config: false, cacheDir: cache });
     for (let i = 0; i < 2; i++) {
