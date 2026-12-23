@@ -54,6 +54,9 @@
  * `.js` module is therefore evaluated here (see `loadCommonJs`), and any
  * other module Bun would compile as CommonJS is kept an ES module (see
  * `asEsModule`).
+ *
+ * `undici` is the npm package where one is installed, not Bun's module of that
+ * name: see undici.ts.
  */
 
 import type { BunPlugin, OnLoadResult, PluginBuilder } from "bun";
@@ -83,6 +86,7 @@ import {
   type ScriptLoader,
   withoutCommonJsGlobals,
 } from "./rewrite.ts";
+import { createUndiciRedirect, installedUndici, packageDir as nodeModulesPackageDir, redirectUndici, UNDICI } from "./undici.ts";
 
 export const PLUGIN_NAME = "buno-deno-imports";
 /** Bun.build namespace of remote modules (the path is the module's final URL). */
@@ -339,7 +343,7 @@ const SCRIPT_IMPORT_KINDS: ReadonlySet<string> = new Set([
 const HTML_FILE = /\.html?$/i;
 
 /** The directory in `node_modules` of the package `path` is in; else `path`. */
-const packageDir = (path: string): string => /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+(?=[\\/])/.exec(path)?.[0] ?? path;
+const packageDir = (path: string): string => nodeModulesPackageDir(path) ?? path;
 
 /**
  * Whether a package `dir` is in may replace some of its own files for browsers:
@@ -490,6 +494,15 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     return undefined;
   };
   const isRelative = (specifier: string) => /^\.\.?\//.test(specifier);
+  /** Whether Bun would leave `undici` to its own module, about which it asks no hook, where the package belongs in the bundle. */
+  const bundlesUndici = build.config.target === "bun" && build.config.packages !== "external" && !isExternal(UNDICI);
+  /** `source` importing the `undici` that `importer` gets; undefined when nothing changes. */
+  const withUndici = (source: string, loader: ScriptLoader, importer: string): MaybePromise<string | undefined> =>
+    !bundlesUndici ? undefined : redirectUndici(source, loader, () =>
+      then(
+        resolver.resolveMaybeAsync(UNDICI, importer),
+        (r) => (r ? (r.external ? undefined : r.path) : installedUndici(dirname(importer))),
+      ));
   /**
    * What Bun.build is given for the `source` of the script `importer` (fetched
    * from `url`, for a remote one); undefined for the source as it is. Besides
@@ -521,7 +534,11 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
         if (type === undefined || !(mixed || isRelative(specifier))) return other;
         return then(marks(specifier, type, mixed), (marked) => (marked ? markTyped(specifier, type) : other));
       });
-    return then(answered, (text) => withoutCommonJsGlobals(text ?? source, loader) ?? text);
+    return then(answered, (text) =>
+      then(
+        withUndici(text ?? source, loader, importer),
+        (redirected) => withoutCommonJsGlobals(redirected ?? text ?? source, loader) ?? redirected ?? text,
+      ));
   };
   build.onResolve({ filter: TYPED_IMPORT }, (args) => {
     const [, type, specifier] = TYPED_IMPORT.exec(args.path)!;
@@ -599,6 +616,24 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
         (contents) => (contents === undefined ? undefined : { contents, loader }),
       ));
   });
+  // `.cjs` and `.cts` need nothing else.
+  if (bundlesUndici) {
+    build.onLoad({ filter: /\.c[jt]s$/i }, (args) => {
+      const loader = BUILD_SCRIPT_LOADERS.find((l) => l === args.loader);
+      if (loader === undefined || (args.namespace && args.namespace !== "file")) return undefined;
+      let source: MaybePromise<string>;
+      try {
+        source = readScript(args.path);
+      } catch {
+        return undefined; // Not a file on disk: Bun reports it.
+      }
+      return then(source, (text) =>
+        then(
+          withUndici(text, loader, args.path),
+          (contents) => (contents === undefined ? undefined : { contents, loader }),
+        ));
+    });
+  }
 }
 
 /**
@@ -646,7 +681,17 @@ function setupRuntime(build: PluginBuilder, given: DenoResolverOptions): void {
   const resolver = createDenoResolver({ ...options, external: [], remote, installMissing });
   const cache = remote instanceof RemoteModuleCache ? remote : undefined;
   const filter = runtimeLoadFilter(undefined, cache?.dirs);
-  const asType = nativeTypeSpecifier(filter);
+  const undici = createUndiciRedirect(resolver.rootDir, PLUGIN_NAME);
+  const native = nativeTypeSpecifier(filter);
+  /** `path`, the resolver's answer to an import, as the import is to be written: see `nativeTypeSpecifier`. */
+  const asType: NativeTypeSpecifier = (path, specifier, importer, type) => {
+    // (`loadCommonJs` passes on Bun's answer, which for `undici` is the name.)
+    const file = path === undefined || path === UNDICI
+      ? (specifier === UNDICI ? installedUndici(dirname(importer)) : undefined) ?? path
+      : path;
+    undici.reached(specifier, file, importer);
+    return native(file, specifier, importer, type);
+  };
   const helper = installDynamicImportHelper(resolver, asType);
   build.onLoad({ filter }, (args): MaybePromise<OnLoadResult> => {
     const loader = loaderFor(args.path) ?? "js";

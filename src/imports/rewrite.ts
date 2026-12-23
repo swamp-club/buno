@@ -66,6 +66,8 @@ export interface DynamicImportCall {
 export interface LexOptions {
   /** Parse JSX (for `.tsx` / `.jsx` modules), so JSX text is never mistaken for code. */
   jsx?: boolean;
+  /** Also record the literal of each `require("x")` call, as a dynamic import's. */
+  require?: boolean;
 }
 
 interface Token {
@@ -247,7 +249,7 @@ class ImportLexer {
   #recorded: RecordedLiteral | undefined;
   #attributes: AttributeScan | undefined;
 
-  constructor(private readonly src: string, private readonly jsx: boolean) {
+  constructor(private readonly src: string, private readonly jsx: boolean, private readonly require = false) {
     this.#n = src.length;
   }
 
@@ -317,7 +319,9 @@ class ImportLexer {
     const t1 = this.#t1;
     const t2 = this.#t2;
     if (t1?.type === "id" && (t1.value === "from" || t1.value === "import") && !isMemberAccess(t2)) return false;
-    if (t1?.value === "(" && t2?.type === "id" && t2.value === "import" && !isMemberAccess(this.#t3)) return true;
+    if (t1?.value === "(" && t2?.type === "id" && !isMemberAccess(this.#t3)) {
+      if (t2.value === "import" || (this.require && t2.value === "require")) return true;
+    }
     return undefined;
   }
 
@@ -755,6 +759,8 @@ export interface RewriteOptions {
    * resolving helper: `helper("/importer.ts", `. Left alone when unset.
    */
   dynamicImport?: string;
+  /** Rewrite the specifiers of `require("x")` calls too. */
+  require?: boolean;
 }
 
 /**
@@ -777,7 +783,7 @@ export function rewriteImports(
   } catch {
     return undefined;
   }
-  const lexer = new ImportLexer(source, loader === "tsx" || loader === "jsx").run();
+  const lexer = new ImportLexer(source, loader === "tsx" || loader === "jsx", options.require).run();
   const literals = lexer.literals.filter((l) => l.value !== undefined && imported.has(l.value));
   // A literal with escapes is never rewritten, so its call is resolved when it runs, like a computed one.
   const escaped = (c: DynamicImportCall) =>

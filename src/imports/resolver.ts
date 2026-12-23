@@ -61,6 +61,7 @@ import {
   type PackageSpecifier,
   parsePackageSpecifier,
 } from "./specifiers.ts";
+import { installedUndici, UNDICI } from "./undici.ts";
 
 export interface DenoImportsOptions {
   /**
@@ -386,9 +387,11 @@ const IN_NODE_MODULES = /[\\/]node_modules[\\/]/;
  * package from the registry (latest version, network access), which would
  * hide a missing alias and ignore the version and `allowRemote: "cache-only"`.
  * `packageOnly` also rejects hits outside node_modules (Bun's global install
- * cache, tsconfig paths).
+ * cache, tsconfig paths). `undici` is the installed package, for which Bun has
+ * a module of its own.
  */
 function tryResolveSync(request: string, from: string, packageOnly = false): string | undefined {
+  if (request === UNDICI) return installedUndici(from);
   if (!underNodeModulesTree(from)) return undefined;
   let hit: string;
   try {
@@ -587,6 +590,10 @@ export function createDenoResolver(options: DenoResolverOptions = {}): DenoResol
     if (REMOTE.test(target)) return { url: target, mapped: true };
     if (target.startsWith("file:")) return { path: fileURLToPath(target), external: false };
     if (isPathLike(target)) return { path: resolve(map.baseDir, target), external: false };
+    const installed = target === UNDICI
+      ? searchDirs(importerDir).map((dir) => installedUndici(dir)).find((file) => file !== undefined)
+      : undefined;
+    if (installed !== undefined) return { path: installed, external: false };
     if (isBuiltin(target) || target.startsWith("bun:")) return { path: target, external: true };
     if (SCHEME.test(target)) return { path: target, external: true };
     // A bare target: a workspace member, else a package from node_modules.

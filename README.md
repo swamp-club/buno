@@ -410,6 +410,9 @@ Status and shape are measured by `bun run audit:surface` against Deno on every C
 - Inline `npm:` and `jsr:` specifiers (`jsr:` resolved via `https://npm.jsr.io`)
 - Optional on-disk cached `http(s)://` modules (following redirects, blocking
   remote-to-`file:` and `https:`-to-`http:` imports)
+- npm's `undici` where it is installed, in place of the module Bun has under
+  that name, which ignores a `dispatcher` (a custom CA, a client certificate, a
+  proxy, timeouts), in your modules, in packages and in `Bun.build`
 
 Known limits of `@swamp-club/buno/imports`:
 - At runtime, `require("npm:...")`, `import.meta.resolve("npm:...")`, and
@@ -418,6 +421,8 @@ Known limits of `@swamp-club/buno/imports`:
 - At runtime, non-module import attributes (`with { type: "text" }`, etc.) on
   local scripts require a literal specifier and `type`, and CommonJS modules
   outside `node_modules` must use `.js` rather than `.ts`.
+- At runtime, `import("undici")` in a package's CommonJS file, and `undici` in a
+  package that does not list it as a dependency, still give Bun's module.
 - Bare-package fallbacks do not validate installed semver ranges.
 - In `Bun.build`, a bundled module that does `export * from` an external module
   fails when it loads (`ReferenceError`), with or without buno: Bun 1.4.5 never
