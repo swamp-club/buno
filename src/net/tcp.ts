@@ -35,7 +35,6 @@ import {
   badResource,
   type Conn,
   holdEarlyError,
-  lookupError,
   mapSocketError,
   newTcpConn,
   newUnixConn,
@@ -361,7 +360,7 @@ function bindError(opts: { hostname?: string; port?: number; unix?: string }): u
   } catch (err) {
     const code = (err as { code?: unknown }).code;
     if (typeof code === "string") return mapSocketError(err);
-    return lookupError();
+    return mapSocketError({ code: "ENOTFOUND" });
   }
   return new Error(`Failed to listen at ${opts.unix ?? opts.hostname}`);
 }

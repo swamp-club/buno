@@ -34,6 +34,7 @@
 import type { Socket } from "node:net";
 import type { TLSSocket } from "node:tls";
 import { BadResource, Interrupted, InvalidData, mapError, NotConnected, UnexpectedEof } from "../errors.ts";
+import { resolverText } from "../http/network_errors.ts";
 
 export interface NetAddr {
   hostname: string;
@@ -80,21 +81,10 @@ function brokenPipe(): unknown {
   return mapError(Object.assign(new Error("EPIPE"), { code: "EPIPE" }));
 }
 
-/**
- * `getaddrinfo` failure, as Deno prints it: Rust's `gai_strerror` text on
- * POSIX; on Windows the OS error alone (WSAHOST_NOT_FOUND).
- */
-export function lookupError(): Error {
-  if (process.platform === "win32") return new Error("No such host is known. (os error 11001)");
-  const text = process.platform === "darwin" ? "nodename nor servname provided, or not known" : "Name or service not known";
-  return new Error(`failed to lookup address information: ${text}`);
-}
-
-/** Maps a socket error from Node/Bun to Deno's error. */
+/** Maps a socket error from Node/Bun to Deno's error, that of a name that does not resolve included. */
 export function mapSocketError(err: unknown): unknown {
-  const code = (err as { code?: unknown } | null)?.code;
-  if (code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "EAI_NONAME") return lookupError();
-  return mapError(err);
+  const lookup = resolverText(String((err as { code?: unknown } | null)?.code));
+  return lookup === undefined ? mapError(err) : new Error(lookup);
 }
 
 // ---------------------------------------------------------------------------

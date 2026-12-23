@@ -60,7 +60,7 @@ import type { BunPlugin, OnLoadResult, PluginBuilder } from "bun";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   createDenoResolver,
   type DenoImportsOptions,
@@ -75,10 +75,13 @@ import {
   findDynamicImportCalls,
   hasModuleSyntax,
   importTypeAttributes,
+  importTypes,
   loaderFor,
+  mayHaveImportAttributes,
   NON_SCRIPT_TYPES,
   rewriteImports,
   type ScriptLoader,
+  withoutCommonJsGlobals,
 } from "./rewrite.ts";
 
 export const PLUGIN_NAME = "buno-deno-imports";
@@ -86,12 +89,25 @@ export const PLUGIN_NAME = "buno-deno-imports";
 export const REMOTE_NAMESPACE = "buno-http";
 /**
  * Import types the plugin loads itself under Bun.build, each in the
- * namespace `buno-typed-<type>` (the path is the file's). Bun (1.4) loads a
- * path an onResolve hook answered by its extension, whatever `type` the
- * import asks for, so a script the resolver found would be bundled as code.
+ * namespace `buno-typed-<type>` (the path is the file's, spelled as
+ * `typedPath` does). Bun (1.4) loads a path an onResolve hook answered by its
+ * extension, whatever `type` the import asks for, so a script the resolver
+ * found would be bundled as code.
  */
 const BUILD_TYPES = ["text", "file", "json", "jsonc", "toml", "yaml"] as const;
-const typedNamespace = (type: string) => `buno-typed-${type}`;
+type BuildType = (typeof BUILD_TYPES)[number];
+const typedNamespace = (type: BuildType) => `buno-typed-${type}`;
+/**
+ * `path` spelled differently for each type (`/dir/./x.ts`, `/dir/././x.ts`):
+ * Bun (1.4) takes two namespaces' modules of one path for the same module, so
+ * a script imported as text and as a module would be bundled as only one of
+ * them. It still names the file, and its last component, which Bun names an
+ * emitted asset after, is unchanged (a `?query` would end up in that name).
+ */
+function typedPath(path: string, type: BuildType): string {
+  const name = basename(path);
+  return `${path.slice(0, path.length - name.length)}${`.${sep}`.repeat(BUILD_TYPES.indexOf(type) + 1)}${name}`;
+}
 /**
  * Bun.build namespace of `.wasm` files imported as modules: see
  * `wasmModuleSource`. The path is the file's plus `WASM_MODULE_QUERY`, since
@@ -103,6 +119,17 @@ const WASM_MODULE_QUERY = "?buno-wasm-module";
 /** Marks a wasm module's import of its own binary, which Bun emits as an asset. */
 const WASM_ASSET_QUERY = "?buno-wasm-asset";
 const WASM_IMPORT = /\.wasm(?:\?buno-wasm-asset)?$/i;
+
+/**
+ * Marks an import that carries a `type` in the source Bun.build is given, where
+ * its hooks could not tell the type: `buno-typed:text:./x.ts`. (See `buildSource`.)
+ */
+const TYPED_IMPORT = /^buno-typed:([a-z]+):([^]*)$/;
+const markTyped = (specifier: string, type: string) => `buno-typed:${type}:${specifier}`;
+
+/** Scripts that may be ES modules (`.cjs` and `.cts` never are). */
+const ES_MODULE_FILE = /\.m?[jt]sx?$/i;
+const BUILD_SCRIPT_LOADERS = ["ts", "tsx", "js", "jsx"] as const;
 
 /** buno's `src/` directory: its modules never need rewriting. */
 const BUNO_SRC = resolve(import.meta.dir, "..");
@@ -213,7 +240,7 @@ function typeAttribute(options: ImportCallOptions | undefined): string | undefin
   return typeof type === "string" ? type : undefined;
 }
 
-function then<T, U>(v: MaybePromise<T>, f: (t: T) => U): MaybePromise<U> {
+function then<T, U>(v: MaybePromise<T>, f: (t: T) => MaybePromise<U>): MaybePromise<U> {
   return v instanceof Promise ? v.then(f) : f(v);
 }
 
@@ -311,6 +338,25 @@ const SCRIPT_IMPORT_KINDS: ReadonlySet<string> = new Set([
 /** An HTML entry point: Bun reports its `<script src>` as an import statement. */
 const HTML_FILE = /\.html?$/i;
 
+/** The directory in `node_modules` of the package `path` is in; else `path`. */
+const packageDir = (path: string): string => /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+(?=[\\/])/.exec(path)?.[0] ?? path;
+
+/**
+ * Whether a package `dir` is in may replace some of its own files for browsers:
+ * a `package.json` there or above has a `browser` field that lists files.
+ */
+function replacesFilesForBrowsers(dir: string): boolean {
+  for (let at = resolve(dir);; at = dirname(at)) {
+    try {
+      const { browser } = JSON.parse(readFileSync(join(at, "package.json"), "utf8")) as { browser?: unknown };
+      if (typeof browser === "object" && browser !== null) return true;
+    } catch {
+      // None here, or not one Bun can read.
+    }
+    if (dirname(at) === at) return false;
+  }
+}
+
 function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: DenoResolverOptions): void {
   const options = buildOptions(build, given);
   const external = [...(options.external ?? []), ...(build.config.external ?? [])];
@@ -319,7 +365,20 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
   // Modules of the built-in cache get the buno-http namespace; a custom
   // handler's files are loaded from disk like any other file.
   const cache = remote instanceof RemoteModuleCache ? remote : undefined;
+  /** Files given in memory (Bun.build's `files`), which replace those on disk, by absolute path. */
+  const inMemory = new Map(Object.entries(build.config.files ?? {}).map(([path, content]) => [resolve(path), content]));
+  /** The file at `path`, from memory or from disk, as an onLoad may answer it; a promise for a Blob. Throws when there is none. */
+  const readContents = (path: string): MaybePromise<string | Uint8Array> => {
+    const given = inMemory.get(resolve(path));
+    if (given === undefined) return readFileSync(path);
+    if (typeof given === "string") return given;
+    if (given instanceof Blob) return given.bytes();
+    return ArrayBuffer.isView(given) ? new Uint8Array(given.buffer, given.byteOffset, given.byteLength) : new Uint8Array(given);
+  };
+  const readScript = (path: string): MaybePromise<string> =>
+    then(readContents(path), (c) => (typeof c === "string" ? c : new TextDecoder("utf-8", { ignoreBOM: true }).decode(c)));
   // The `type` attribute of each import of a module, by specifier: Bun.build tells onResolve none of them.
+  // `buildSource` notes them; a module it was not asked about (another plugin's, or CommonJS) is read here.
   const attributes = new Map<string, Map<string, string | undefined>>();
   const typeOf = (specifier: string, importer: string | undefined): string | undefined => {
     if (!importer) return undefined;
@@ -327,9 +386,11 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     if (!types) {
       const loader = loaderFor(importer);
       try {
-        types = loader === undefined
-          ? new Map()
-          : importTypeAttributes(readFileSync(importer, "utf8"), { jsx: loader === "tsx" || loader === "jsx" });
+        const source = loader === undefined ? "" : readScript(importer);
+        // (A Blob cannot be read synchronously.)
+        types = typeof source === "string" && mayHaveImportAttributes(source)
+          ? importTypeAttributes(source, { jsx: loader === "tsx" || loader === "jsx" })
+          : new Map();
       } catch {
         types = new Map(); // Not a file on disk (another plugin's module).
       }
@@ -341,7 +402,7 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
   const ownLoader = (path: string): string | undefined =>
     cache?.entryForPath(path)?.loader ?? loaderFor(path) ?? (/\.json$/i.test(path) ? "json" : undefined);
   // A `.wasm` import without a `type` attribute is a WebAssembly module, as in Deno.
-  // Registered first: without remote modules the hook below never sees relative specifiers.
+  // Registered first: the general hook below does not see relative specifiers.
   // Only for ES module output: the module instantiates the binary with top-level await.
   const isExternal = externalMatcher(external);
   const wasmModules = (build.config.format ?? "esm") === "esm";
@@ -366,8 +427,117 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     { filter: /.*/, namespace: WASM_NAMESPACE },
     (args) => ({ contents: wasmModuleSource(args.path.slice(0, -WASM_MODULE_QUERY.length)), loader: "js" }),
   );
-  // Without remote modules, relative imports never need the resolver.
-  const filter = remote ? /.*/ : /^(?!\.\.?\/)/;
+  /** The file a remote importer's URL is cached in; any other importer as it is. */
+  const importerFile = (importer: string | undefined): string | undefined => {
+    if (!cache || !importer || !REMOTE_URL.test(importer)) return importer || undefined;
+    const entry = cache.lookup(importer);
+    if (!entry) throw new Error(`@swamp-club/buno/imports: remote module ${importer} is missing from ${cache.dir}`);
+    return entry.path;
+  };
+  const asTyped = (path: string, type: BuildType) => ({ path: typedPath(path, type), namespace: typedNamespace(type) });
+  /** Scripts (or packages) imported as a type Bun sees to: the onLoad below must not make modules of them. */
+  const leftToBun = new Set<string>();
+  const isPath = (specifier: string) => /^\.\.?[\\/]/.test(specifier) || isAbsolute(specifier);
+  /** The file Bun itself bundles for `specifier`; undefined when there is none (an external, a builtin). */
+  const bunFile = (specifier: string, importer: string | undefined): string | undefined => {
+    if (isExternal(specifier) || (!isPath(specifier) && build.config.packages === "external")) return undefined;
+    const from = importer ? dirname(importer) : process.cwd();
+    // One given in memory Bun (1.4) finds by its exact path only.
+    if (isPath(specifier) && inMemory.has(resolve(from, specifier))) return resolve(from, specifier);
+    try {
+      const path = Bun.resolveSync(specifier, from);
+      return isAbsolute(path) && !isExternal(path) ? path : undefined;
+    } catch {
+      return undefined; // Bun reports it, or leaves an `import()` in a `try` to fail when it runs.
+    }
+  };
+  /**
+   * Whether the bundler surely takes the file `Bun.resolveSync` finds: a
+   * package's `exports` depend on the build's `target` and `conditions`, the
+   * build may name a `tsconfig` with other `paths`, and for browsers a package
+   * can replace its own files.
+   */
+  const bundledAlike = (specifier: string, importer: string | undefined): boolean => {
+    const { target = "browser", conditions = [], tsconfig } = build.config;
+    return isPath(specifier)
+      ? target !== "browser" || !replacesFilesForBrowsers(importer ? dirname(importer) : process.cwd())
+      : target === "bun" && conditions.length === 0 && tsconfig === undefined;
+  };
+  /**
+   * The answer to an import of `specifier` (which the resolver answered with
+   * `r`) as `type`, where Bun would load the file by its extension: see
+   * BUILD_TYPES. A script Bun finds itself is such a file too: the onLoad below
+   * is not told the type, and would make a module of it. undefined when Bun does
+   * as the import asks. `mixed`: the module also imports `specifier` otherwise,
+   * which Bun (1.4) would take for the same import.
+   */
+  const typedFile = (
+    specifier: string,
+    type: string,
+    importer: string | undefined,
+    r: DenoResolution | undefined,
+    mixed: boolean,
+  ) => {
+    if (r?.external) return undefined;
+    const path = r?.path ?? bunFile(specifier, importer);
+    if (path === undefined) return undefined;
+    const own = ownLoader(path);
+    if (own === type || (own === undefined && !mixed)) return undefined;
+    const typed = BUILD_TYPES.find((t) => t === type);
+    if (typed && (r || bundledAlike(specifier, importer))) return asTyped(path, typed);
+    // Which of the package's files Bun takes is not known here.
+    if (NON_SCRIPT_TYPES.has(type)) leftToBun.add(r || isPath(specifier) ? path : packageDir(path));
+    return undefined;
+  };
+  const isRelative = (specifier: string) => /^\.\.?\//.test(specifier);
+  /**
+   * What Bun.build is given for the `source` of the script `importer` (fetched
+   * from `url`, for a remote one); undefined for the source as it is. Besides
+   * `withoutCommonJsGlobals`, it answers what the hooks cannot. An import the
+   * plugin loads as another type is marked with it when the module imports the
+   * specifier in other ways too (a hook is told the specifier only) or it is
+   * relative (no hook sees those: see the filter below). In a remote module any
+   * other relative specifier becomes its URL.
+   */
+  const buildSource = (source: string, loader: ScriptLoader, importer: string, url?: string): MaybePromise<string | undefined> => {
+    const types = importTypes(source, loader);
+    attributes.set(importer, new Map([...types].map(([specifier, t]) => [specifier, t.size === 1 ? [...t][0] : undefined])));
+    const marks = (specifier: string, type: string, mixed: boolean): MaybePromise<boolean> => {
+      try {
+        const marked = then(
+          resolver.resolveMaybeAsync(specifier, importer),
+          (r) => typedFile(specifier, type, importer, r, mixed) !== undefined,
+        );
+        return marked instanceof Promise ? marked.catch(() => false) : marked;
+      } catch {
+        return false; // The hook reports it.
+      }
+    };
+    const answered = types.size === 0 && url === undefined
+      ? undefined
+      : rewriteImports(source, loader, (specifier, type) => {
+        const other = url !== undefined && isRelative(specifier) ? new URL(specifier, url).href : undefined;
+        const mixed = (types.get(specifier)?.size ?? 1) > 1;
+        if (type === undefined || !(mixed || isRelative(specifier))) return other;
+        return then(marks(specifier, type, mixed), (marked) => (marked ? markTyped(specifier, type) : other));
+      });
+    return then(answered, (text) => withoutCommonJsGlobals(text ?? source, loader) ?? text);
+  };
+  build.onResolve({ filter: TYPED_IMPORT }, (args) => {
+    const [, type, specifier] = TYPED_IMPORT.exec(args.path)!;
+    const importer = importerFile(args.importer);
+    return then(resolver.resolveMaybeAsync(specifier!, importer), (r) => typedFile(specifier!, type!, importer, r, true));
+  });
+  // Bun (1.4.5) ignores a package's `sideEffects: false` for each module whose import a hook's filter matched, whatever
+  // the hook answers, so the filter leaves out relative imports (`buildSource` sees to those). The modules of a custom
+  // remote handler are files like any other, though: only the resolver knows what their relative imports are.
+  const skipped = remote && !cache ? [] : ["\\.\\.?\\/"];
+  // Bun does not find an entry point given in memory once an onResolve hook was asked about it.
+  // (Under `Bun.serve`, which takes plugins too, the config has no entry points.)
+  for (const e of (build.config.entrypoints as string[] | undefined) ?? []) {
+    if (inMemory.has(resolve(e))) skipped.push(`${e.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")}$`);
+  }
+  const filter = skipped.length === 0 ? /.*/ : new RegExp(`^(?!${skipped.join("|")})`);
   build.onResolve({ filter }, (args) => {
     // Entry points, what a stylesheet refers to (`@import`, `url()`) and an HTML
     // page's `<script src>` are not Deno imports: Bun keeps or bundles them itself.
@@ -375,26 +545,19 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
     // Bun reports namespace "file" even when the importer is in the
     // buno-http namespace; its importer is then the module's URL.
     if (args.namespace !== "file" && args.namespace !== "") return undefined;
-    let importer: string | undefined = args.importer || undefined;
-    if (cache && importer && REMOTE_URL.test(importer)) {
-      const entry = cache.lookup(importer);
-      if (!entry) throw new Error(`@swamp-club/buno/imports: remote module ${importer} is missing from ${cache.dir}`);
-      importer = entry.path;
-    }
+    const importer = importerFile(args.importer);
     return then(resolver.resolveMaybeAsync(args.path, importer), (r) => {
-      if (r && !r.external && args.kind !== "require-call" && args.kind !== "require-resolve") {
-        // A script (or JSON) the resolver found, imported as another of BUILD_TYPES: see there.
+      if (!r?.external && args.kind !== "require-call" && args.kind !== "require-resolve") {
         const type = typeOf(args.path, importer);
         // A specifier that does not end in `.wasm` (an import-map key) but resolves to one: a module too, as above.
         if (
-          type === undefined && wasmModules && /\.wasm$/i.test(r.path) && !REMOTE_URL.test(args.importer) &&
+          r && type === undefined && wasmModules && /\.wasm$/i.test(r.path) && !REMOTE_URL.test(args.importer) &&
           !cache?.urlForPath(r.path)
         ) {
           return asModule(r.path);
         }
-        const own = ownLoader(r.path);
-        const typed = type !== undefined && (BUILD_TYPES as readonly string[]).includes(type);
-        if (typed && own !== undefined && own !== type) return { path: r.path, namespace: typedNamespace(type) };
+        const typed = type === undefined ? undefined : typedFile(args.path, type, importer, r, false);
+        if (typed) return typed;
       }
       const url = r && cache && !r.external ? cache.urlForPath(r.path) : undefined;
       return url ? { path: url, namespace: REMOTE_NAMESPACE } : toResult(r);
@@ -403,15 +566,39 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
   for (const type of BUILD_TYPES) {
     build.onLoad(
       { filter: /.*/, namespace: typedNamespace(type) },
-      (args) => ({ contents: readFileSync(args.path), loader: type }),
+      (args) => then(readContents(args.path), (contents) => ({ contents, loader: type })),
     );
   }
   if (cache) {
-    build.onLoad(
-      { filter: /.*/, namespace: REMOTE_NAMESPACE },
-      (args) => then(cache.load(args.path), (e) => ({ contents: readFileSync(e.path, "utf8"), loader: e.loader })),
-    );
+    build.onLoad({ filter: /.*/, namespace: REMOTE_NAMESPACE }, (args) =>
+      then(cache.load(args.path), (e) => {
+        const source = readFileSync(e.path, "utf8");
+        const script = BUILD_SCRIPT_LOADERS.find((l) => l === e.loader);
+        return then(
+          script && buildSource(source, script, e.path, args.path),
+          (contents) => ({ contents: contents ?? source, loader: e.loader }),
+        );
+      }));
   }
+  // A script nothing changes is left to Bun (undefined).
+  build.onLoad({ filter: ES_MODULE_FILE }, (args) => {
+    // Bun.build's `loader` may give the extension another one.
+    const loader = BUILD_SCRIPT_LOADERS.find((l) => l === args.loader);
+    if (loader === undefined || (args.namespace && args.namespace !== "file")) return undefined;
+    if (leftToBun.has(args.path) || leftToBun.has(packageDir(args.path))) return undefined;
+    let source: MaybePromise<string>;
+    try {
+      // (The path of a file in memory is its key, which may be relative.)
+      source = readScript(args.path);
+    } catch {
+      return undefined; // Not a file on disk: Bun reports it.
+    }
+    return then(source, (text) =>
+      then(
+        buildSource(text, loader, args.path),
+        (contents) => (contents === undefined ? undefined : { contents, loader }),
+      ));
+  });
 }
 
 /**

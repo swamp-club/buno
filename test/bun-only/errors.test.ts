@@ -11,6 +11,7 @@ import {
   throwIfAborted,
 } from "../../src/errors.ts";
 import { Deno } from "../../src/index.ts";
+import { mapSocketError } from "../../src/net/conn.ts";
 
 describe("mapError", () => {
   test("returns non-errno values unchanged", () => {
@@ -99,6 +100,18 @@ describe("pathFromURL", () => {
   test.if(process.platform !== "win32")("POSIX decoding and host check", () => {
     expect(pathFromURL(new URL("file:///tmp/a%20b%zz"))).toBe("/tmp/a b%zz");
     expect(() => pathFromURL(new URL("file://host/x"))).toThrow(new TypeError("Host must be empty"));
+  });
+});
+
+describe("mapSocketError", () => {
+  // No test can count on a name server that does not answer.
+  test.skipIf(process.platform === "win32")("a name server that does not answer is no unknown name", () => {
+    const message = (code: string) => (mapSocketError({ code }) as Error).message;
+    const failed = "failed to lookup address information: ";
+    expect(message("EAI_AGAIN")).toBe(`${failed}Temporary failure in name resolution`);
+    expect(message("ENOTFOUND")).toStartWith(failed);
+    expect(message("ENOTFOUND")).not.toBe(message("EAI_AGAIN"));
+    expect(mapSocketError({ code: "ECONNREFUSED" })).toBeInstanceOf(errors.ConnectionRefused);
   });
 });
 

@@ -33,6 +33,7 @@
 
 import { constants as osConstants } from "node:os";
 import { mapError } from "../errors.ts";
+import { bunFfi, errnoCode, libcCandidates } from "../libc.ts";
 
 const LOCK_SH = 1;
 const LOCK_EX = 2;
@@ -58,25 +59,6 @@ let ffi: Ffi | undefined;
 
 function loadFfi(): Ffi {
   return (ffi ??= isWindows ? windowsFfi() : posixFfi());
-}
-
-type BunFfi = typeof import("bun:ffi");
-
-function bunFfi(): BunFfi {
-  return require("bun:ffi") as BunFfi;
-}
-
-function libcCandidates(): string[] {
-  if (process.platform === "darwin") return ["libSystem.B.dylib", "/usr/lib/libSystem.B.dylib"];
-  const arch = process.arch === "x64" ? "x86_64" : process.arch === "arm64" ? "aarch64" : process.arch;
-  return ["libc.so.6", `libc.musl-${arch}.so.1`, `/lib/ld-musl-${arch}.so.1`, "libc.so"];
-}
-
-/** `errno` code name (`EWOULDBLOCK`, …) for a number, preferring the names `mapError` knows. */
-function errnoCode(n: number): string {
-  const names = Object.entries(osConstants.errno as Record<string, number>).filter(([, v]) => v === n);
-  if (names.length === 0) return "EIO";
-  return (names.find(([k]) => k === "EAGAIN") ?? names[0]!)[0];
 }
 
 function posixFfi(): Ffi {

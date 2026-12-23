@@ -419,6 +419,19 @@ Known limits of `@swamp-club/buno/imports`:
   local scripts require a literal specifier and `type`, and CommonJS modules
   outside `node_modules` must use `.js` rather than `.ts`.
 - Bare-package fallbacks do not validate installed semver ranges.
+- In `Bun.build`, a bundled module that does `export * from` an external module
+  fails when it loads (`ReferenceError`), with or without buno: Bun 1.4.5 never
+  declares the external's namespace. Name the exports instead.
+- In `Bun.build`, list buno's plugin last in `plugins`: Bun gives a file to the
+  first plugin whose `onLoad` answers, and buno's answers for every script it
+  has to change.
+- In `Bun.build`, one script can be imported both as code and with
+  `with { type: "text" }`, but not when a package's `exports` conditions (with
+  `conditions`, or a `target` other than `"bun"`) or a `tsconfig` option choose
+  the file: Bun takes the two for one module, as it always does without buno.
+- In `Bun.build`, the module that a bare specifier names (`import { a } from
+  "pkg"`) stays in the bundle when nothing of it is used, though its package says
+  `sideEffects: false`. The modules it imports by a relative path do not.
 - Inside cached remote modules, `import.meta.url` is the cached file path, and
   lockfile integrity hashes are not verified.
 
@@ -462,6 +475,16 @@ These are inherent differences between running on Bun vs. Deno's runtime:
   working directory on its own. Other subcommands (`fmt`, `check`, `test`,
   `lint`) get Bun's own CLI. Never in a `--compile` executable, where
   `Deno.execPath()` is the program itself.
+- **Custom request methods.** `fetch` and `Request` keep methods such as `LIST`,
+  as Deno does, but `Bun.serve` closes a connection that sends one it does not
+  know. `Deno.serve` handlers therefore get them only from `fetch` calls of the
+  same process and thread, to `localhost` or an address of the machine. `fetch`
+  with such a method throws `Deno.errors.NotSupported` through an HTTP proxy
+  (but for a lower-case `patch`, which is sent as `PATCH`).
+- **Piped child stdio on Linux.** A child's piped `stdout` and `stderr` are
+  pipes, as under Deno, but its piped `stdin` is a socket, so it cannot open
+  `/dev/stdin`. More than 128 `outputSync()` calls without returning to the
+  event loop, or fewer when descriptors run low, get sockets for output too.
 - **Cache-busting `file://` imports.** Bun 1.4.5 returns the cached module when
   re-importing a modified `file://` URL with a different query string. Import a
   plain filesystem path with a query string (`/path/mod.js?v=2`) or use a

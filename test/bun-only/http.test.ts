@@ -175,7 +175,8 @@ describe("HttpClient", () => {
     const c = Deno.createHttpClient({ caCerts: [caCert] });
     const ca = clientSettings(c).tls!.ca as string[];
     expect(ca.length).toBe(defaults.length + 1);
-    expect(ca.at(-1)).toBe(caCert);
+    const { X509Certificate } = await import("node:crypto");
+    expect(new X509Certificate(ca.at(-1)!).fingerprint256).toBe(new X509Certificate(caCert).fingerprint256);
     c.close();
   });
 });

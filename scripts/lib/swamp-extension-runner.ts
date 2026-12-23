@@ -43,6 +43,7 @@ export const HOST_PROVIDED_PACKAGES = ["zod"] as const;
 
 const ZOD_SPECIFIER_RE = /^(?:npm:)?zod(?:@([^/]*))?(\/.*)?$/;
 const HOST_ZOD_NAMESPACE = "swamp-host-zod";
+const HOST_ZOD_SUBPATH_NAMESPACE = "swamp-host-zod-subpath";
 
 export interface ZodSpecifier {
   /** The version range as written (`4.6.7`, `^4`, `3`), or undefined when unversioned. */
@@ -131,15 +132,29 @@ function hostZodModule(): string {
 }
 
 /**
+ * Source of the module a Zod subpath import resolves to: the exports of
+ * `file`, in the host's Zod package, each named. The file itself stays an
+ * external import. It is not imported directly, because Bun.build (1.4)
+ * bundles `export * from "zod/mini"` of an external module into code that
+ * uses an undeclared `mini`.
+ */
+async function hostZodSubpathModule(file: string): Promise<string> {
+  const url = pathToFileURL(file).href;
+  const names = Object.keys(await import(url)).map((n) => JSON.stringify(n));
+  return `export { ${names.join(", ")} } from ${JSON.stringify(url)};\n`;
+}
+
+/**
  * Bun.build plugin for Swamp's host Zod injection, done by module resolution
  * instead of rewriting bundle text (so string literals and template text that
  * look like imports are never touched):
  * - a root import compatible with the host (`zod`, `npm:zod@4.x`) resolves to
  *   a module re-exporting `globalThis.__swamp_zod`, so default, named, and
  *   namespace imports all work;
- * - a compatible subpath (`npm:zod@4/v4/core`, `zod/mini`) stays an external
- *   import of that file in the host's Zod package, so it has the subpath's
- *   own exports and shares the host's classes;
+ * - a compatible subpath (`npm:zod@4/v4/core`, `zod/mini`) resolves to a
+ *   module re-exporting an external import of that file in the host's Zod
+ *   package, so it has the subpath's own exports and shares the host's
+ *   classes;
  * - any other major (`npm:zod@3`) is a bundle error, as Swamp's loader
  *   rejects Zod 3 imports (bundle.ts rejectZodV3Imports).
  *
@@ -155,6 +170,7 @@ export function createHostZodPlugin(): BunPlugin {
     setup(build) {
       const first = (build as { config?: Bun.BuildConfig }).config?.entrypoints?.[0];
       let resolver: DenoResolver | undefined;
+      const hostFiles = new Set<string>();
       const importMapTarget = (specifier: string, importer: string): string | undefined => {
         if (typeof first !== "string") return undefined;
         // Only import-map targets are read here: nothing is fetched.
@@ -183,8 +199,16 @@ export function createHostZodPlugin(): BunPlugin {
         if (!file) {
           throw new Error(`Unsupported Zod import ${shown}: the host's Zod package has no "zod${spec.subpath}" export`);
         }
-        return { path: pathToFileURL(file).href, external: true };
+        if (!/\.[cm]?js$/.test(file)) return { path: pathToFileURL(file).href, external: true };
+        hostFiles.add(pathToFileURL(file).href);
+        return { path: file, namespace: HOST_ZOD_SUBPATH_NAMESPACE };
       });
+      // The import inside that module. (Bun reports namespace "file" for it, so the hook cannot ask for the module's.)
+      build.onResolve({ filter: /^file:/ }, (args) => hostFiles.has(args.path) ? { path: args.path, external: true } : undefined);
+      build.onLoad({ filter: /.*/, namespace: HOST_ZOD_SUBPATH_NAMESPACE }, async (args) => ({
+        contents: await hostZodSubpathModule(args.path),
+        loader: "js",
+      }));
       build.onLoad({ filter: /.*/, namespace: HOST_ZOD_NAMESPACE }, () => ({
         contents: hostZodModule(),
         loader: "js",

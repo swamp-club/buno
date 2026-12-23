@@ -76,6 +76,7 @@ export const LAZY_MODULES: readonly string[] = [
   "src/command.ts",
   "src/http/compression.ts",
   "src/http/direct_tcp.ts",
+  "src/http/methods.ts",
   "src/http/mod.ts",
   "src/http/network_errors.ts",
   "src/http/serve.ts",
@@ -83,6 +84,7 @@ export const LAZY_MODULES: readonly string[] = [
   "src/imports.ts",
   "src/imports/",
   "src/net/",
+  "src/pipe.ts",
 ];
 
 /** What the positive control must see after touching the lazy namespace members. */

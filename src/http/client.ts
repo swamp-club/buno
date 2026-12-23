@@ -20,7 +20,8 @@
  * - `http1`/`http2`: Bun's `fetch` speaks HTTP/1.1, so `{ http1: true, http2:
  *   false }` is native and HTTP/2-only is not reproduced.
  * - `localAddress` and `allowHost` are accepted and not enforced (Bun always
- *   sends a caller-supplied `Host`).
+ *   sends a caller-supplied `Host`), but for the requests `direct_tcp.ts`
+ *   sends, which keep a caller's `Host` only with `allowHost`, as in Deno.
  * - SOCKS5 and vsock proxies are accepted (as Deno does) and reject with
  *   `NotSupported` when used.
  *
@@ -34,14 +35,11 @@
  * transport `TypeError("Invalid value for 'proxy.transport' option:
  * \"<value>\"")`, a transport that does not match the URL's scheme
  * (`socks5` also takes `socks5h:`) `TypeError("The url passed into
- * 'proxy.url' has an invalid scheme for this transport.")`; certificate data
- * without a PEM certificate throws `InvalidData("No certificates found in
- * certificate data")`, key data without a PEM key `InvalidData("No keys found
- * in key data")`, and a key that does not match the certificate
- * `TypeError("keys may not be consistent: KeyMismatch")`.
+ * 'proxy.url' has an invalid scheme for this transport.")`; for `cert`, `key`
+ * and `caCerts` see `readCertificates`.
  */
 
-import { BadResource, InvalidData, NotSupported } from "../errors.ts";
+import { BadResource, NotSupported } from "../errors.ts";
 
 export interface BasicAuth {
   username: string;
@@ -76,6 +74,7 @@ export interface ClientSettings {
   /** The proxy URL and headers for `WebSocket`, or `undefined`. */
   proxy: { url: string; headers?: Record<string, string> } | undefined;
   unix: string | undefined;
+  allowHost: boolean;
   unsupported: string | undefined;
 }
 
@@ -150,7 +149,7 @@ export function createHttpClient(options?: CreateHttpClientOptions): HttpClient 
   if (options.key !== undefined && options.cert === undefined) {
     throw new TypeError("If `key` is specified, `cert` must be specified as well for `Deno.createHttpClient`");
   }
-  if (options.cert !== undefined) checkKeyPair(String(options.cert), String(options.key));
+  if (options.cert !== undefined || options.caCerts?.length) readCertificates(options);
   const proxy = options.proxy as Record<string, unknown> | undefined;
   if (proxy) {
     const transport = proxy.transport;
@@ -174,21 +173,20 @@ export function createHttpClient(options?: CreateHttpClientOptions): HttpClient 
   return new HttpClient(options);
 }
 
-/** Deno parses the PEM pair at creation: no certificate, no key, or a key that does not match. */
-function checkKeyPair(cert: string, key: string): void {
-  if (!/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(cert)) {
-    throw new InvalidData("No certificates found in certificate data");
-  }
-  if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(key)) throw new InvalidData("No keys found in key data");
-  const crypto = require("node:crypto") as typeof import("node:crypto");
-  let matches: boolean;
+/**
+ * Puts the PEM texts in `options` as Bun needs them. Deno reads them here as
+ * `listenTls` and `connectTls` do, but any error is a `TypeError`, other than
+ * for a pair that is not PEM.
+ */
+function readCertificates(options: CreateHttpClientOptions): void {
+  const { loadKeyPair, readCaCerts, verifyKeyPair } = require("../net/tls.ts") as typeof import("../net/tls.ts");
+  const pair = options.cert === undefined ? undefined : loadKeyPair(options.cert, options.key!);
   try {
-    matches = new crypto.X509Certificate(cert).checkPrivateKey(crypto.createPrivateKey(key));
-  } catch {
-    // Unparseable PEM bodies are left to the TLS handshake.
-    return;
+    if (options.caCerts) options.caCerts = readCaCerts(options.caCerts);
+    if (pair) Object.assign(options, verifyKeyPair(pair));
+  } catch (err) {
+    throw new TypeError((err as Error).message);
   }
-  if (!matches) throw new TypeError("keys may not be consistent: KeyMismatch");
 }
 
 let rootCertificates: readonly string[] | undefined;
@@ -269,7 +267,7 @@ export function clientSettings(client: HttpClient): ClientSettings {
     init.keepAlive = keepAlive;
   }
   const session = new Bun.FetchSession(init as Bun.FetchSessionInit);
-  state.settings = { session, tls, direct, proxy, unix, unsupported };
+  state.settings = { session, tls, direct, proxy, unix, allowHost: !!o.allowHost, unsupported };
   return state.settings;
 }
 

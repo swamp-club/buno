@@ -16,19 +16,71 @@
  * native. (A `Proxy` would do the same at about 3 times the cost per
  * `new URL()`.)
  *
+ * Methods Bun does not know (`LIST`) are kept, and checked and upper-cased as
+ * Deno does it, by both wrappers: see http/methods.ts. Both also give a string
+ * body the content type Bun (1.4) leaves out of a request.
+ *
+ * `file:` URLs: Bun's `fetch` answers 200 whatever the method and the file,
+ * and only reading the body fails. Those Deno refuses are refused here. So is
+ * a scheme Deno does not fetch: Bun takes `localhost:80/x` for `http:`.
+ *
  * Known difference: `URL` from `node:url` stays Bun's (message
  * `Invalid URL`), and is not `===` to the global one. buno loads node:url
  * before the polyfill runs, and Bun fixes a builtin's ESM exports when it
  * first loads. `instanceof` works across the two, which share a prototype.
  */
 
-import { checkSupported, clientSettings, type HttpClient } from "../http/client.ts";
+import { checkSupported, type ClientSettings, clientSettings, type HttpClient } from "../http/client.ts";
 
 type Fetch = typeof globalThis.fetch;
 type AnyCtor = abstract new (...args: never[]) => object;
 
 const NativeURL = globalThis.URL;
 const NativeRequest = globalThis.Request;
+
+type Methods = typeof import("../http/methods.ts");
+const COMMON_METHODS: ReadonlySet<unknown> = new Set(["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"]);
+
+/**
+ * http/methods.ts, when a request made from `input` and `init` may have a
+ * method Bun does not handle as Deno does: an unusual one in `init`, or a
+ * `Request` that has a `method` of its own. Loaded only then.
+ */
+function methodsFor(input: unknown, init: { method?: unknown } | null | undefined): Methods | undefined {
+  const method = init?.method;
+  const usual = method === undefined
+    ? typeof input !== "object" || input === null || !Object.hasOwn(input, "method")
+    : COMMON_METHODS.has(method);
+  return usual ? undefined : require("../http/methods.ts") as Methods;
+}
+
+type Changes = Record<string, unknown>;
+
+/**
+ * `init` with `changes`. The rest is read from `init` itself, not copied, so
+ * inherited options and accessors (which may use private fields) count, and
+ * `instanceof Request` holds for a `Request` given as `init`.
+ */
+function withChanges(init: object | null | undefined, changes: Changes): RequestInit & Record<string, unknown> {
+  const own = (key: PropertyKey) => Object.hasOwn(changes, key);
+  return new Proxy({}, {
+    get: (_, key) => own(key) ? changes[key as string] : (init as Record<PropertyKey, unknown> | null | undefined)?.[key],
+    has: (_, key) => own(key) || (init !== null && init !== undefined && key in init),
+    getPrototypeOf: () => init === null || init === undefined ? null : Reflect.getPrototypeOf(init),
+  });
+}
+
+/** Whether `body` is a string, or another primitive, which is sent as one. (An object that is no body type stays Bun's.) */
+function isText(body: unknown): boolean {
+  return body !== null && body !== undefined && typeof body !== "object" && typeof body !== "function";
+}
+
+/** The type of a body sent as text, which Bun leaves out, for `headers` without one. */
+function addTextType(headers: Headers): Headers | undefined {
+  if (headers.has("content-type")) return undefined;
+  headers.set("content-type", "text/plain;charset=UTF-8");
+  return headers;
+}
 
 /** Deno's error for a URL it cannot parse: no `code`, the input quoted, and the base when not empty. */
 export function invalidUrl(input: unknown, base?: unknown): TypeError {
@@ -41,43 +93,59 @@ function hasCode(err: unknown, code: string): boolean {
 }
 
 /** Rejects with Deno's error for a request that failed with `err`. */
-function rejectMapped(err: unknown, input: string | URL | Request, init: RequestInit | undefined): never {
+function rejectMapped(err: unknown, input: URL | Request, init: RequestInit | undefined): never {
   const { fetchError } = require("../http/network_errors.ts") as typeof import("../http/network_errors.ts");
   throw fetchError(err, input, init);
 }
 
 let installed: { native: Fetch; previous: PropertyDescriptor | undefined; patched: Fetch } | undefined;
 
+/** What Deno fetches, and Bun's own `s3:`. */
+const FETCHED_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "file:", "data:", "blob:", "s3:"]);
+
 function makeFetch(native: Fetch): Fetch {
   const patched = function fetch(input: string | URL | Request, init?: RequestInit & { client?: HttpClient }) {
-    if (!(input instanceof NativeRequest) && !(input instanceof NativeURL)) {
-      let href: string;
-      try {
-        // A template literal, not `String()`: a Symbol throws, as in Deno.
-        href = `${input}`;
-      } catch (err) {
-        return Promise.reject(err);
-      }
-      const base = (globalThis as { location?: { href: string } }).location?.href;
-      if (!NativeURL.canParse(href, base)) return Promise.reject(invalidUrl(href));
-      input = href;
-    }
-    // The URL an error names: the caller may change a `URL` object meanwhile.
-    const requested = input instanceof NativeURL ? input.href : input;
-    const client = init?.client;
-    if (client === undefined || client === null) {
-      return native(input, init).catch((err) => rejectMapped(err, requested, init));
-    }
     try {
-      const settings = clientSettings(client);
-      checkSupported(settings);
-      const { client: _client, ...rest } = init as RequestInit & { client?: HttpClient } & Record<string, unknown>;
-      if (settings.direct) {
-        const { directFetch } = require("../http/direct_tcp.ts") as typeof import("../http/direct_tcp.ts");
-        return directFetch(native as never, input, rest, settings);
+      const request = input instanceof NativeRequest ? input : undefined;
+      // A template literal, not `String()`: a Symbol throws, as in Deno.
+      const href = request ? request.url : `${input}`;
+      // Not the caller's own `URL` object, which may change meanwhile.
+      const url = NativeURL.parse(href, (globalThis as { location?: { href: string } }).location?.href);
+      if (url === null) return Promise.reject(invalidUrl(href));
+      const target = request ?? url.href;
+      const methods = methodsFor(input, init);
+      const method = methods?.methodOf(input, init) ?? init?.method ?? request?.method ?? "GET";
+      const custom = methods !== undefined && methods.isCustomMethod(method);
+      const client = init?.client;
+      let settings: ClientSettings | undefined;
+      if (client !== undefined && client !== null) checkSupported(settings = clientSettings(client));
+      if (url.protocol === "file:" || !FETCHED_SCHEMES.has(url.protocol)) {
+        const { fetchFile, schemeError } = require("../http/network_errors.ts") as typeof import("../http/network_errors.ts");
+        if (url.protocol !== "file:") return Promise.reject(schemeError(url));
+        return fetchFile(native, url, method, init?.signal ?? request?.signal);
       }
-      return native(input, { ...rest, session: settings.session } as RequestInit)
-        .catch((err) => rejectMapped(err, requested, settings.unix === undefined ? init : { ...init, unix: settings.unix } as RequestInit));
+      // Bun requests `/a` for `//a`.
+      const direct = custom || settings?.direct !== undefined || settings?.unix !== undefined || url.pathname.startsWith("//");
+      const changes: Changes = {};
+      if (isText(init?.body)) {
+        changes.body = `${init!.body}`;
+        const headers = addTextType(new Headers(init!.headers ?? request?.headers));
+        if (headers) changes.headers = headers;
+      }
+      if (settings && !direct) changes.session = settings.session;
+      // Bun tees the body of a `Request` it copies, and then a cancel does not reach the stream behind it, which
+      // piles up in the other branch. One given in `init` is moved.
+      const carried = init instanceof NativeRequest ? init : init?.body === undefined ? request : undefined;
+      if (direct && carried?.body) Object.assign(changes, { body: carried.body, duplex: "half" });
+      // With any change the method is one too: Bun's `Request` takes a proxy that has none for a `GET`.
+      const options = methods || Object.keys(changes).length > 0
+        ? withChanges(init, { ...changes, method: custom ? methods!.CARRIER_METHOD : method })
+        : init as (RequestInit & Record<string, unknown>) | undefined;
+      if (direct) {
+        const { directFetch } = require("../http/direct_tcp.ts") as typeof import("../http/direct_tcp.ts");
+        return directFetch(native as never, target, options ?? {}, settings, custom ? method : undefined);
+      }
+      return native(target, options).catch((err) => rejectMapped(err, request ?? url, init));
     } catch (err) {
       return Promise.reject(err);
     }
@@ -121,12 +189,17 @@ export function uninstallFetchPatch(): void {
  * through `mapError`. It takes over `native`'s own properties (`prototype`,
  * `name`, `length` and the statics).
  */
-function wrapConstructor<T extends AnyCtor>(native: T, mapError: (err: unknown, args: IArguments) => unknown): T {
+function wrapConstructor<T extends AnyCtor>(
+  native: T,
+  mapError: (err: unknown, args: IArguments) => unknown,
+  construct: (args: IArguments, newTarget: Function) => object = (args, newTarget) =>
+    Reflect.construct(native as unknown as Function, args, newTarget),
+): T {
   const wrapper = function (this: unknown) {
     // Called without `new`: the native constructor throws its own TypeError.
     if (new.target === undefined) return (native as unknown as (...args: unknown[]) => unknown)(...arguments);
     try {
-      return Reflect.construct(native as unknown as Function, arguments, new.target === wrapper ? native : new.target);
+      return construct(arguments, new.target === wrapper ? native : new.target);
     } catch (err) {
       throw mapError(err, arguments);
     }
@@ -161,6 +234,18 @@ export function installUrlPatch(): void {
     const invalid = hasCode(err, "ERR_INVALID_URL") ||
       (err instanceof Error && err.message === "Failed to construct 'Request': url is required.");
     return invalid ? invalidUrl(args[0]) : err;
+  }, (args, newTarget) => {
+    const [input, init] = args;
+    // An `init` that is itself a `Request` with a custom method has it as `init.method`.
+    const methods = methodsFor(input, init);
+    const method = methods?.methodOf(input, init);
+    const custom = method !== undefined && methods!.isCustomMethod(method);
+    const given = method === undefined
+      ? args
+      : [input, withChanges(init, { method: custom ? methods!.CARRIER_METHOD : method })];
+    const made = Reflect.construct(NativeRequest, given, newTarget) as Request;
+    if (isText(init?.body)) addTextType(made.headers);
+    return custom ? methods!.withMethod(made, method) : made;
   });
   urlInstalled = [];
   for (const [name, native, wrapper] of [["URL", NativeURL, url], ["Request", NativeRequest, request]] as const) {

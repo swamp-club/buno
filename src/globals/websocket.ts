@@ -14,7 +14,8 @@
  * Every socket starts with `binaryType` "blob", Deno's default (Bun's is
  * "nodebuffer").
  * A socket that fails to connect reports Deno's error and close code 0
- * (`http/network_errors.ts`) in place of Bun's text and 1006.
+ * (`http/network_errors.ts`) in place of Bun's text and 1006. So does one
+ * whose connection breaks off later, for which Bun has no `error` event.
  * Bun's `WebSocket` ignores `HTTP_PROXY`/`HTTPS_PROXY`, which Deno honors
  * (measured), so for a socket without a client proxy the wrapper resolves
  * them (and `NO_PROXY`) itself.
@@ -33,7 +34,11 @@ interface DenoWebSocketOptions {
   client?: HttpClient;
 }
 
-let installed: { previous: PropertyDescriptor | undefined; patched: typeof WebSocket } | undefined;
+let installed: {
+  previous: PropertyDescriptor | undefined;
+  patched: typeof WebSocket;
+  nativeClose: WebSocket["close"];
+} | undefined;
 
 /**
  * An environment variable, upper-case name first. An empty value counts as
@@ -70,7 +75,7 @@ function ipBytes(text: string): number[] | undefined {
 }
 
 /** Whether `host` (an IP address) is in the network `addr/prefix`. */
-function inNetwork(host: string, addr: string, prefix: string): boolean {
+export function inNetwork(host: string, addr: string, prefix: string): boolean {
   const h = ipBytes(host);
   const net = ipBytes(addr);
   const bitsLen = Number(prefix);
@@ -205,37 +210,47 @@ function translate(urlArg: unknown, second: unknown): [string | URL, unknown, st
   return [url.href, opts];
 }
 
+/** The sockets `close()` was called on. */
+const closing = new WeakSet<WebSocket>();
+
+function setOn(event: Event, values: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(values)) {
+    Object.defineProperty(event, name, { value, enumerable: true, configurable: true });
+  }
+}
+
 /**
- * Until the socket opens, gives its `error` event Deno's `message` and `error`
- * and its `close` event Deno's code 0 (Bun: 1006). These are the socket's
+ * Gives the `error` event of a socket that fails to connect Deno's `message`
+ * and `error`, and the `close` event of a connection that fails Deno's code 0
+ * (Bun: 1006), after an `error` event if there was none. One that ends without
+ * an answer to `close()` closes cleanly, without a code. These are the socket's
  * first listeners, and capturing ones (which run before the others), so every
- * later one, and `onerror`/`onclose`, sees the new values. Events the caller dispatches on the socket are left alone.
+ * later one, and `onerror`/`onclose`, sees the new values. Events the caller
+ * dispatches on the socket are left alone.
  */
-function reportConnectErrors(socket: WebSocket): void {
-  const onError = (event: Event) => {
+function reportFailures(socket: WebSocket): void {
+  let opened = false;
+  let failed = false;
+  socket.addEventListener("open", (event) => {
+    if (event.isTrusted) opened = true;
+  }, true);
+  socket.addEventListener("error", (event) => {
     if (!event.isTrusted) return;
+    failed = true;
+    if (opened) return;
     const { webSocketError } = require("../http/network_errors.ts") as typeof import("../http/network_errors.ts");
-    const e = event as ErrorEvent;
-    const { message, error } = webSocketError(e.message, e.error, socket.url);
-    Object.defineProperty(e, "message", { value: message, enumerable: true, configurable: true });
-    Object.defineProperty(e, "error", { value: error, enumerable: true, configurable: true });
-  };
-  const onClose = (event: Event) => {
-    if (!event.isTrusted) return;
-    done();
-    Object.defineProperty(event, "code", { value: 0, enumerable: true, configurable: true });
-  };
-  const onOpen = (event: Event) => {
-    if (event.isTrusted) done();
-  };
-  const done = () => {
-    socket.removeEventListener("error", onError, true);
-    socket.removeEventListener("close", onClose, true);
-    socket.removeEventListener("open", onOpen, true);
-  };
-  socket.addEventListener("error", onError, true);
-  socket.addEventListener("close", onClose, true);
-  socket.addEventListener("open", onOpen, true);
+    const { message, error } = event as ErrorEvent;
+    setOn(event, webSocketError(message, error, socket.url));
+  }, true);
+  socket.addEventListener("close", (event) => {
+    if (!event.isTrusted || (opened && event.code !== 1006)) return;
+    if (opened && !failed) {
+      if (closing.has(socket)) return setOn(event, { code: 1005, wasClean: true });
+      const error = new Error("Unexpected EOF");
+      socket.dispatchEvent(new ErrorEvent("error", { message: error.message, error }));
+    }
+    setOn(event, { code: 0 });
+  }, true);
 }
 
 export function installWebSocketPatch(): void {
@@ -255,7 +270,7 @@ export function installWebSocketPatch(): void {
       if (reportedUrl !== undefined) {
         Object.defineProperty(socket, "url", { value: reportedUrl, enumerable: false, configurable: true });
       }
-      reportConnectErrors(socket);
+      reportFailures(socket);
       return socket;
     },
   });
@@ -265,7 +280,12 @@ export function installWebSocketPatch(): void {
     enumerable: previous?.enumerable ?? false,
     configurable: true,
   });
-  installed = { previous, patched };
+  const nativeClose = native.prototype.close;
+  native.prototype.close = function close(this: WebSocket, ...args: Parameters<WebSocket["close"]>) {
+    nativeClose.apply(this, args);
+    closing.add(this);
+  };
+  installed = { previous, patched, nativeClose };
 }
 
 export function uninstallWebSocketPatch(): void {
@@ -275,5 +295,6 @@ export function uninstallWebSocketPatch(): void {
     if (installed.previous) Object.defineProperty(g, "WebSocket", installed.previous);
     else delete (g as Partial<typeof g>).WebSocket;
   }
+  installed.patched.prototype.close = installed.nativeClose;
   installed = undefined;
 }

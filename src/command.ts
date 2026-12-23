@@ -23,7 +23,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { type DenoCliScript, translateDenoCli } from "./deno_cli.ts";
 import { errorClassForCode, formatOsErrorMessage, mapError, NotFound, pathFromURL } from "./errors.ts";
-import { checkWindowsKill, isStandalone, kill as processKill, signalNumber, windowsKillSignal } from "./process.ts";
+import { checkWindowsKill, isStandalone, kill as processKill, signalName, signalNumber, windowsKillSignal } from "./process.ts";
+import { canWaitForOutput, nearDescriptorLimit, openPipe, type Pipe, PipeReader, waitForOutput } from "./pipe.ts";
 import { bunoSourceFile } from "./source_files.ts";
 
 type Stdio = "inherit" | "piped" | "null";
@@ -394,27 +395,54 @@ interface SpawnSpec {
   stdin: Stdio;
   stdout: Stdio;
   stderr: Stdio;
+  detached: boolean;
 }
 
-function bunSpawn(p: Prepared, spec: SpawnSpec): Bun.Subprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore"> {
-  const o = p.options;
-  const opts: Record<string, unknown> = {
-    cwd: p.cwd,
-    env: p.env,
-    stdin: bunStdio(spec.stdin, spec.stdin),
-    stdout: bunStdio(spec.stdout, spec.stdout),
-    stderr: bunStdio(spec.stderr, spec.stderr),
-    windowsVerbatimArguments: !!o.windowsRawArguments,
-    detached: !!o.detached,
+type Subprocess = Bun.Subprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore">;
+
+/** Our own pipes for piped output (src/pipe.ts); where unset, Bun's are used. */
+interface OutputPipes {
+  stdout: Pipe | undefined;
+  stderr: Pipe | undefined;
+}
+
+interface Spawned extends OutputPipes {
+  proc: Subprocess;
+}
+
+function openPipes(spec: SpawnSpec): OutputPipes {
+  return {
+    stdout: spec.stdout === "piped" ? openPipe() : undefined,
+    stderr: spec.stderr === "piped" ? openPipe() : undefined,
   };
-  if (!isWindows) {
-    if (o.uid !== undefined) opts.uid = o.uid;
-    if (o.gid !== undefined) opts.gid = o.gid;
-  }
+}
+
+function bunSpawn(p: Prepared, spec: SpawnSpec, pipes: OutputPipes = openPipes(spec)): Spawned {
+  const o = p.options;
+  const { stdout, stderr } = pipes;
+  // Whatever fails from here on (an invalid stdio option too), the pipes are closed.
   try {
+    const opts: Record<string, unknown> = {
+      cwd: p.cwd,
+      env: p.env,
+      stdin: bunStdio(spec.stdin, spec.stdin),
+      stdout: stdout ? stdout.writeFd : bunStdio(spec.stdout, spec.stdout),
+      stderr: stderr ? stderr.writeFd : bunStdio(spec.stderr, spec.stderr),
+      windowsVerbatimArguments: !!o.windowsRawArguments,
+      detached: spec.detached,
+    };
+    if (!isWindows) {
+      if (o.uid !== undefined) opts.uid = o.uid;
+      if (o.gid !== undefined) opts.gid = o.gid;
+    }
     // deno-lint-ignore no-explicit-any
-    return Bun.spawn(p.cmd, opts as any) as any;
+    const proc = Bun.spawn(p.cmd, opts as any) as any;
+    stdout?.closeWrite();
+    stderr?.closeWrite();
+    return { proc, stdout, stderr };
   } catch (err) {
+    stdout?.close();
+    stderr?.close();
     throw spawnError(err, p);
   }
 }
@@ -468,14 +496,16 @@ async function collect(stream: { getReader(): unknown }): Promise<Uint8Array<Arr
   return out;
 }
 
-/**
- * `source` is read lazily: on Bun 1.4.5 merely materializing
- * `Subprocess.stdout`/`stderr` refs the event loop until the pipe closes,
- * whatever `unref()` says, so it is touched only when a consumer reads.
- */
-function wrapReadable(source: () => ReadableStream<Uint8Array>): ReadableStreamWithCollectors {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const getReader = () => (reader ??= source().getReader() as unknown as ReadableStreamDefaultReader<Uint8Array>);
+/** A `PipeReader`, or the reader of a stream of Bun's. */
+interface OutputReader {
+  read(): Promise<{ done?: boolean; value?: Uint8Array }>;
+  cancel(reason: unknown): Promise<void>;
+}
+
+/** `source` is called when a consumer first reads or cancels. */
+function wrapReadable(source: () => OutputReader): ReadableStreamWithCollectors {
+  let reader: OutputReader | undefined;
+  const getReader = () => reader ??= source();
   /** What a BYOB read had no room for, handed out before the pipe is read again. */
   let leftover: Uint8Array | undefined;
   // A byte stream, as Deno's is: upstream tests read child output with
@@ -494,7 +524,7 @@ function wrapReadable(source: () => ReadableStream<Uint8Array>): ReadableStreamW
               controller.byobRequest?.respond(0);
               return;
             }
-            chunk = plainBytes(value);
+            chunk = plainBytes(value!);
           }
           const req = controller.byobRequest;
           if (req?.view) {
@@ -548,23 +578,28 @@ function wrapWritable(sink: Bun.FileSink): WritableStream<Uint8Array> {
   });
 }
 
+function outputStream(spawned: Spawned, name: "stdout" | "stderr"): ReadableStream<Uint8Array> {
+  return spawned[name]?.stream() ?? spawned.proc[name] as ReadableStream<Uint8Array>;
+}
+
 // ---------------------------------------------------------------------------
 // ChildProcess
 
 const illegalConstructorKey = Symbol("illegalConstructorKey");
 
 interface ChildInit {
-  proc: Bun.Subprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore">;
+  spawned: Spawned;
   spec: SpawnSpec;
   signal: AbortSignal | undefined;
 }
 
 export class ChildProcess implements AsyncDisposable {
-  #proc: ChildInit["proc"];
+  #proc: Subprocess;
   #pid: number;
   #stdin: WritableStream<Uint8Array> | null = null;
   #stdout: ReadableStreamWithCollectors | null = null;
   #stderr: ReadableStreamWithCollectors | null = null;
+  #pipes: PipeReader[] = [];
   #status: Promise<CommandStatus>;
   #waitComplete = false;
 
@@ -591,12 +626,13 @@ export class ChildProcess implements AsyncDisposable {
     if (key !== illegalConstructorKey || !init) {
       throw new TypeError("Illegal constructor");
     }
-    const { proc, spec, signal } = init;
+    const { spawned, spec, signal } = init;
+    const { proc } = spawned;
     this.#proc = proc;
     this.#pid = proc.pid;
     if (spec.stdin === "piped") this.#stdin = wrapWritable(proc.stdin as Bun.FileSink);
-    if (spec.stdout === "piped") this.#stdout = wrapReadable(() => proc.stdout as ReadableStream<Uint8Array>);
-    if (spec.stderr === "piped") this.#stderr = wrapReadable(() => proc.stderr as ReadableStream<Uint8Array>);
+    if (spec.stdout === "piped") this.#stdout = this.#output(spawned, "stdout");
+    if (spec.stderr === "piped") this.#stderr = this.#output(spawned, "stderr");
 
     const onAbort = () => {
       try {
@@ -612,6 +648,19 @@ export class ChildProcess implements AsyncDisposable {
       this.#waitComplete = true;
       return makeStatus(proc.exitCode, proc.signalCode === null ? null : String(proc.signalCode));
     });
+  }
+
+  #output(spawned: Spawned, name: "stdout" | "stderr"): ReadableStreamWithCollectors {
+    const pipe = spawned[name];
+    // On Bun 1.4.5 merely materializing `Subprocess.stdout`/`stderr` refs the
+    // event loop until the pipe closes, whatever `unref()` says, so they are
+    // touched only when a consumer reads.
+    if (!pipe) return wrapReadable(() => (spawned.proc[name] as ReadableStream<Uint8Array>).getReader());
+    const reader = new PipeReader(pipe);
+    this.#pipes.push(reader);
+    const stream = wrapReadable(() => reader);
+    reader.drainAfter(stream);
+    return stream;
   }
 
   get status(): Promise<CommandStatus> {
@@ -653,10 +702,12 @@ export class ChildProcess implements AsyncDisposable {
 
   ref(): void {
     this.#proc.ref();
+    for (const pipe of this.#pipes) pipe.ref(true);
   }
 
   unref(): void {
     this.#proc.unref();
+    for (const pipe of this.#pipes) pipe.ref(false);
   }
 }
 
@@ -670,20 +721,22 @@ function spawnChild(command: string | URL, options: CommandOptions | undefined):
     stdin: options?.stdin ?? "inherit",
     stdout: options?.stdout ?? "inherit",
     stderr: options?.stderr ?? "inherit",
+    detached: !!options?.detached,
   };
   const cleanup = writeEvalScript(p);
-  let proc: ChildInit["proc"];
+  let spawned: Spawned;
   try {
-    proc = bunSpawn(p, spec);
+    spawned = bunSpawn(p, spec);
   } catch (err) {
     cleanup();
     throw err;
   }
+  const { proc } = spawned;
   if (p.evalScript) {
     trackEvalChild(p, proc);
     proc.exited.then(cleanup, cleanup);
   }
-  return new ChildProcess(illegalConstructorKey, { proc, spec, signal: options?.signal });
+  return new ChildProcess(illegalConstructorKey, { spawned, spec, signal: options?.signal });
 }
 
 /**
@@ -697,15 +750,17 @@ function spawnOutput(command: string | URL, options: CommandOptions | undefined)
     stdin: options?.stdin ?? "null",
     stdout: options?.stdout ?? "piped",
     stderr: options?.stderr ?? "piped",
+    detached: !!options?.detached,
   };
   const cleanup = writeEvalScript(p);
-  let proc: ChildInit["proc"];
+  let spawned: Spawned;
   try {
-    proc = bunSpawn(p, spec);
+    spawned = bunSpawn(p, spec);
   } catch (err) {
     cleanup();
     throw err;
   }
+  const { proc } = spawned;
   trackEvalChild(p, proc);
   const signal = options?.signal;
   let onAbort: (() => void) | undefined;
@@ -721,17 +776,24 @@ function spawnOutput(command: string | URL, options: CommandOptions | undefined)
     else signal.addEventListener("abort", onAbort, { once: true });
   }
   // Start both readers before waiting so a full pipe cannot stall the child.
-  const stdoutP = spec.stdout === "piped" ? readAll(proc.stdout as ReadableStream<Uint8Array>) : null;
-  const stderrP = spec.stderr === "piped" ? readAll(proc.stderr as ReadableStream<Uint8Array>) : null;
+  const stdoutP = spec.stdout === "piped" ? readAll(outputStream(spawned, "stdout"), spawned.stdout) : null;
+  const stderrP = spec.stderr === "piped" ? readAll(outputStream(spawned, "stderr"), spawned.stderr) : null;
   return finishOutput(proc, stdoutP, stderrP, signal, onAbort, cleanup);
 }
 
-async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  return plainBytes(await Bun.readableStreamToBytes(stream));
+async function readAll(stream: ReadableStream<Uint8Array>, pipe: Pipe | undefined): Promise<Uint8Array> {
+  let bytes: Promise<Uint8Array>;
+  try {
+    bytes = Bun.readableStreamToBytes(stream) as Promise<Uint8Array>;
+  } finally {
+    // Bun reads its duplicate from here on (see `Pipe.stream()`).
+    pipe?.closeRead();
+  }
+  return plainBytes(await bytes);
 }
 
 async function finishOutput(
-  proc: ChildInit["proc"],
+  proc: Subprocess,
   stdoutP: Promise<Uint8Array> | null,
   stderrP: Promise<Uint8Array> | null,
   signal: AbortSignal | undefined,
@@ -757,7 +819,42 @@ function spawnOutputSync(command: string | URL, options: CommandOptions | undefi
     stdin: o.stdin ?? "null",
     stdout: o.stdout ?? "piped",
     stderr: o.stderr ?? "piped",
+    // Deno ignores the option here: the child stays in our process group, so Ctrl-C reaches it.
+    detached: false,
   };
+  const cleanup = writeEvalScript(p);
+  try {
+    return outputThroughPipes(p, spec) ?? outputThroughBun(p, spec);
+  } finally {
+    cleanup();
+  }
+}
+
+/** The child's output read from our own pipes; undefined when that is not possible (src/pipe.ts). */
+function outputThroughPipes(p: Prepared, spec: SpawnSpec): CommandOutput | undefined {
+  if ((spec.stdout !== "piped" && spec.stderr !== "piped") || !canWaitForOutput()) return undefined;
+  const pipes = openPipes(spec);
+  const { stdout, stderr } = pipes;
+  if ((spec.stdout === "piped" && !stdout) || (spec.stderr === "piped" && !stderr) || nearDescriptorLimit()) {
+    // (Nearly) out of descriptors: Bun.spawnSync keeps none, and reports when there are too few.
+    stdout?.close();
+    stderr?.close();
+    return undefined;
+  }
+  const { proc } = bunSpawn(p, spec, pipes);
+  const open: Pipe[] = [];
+  if (stdout) open[open.length] = stdout;
+  if (stderr) open[open.length] = stderr;
+  const { output, exitCode, signal } = waitForOutput(proc, open);
+  return makeOutput(
+    makeStatus(exitCode, signal === null ? null : signalName(signal) ?? String(signal)),
+    stdout ? output[0]! : null,
+    stderr ? output[stdout ? 1 : 0]! : null,
+  );
+}
+
+function outputThroughBun(p: Prepared, spec: SpawnSpec): CommandOutput {
+  const o = p.options;
   const opts: Record<string, unknown> = {
     cwd: p.cwd,
     env: p.env,
@@ -771,14 +868,11 @@ function spawnOutputSync(command: string | URL, options: CommandOptions | undefi
     if (o.gid !== undefined) opts.gid = o.gid;
   }
   let r: Bun.SyncSubprocess<"pipe" | "inherit" | "ignore", "pipe" | "inherit" | "ignore">;
-  const cleanup = writeEvalScript(p);
   try {
     // deno-lint-ignore no-explicit-any
     r = Bun.spawnSync(p.cmd, opts as any) as any;
   } catch (err) {
     throw spawnError(err, p);
-  } finally {
-    cleanup();
   }
   const signal = (r as { signalCode?: string | null }).signalCode ?? null;
   return makeOutput(

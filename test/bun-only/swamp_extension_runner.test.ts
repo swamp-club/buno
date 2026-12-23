@@ -663,6 +663,21 @@ describe("bundling", () => {
     });
   });
 
+  test("a module that re-exports all of a Zod subpath loads (mppx's zod.js)", async () => {
+    const dir = writeTree(tempDir("zodstar"), {
+      "zod.js": `import { z } from "zod/mini";\nexport * from "zod/mini";\nexport const amount = () => z.string();\n`,
+      "star.ts": modelSource("@test/zodstar", "run")
+        .replace('import { z } from "npm:zod@4";', 'import { z } from "npm:zod@4";\nimport * as core from "zod/v4/core";\nimport * as mini from "./zod.js";')
+        .replace(
+          'execute: async (_a: unknown, ctx: any) => ({ method: "run", repoDir: ctx.repoDir })',
+          'execute: async () => ({ parsed: mini.z.string().parse("a"), amount: mini.amount().parse("b"), core: mini.string() instanceof core.$ZodType })',
+        ),
+    });
+    const res = await load(discoverFromPath(join(dir, "star.ts")));
+    expect(res.failures).toEqual([]);
+    expect((await runModelMethod(res.loaded[0]!, "run")).returnValue).toEqual({ parsed: "a", amount: "b", core: true });
+  });
+
   test("a Zod 3 import is reported explicitly as a bundle failure", async () => {
     const dir = writeTree(tempDir("zod3"), { "v3.ts": modelSource("@test/v3").replace('"npm:zod@4"', '"npm:zod@3.24.0"') });
     const res = await load(discoverFromPath(join(dir, "v3.ts")));

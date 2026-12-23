@@ -611,6 +611,45 @@ Deno.test("TLS option validation", async () => {
   open.close();
 });
 
+Deno.test("PEM is read line by line: certificates, keys and caCerts", async () => {
+  const missingEnd = 'section end "CERTIFICATE" missing';
+  const listenError = (cert: string, key = KEY) => {
+    try {
+      Deno.listenTls({ hostname: "127.0.0.1", port: 0, cert, key }).close();
+      return undefined;
+    } catch (e) {
+      return [(e as Error).name, (e as Error).message];
+    }
+  };
+  // Cut short after the first certificate, as by a full disk.
+  assertEquals(listenError(CERT + CA.slice(0, 200)), ["InvalidData", "Unable to decode certificate"]);
+  assertEquals(listenError(CERT, KEY.slice(0, 100)), ["InvalidData", "Unable to decode key"]);
+  // A block starts at the start of a line.
+  const none = ["InvalidData", "No certificates found in certificate data"];
+  assertEquals([listenError(CERT.replace(/^/gm, "  ")), listenError(`\ufeff${CERT}`)], [none, none]);
+  assertEquals(listenError(`subject=x\r\n${CERT}`.replace(/\r?\n/g, "\r\n")), undefined);
+
+  const listener = Deno.listenTls({ hostname: "127.0.0.1", port: 0, cert: CERT, key: KEY });
+  const { port } = listener.addr as Deno.NetAddr;
+  let open = true;
+  const accepting = (async () => {
+    while (open) await listener.accept().then((conn) => conn.handshake().catch(() => {}).finally(() => conn.close()), () => {});
+  })();
+  const connect = async (caCerts: string[]) => {
+    using conn = await Deno.connectTls({ hostname: "localhost", port, caCerts });
+    await conn.handshake();
+    return "ok";
+  };
+  const shape = (caCerts: string[]) => connect(caCerts).catch((e) => `${e.name}: ${e.message}`);
+  assertEquals([await shape([CERT + CA]), await shape(["", CA]), await shape(["no certificate", CA])], ["ok", "ok", "ok"]);
+  assertEquals(await shape([CA + CA.slice(0, 200)]), `InvalidData: Unable to add pem file to certificate store: ${missingEnd}`);
+  const unknown = "InvalidData: invalid peer certificate: UnknownIssuer";
+  assertEquals([await shape([]), await shape([""]), await shape([`\ufeff${CA}`])], [unknown, unknown, unknown]);
+  open = false;
+  listener.close();
+  await accepting;
+});
+
 Deno.test({ name: "realPath resolves a Unix socket path", ignore: !unix }, async () => {
   // Bun's realpath on macOS opens the file, which a socket refuses.
   const dir = Deno.realPathSync(await Deno.makeTempDir({ prefix: "buno_sock_" }));

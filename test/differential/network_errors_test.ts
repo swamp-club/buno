@@ -2,6 +2,8 @@
 // Expected values are Deno 2.9.9 behavior; where Bun cannot tell what Deno
 // reports (see src/http/network_errors.ts), only the shared part is checked.
 
+import { createHash } from "node:crypto";
+import { createServer, type Socket } from "node:net";
 import { assert, assertEquals, assertStrictEquals } from "./_assert.ts";
 import { serverCert, serverKey } from "./_tls.ts";
 
@@ -218,14 +220,20 @@ Deno.test("fetch() TLS failures", async () => {
   using untrusted = untrustedServer();
   using plaintext = rawServer("garbage\r\n\r\n");
   const at = (s: RawServer) => `https://${LOCAL}:${s.port}/`;
-  assertEquals(
-    await fetchFailure(fetch(at(untrusted))),
-    `error sending request for url (${at(untrusted)}): client error (Connect): invalid peer certificate: UnknownIssuer`,
-  );
-  assertEquals(
-    await fetchFailure(fetch(at(plaintext))),
-    `error sending request for url (${at(plaintext)}): client error (Connect): received corrupt message of type InvalidContentType`,
-  );
+  for (const method of ["GET", "LIST"]) {
+    assertEquals(
+      await fetchFailure(fetch(at(untrusted), { method })),
+      `error sending request for url (${at(untrusted)}): client error (Connect): invalid peer certificate: UnknownIssuer`,
+    );
+    assertEquals(
+      await fetchFailure(fetch(at(plaintext), { method })),
+      `error sending request for url (${at(plaintext)}): client error (Connect): received corrupt message of type InvalidContentType`,
+    );
+  }
+  // Bun names no alert for a method of its own.
+  using alert = rawServer(new Uint8Array([0x15, 3, 3, 0, 2, 2, 40]));
+  const message = await fetchFailure(fetch(at(alert), { method: "LIST" }));
+  assert(message.endsWith("client error (Connect): received fatal alert: HandshakeFailure"), message);
 });
 
 Deno.test("fetch() when the server closes without a response", async () => {
@@ -298,6 +306,38 @@ Deno.test("fetch() of an unsupported scheme or an unknown blob", async () => {
       const err = await rejection(fetch(url, init));
       assertEquals([err.constructor.name, err.message, "code" in err, err.cause], ["TypeError", message, false, undefined]);
     }
+  }
+});
+
+Deno.test("fetch() of an address without a scheme sends nothing", async () => {
+  // `localhost:` is the scheme; Bun would take these for `http://localhost:<port>/`.
+  using server = rawServer("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+  using client = Deno.createHttpClient({});
+  const url = `localhost:${server.port}/x`;
+  for (const sent of [fetch(url), fetch(new URL(url)), fetch(url, { client }), fetch(new Request(url)), fetch(url, { method: "LIST" })]) {
+    const err = await rejection(sent);
+    assertEquals([err.constructor.name, err.message, err.cause], ["TypeError", "Url scheme 'localhost' not supported", undefined]);
+  }
+});
+
+Deno.test("fetch() of a file: URL: GET only, and an error for what cannot be read", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "buno_file_" });
+  try {
+    await Deno.writeTextFile(`${dir}/a.txt`, "text");
+    const base = `file://${unix ? "" : "/"}${dir.replaceAll("\\", "/")}`;
+    const res = await fetch(`${base}/a.txt`);
+    assertEquals([res.status, await res.text()], [200, "text"]);
+    const missing = await rejection(fetch(`${base}/missing`));
+    const text = unix ? "No such file or directory (os error 2)" : "The system cannot find the file specified. (os error 2)";
+    assertEquals([missing.constructor.name, missing.message], ["TypeError", `Error fetching file '${base}/missing': ${text}`]);
+    for (const method of ["POST", "HEAD", "LIST"]) {
+      const err = await rejection(fetch(`${base}/a.txt`, { method }));
+      assertEquals([err.constructor.name, err.message], ["TypeError", `Fetching files only supports the GET method: received ${method}`]);
+    }
+    const reason = new RangeError("mine");
+    assertStrictEquals(await rejection(fetch(`${base}/a.txt`, { signal: AbortSignal.abort(reason) })), reason);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
 });
 
@@ -401,6 +441,57 @@ Deno.test("WebSocket closed while connecting: Interrupted and close code 0", asy
   assertEquals(message, "Interrupted: operation canceled");
   assert(error instanceof Deno.errors.Interrupted, "Interrupted");
   assertEquals([error.message, error.code, close], ["operation canceled", "EINTR", [0, "", false]]);
+});
+
+/** A WebSocket server that does `then` to its connections, 20 ms after they opened, or as soon as it is sent something. */
+async function dropServer(then: (socket: Socket) => void, onData = false): Promise<RawServer> {
+  const server = createServer((socket) => {
+    let open = false;
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      if (open) return onData ? then(socket) : undefined;
+      open = true;
+      const key = /sec-websocket-key: (.*)\r/i.exec(String(data))![1];
+      const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
+      if (!onData) setTimeout(() => then(socket), 20);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, LOCAL, r));
+  return { port: (server.address() as { port: number }).port, [Symbol.dispose]: () => void server.close() };
+}
+
+/** What a WebSocket to `server` reports, up to its close. */
+function wsEvents(server: RawServer, onOpen: (ws: WebSocket) => void = () => {}): Promise<unknown[]> {
+  return new Promise((resolve) => {
+    const seen: unknown[] = [];
+    const ws = new WebSocket(`ws://${LOCAL}:${server.port}/`);
+    ws.onopen = () => {
+      seen.push("open");
+      onOpen(ws);
+    };
+    ws.onmessage = (e) => seen.push(e.data);
+    ws.addEventListener("error", (e) => seen.push(["error", ws.readyState, (e as ErrorEvent).message, (e as ErrorEvent).error?.message]));
+    ws.onclose = (e) => resolve([...seen, [e.code, e.reason, e.wasClean]]);
+  });
+}
+
+Deno.test("a WebSocket whose connection drops after it opened: an error event and close code 0", async () => {
+  using ends = await dropServer((socket) => void socket.end());
+  using sends = await dropServer((socket) => void socket.end(new Uint8Array([0x81, 2, 104, 105])));
+  const dropped = [["error", 3, "Unexpected EOF", "Unexpected EOF"], [0, "", false]];
+  assertEquals(await wsEvents(ends), ["open", ...dropped]);
+  assertEquals(await wsEvents(sends), ["open", "hi", ...dropped]);
+  // Bun tells a reset from an end no more than it tells of either.
+  using resets = await dropServer((socket) => void socket.resetAndDestroy());
+  const reset = await wsEvents(resets);
+  assertEquals([reset.length, (reset[1] as unknown[]).slice(0, 2), reset[2]], [3, ["error", 3], [0, "", false]]);
+});
+
+Deno.test("a WebSocket closed by us, whose server drops the connection instead of answering", async () => {
+  using server = await dropServer((socket) => void socket.end(), true);
+  assertEquals(await wsEvents(server, (ws) => ws.close(3001, "why")), ["open", [1005, "", true]]);
+  assertEquals(await wsEvents(server, (ws) => ws.close()), ["open", [1005, "", true]]);
 });
 
 Deno.test("a WebSocket that opened keeps its close code", async () => {

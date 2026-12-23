@@ -694,6 +694,60 @@ export function hasModuleSyntax(source: string, loader: ScriptLoader): boolean {
   return t.scan(text).exports.length > 0 || t.scanImports(text).some((i) => i.kind === "import-statement");
 }
 
+/**
+ * Whether Bun's bundler takes `source` for an ES module even where it uses
+ * `module` or `exports`: it has an `export` of any kind (`scan` lists neither
+ * `export {}`, nor `export * from`, nor one of types only) or a top-level
+ * `await`. A file with neither is CommonJS to it, `import`s or not. Bun's parser
+ * (1.4.5) refuses a top-level `return` in exactly these. Throws when `source`
+ * does not parse.
+ */
+function bundlesAsEsModule(source: string, loader: ScriptLoader): boolean {
+  const t = transpilerFor(loader);
+  const text = withoutHashbang(source);
+  t.scan(text);
+  try {
+    t.scan(`${text}\n;return;`);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * `source` with `module` and `exports` declared (undefined) when it is an ES
+ * module that asks whether it runs as CommonJS (`if (typeof exports !=
+ * "undefined") module.exports = x;`, as ejs 4 does); undefined for any other
+ * source. In an ES module both are undeclared, so Deno skips that branch.
+ * Bun.build (1.4) instead takes them for its CommonJS wrapper's variables,
+ * answers `true` and emits `module_x.exports = x` with no `module_x`, which
+ * throws when the bundle loads. The declaration goes at the end (a `var` is
+ * hoisted), so line numbers stay, and so do a `#!` line and directives
+ * (`"use client"`), which count only as the first statements.
+ */
+export function withoutCommonJsGlobals(source: string, loader: ScriptLoader): string | undefined {
+  if (!/\btypeof\s*\(?\s*(?:module|exports)\b/.test(source)) return undefined;
+  try {
+    // Any other file Bun wraps as CommonJS, where both exist.
+    if (!bundlesAsEsModule(source, loader)) return undefined;
+  } catch {
+    return undefined;
+  }
+  const declare = (declaration: string) => `${source}\n${declaration}\n`;
+  // One the module declares itself (`import module from …`, `function module() {}`)
+  // is left alone: a `let` of that name does not parse there. (Bun's parser
+  // accepts a `var` next to a function, which then throws when the bundle loads.)
+  const undeclared = ["module", "exports"].filter((name) => {
+    try {
+      transpilerFor(loader).scan(withoutHashbang(declare(`let ${name};`)));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return undeclared.length === 0 ? undefined : declare(`var ${undeclared.join(", ")};`);
+}
+
 export interface RewriteOptions {
   /**
    * Replacement for the `import(` of each dynamic import whose argument is
@@ -766,4 +820,25 @@ export function rewriteImports(
   if (!pending) return apply(resolved as Map<string, string | undefined>);
   const keys = [...resolved.keys()];
   return Promise.all(resolved.values()).then((vals) => apply(new Map(keys.map((k, i) => [k, vals[i]]))));
+}
+
+/** Whether `source` may write out import attributes: a cheap test before lexing it. (A comment can come before the `{`.) */
+export function mayHaveImportAttributes(source: string): boolean {
+  return /\b(?:with|assert)\b["'\s]*:?\s*(?:\{|\/[/*])/.test(source);
+}
+
+/**
+ * The `type` attributes that the imports of each specifier `source` writes as a
+ * literal carry (undefined for an import without one): more than one where the
+ * module imports it in several ways (`import a from "x"` next to
+ * `import b from "x" with { type: "text" }`). Empty when `source` writes out no
+ * import attributes at all.
+ */
+export function importTypes(source: string, loader: ScriptLoader): Map<string, Set<string | undefined>> {
+  const types = new Map<string, Set<string | undefined>>();
+  if (!mayHaveImportAttributes(source)) return types;
+  for (const l of findImportLiterals(source, { jsx: loader === "tsx" || loader === "jsx" })) {
+    if (l.value !== undefined) types.set(l.value, (types.get(l.value) ?? new Set()).add(l.type));
+  }
+  return types;
 }

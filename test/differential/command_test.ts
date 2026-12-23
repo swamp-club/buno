@@ -11,6 +11,7 @@ import {
   assertThrows,
   errorShape,
 } from "./_assert.ts";
+import { runScript } from "./_child.ts";
 
 const ignore = Deno.build.os === "windows";
 const dec = new TextDecoder();
@@ -133,6 +134,132 @@ Deno.test({ name: "spawn: stdout.text(), bytes(), and output()", ignore }, async
   const c = sh("printf o; printf e >&2", { stdout: "piped", stderr: "piped" }).spawn();
   const out = await c.output();
   assertEquals([dec.decode(out.stdout), dec.decode(out.stderr), out.code], ["o", "e", 0]);
+});
+
+// A child can open its piped output again by name: it is a pipe, not a socket.
+const reopens = "echo direct; echo again > /dev/stdout; echo e1 >&2; echo e2 > /dev/stderr; echo last";
+const reopened = ["direct\nagain\nlast\n", "e1\ne2\n", 0];
+const shape = (o: Deno.CommandOutput) => [dec.decode(o.stdout), dec.decode(o.stderr), o.code];
+
+Deno.test({ name: "piped output: the child can open /dev/stdout and /dev/stderr", ignore }, async () => {
+  assertEquals(shape(await sh(reopens).output()), reopened);
+  assertEquals(shape(sh(reopens).outputSync()), reopened);
+  assertEquals(shape(await sh(reopens, { stdout: "piped", stderr: "piped" }).spawn().output()), reopened);
+});
+
+Deno.test({ name: "piped output: /proc/self/fd/1", ignore: Deno.build.os !== "linux" }, async () => {
+  const script = "echo a > /proc/self/fd/1; readlink /proc/self/fd/1 /proc/self/fd/2 | sed 's/:.*//'";
+  const expected = ["a\npipe\npipe\n", "", 0];
+  assertEquals(shape(await sh(script).output()), expected);
+  assertEquals(shape(sh(script).outputSync()), expected);
+});
+
+Deno.test({ name: "piped output: more than a pipe holds, on both streams at once", ignore }, async () => {
+  const big = "head -c 1000000 /dev/zero >&2 & head -c 3000000 /dev/zero; wait; exit 4";
+  const sizes = (o: Deno.CommandOutput) => [o.stdout.length, o.stderr.length, o.code, o.stdout.every((b) => b === 0)];
+  assertEquals(sizes(await sh(big).output()), [3000000, 1000000, 4, true]);
+  assertEquals(sizes(sh(big).outputSync()), [3000000, 1000000, 4, true]);
+});
+
+Deno.test({ name: "outputSync(): one piped stream, a signal death, a missing command", ignore }, () => {
+  const out = sh("printf e >&2", { stdout: "null" }).outputSync();
+  assertStrictEquals(dec.decode(out.stderr), "e");
+  assertThrows(() => out.stdout, TypeError);
+  const killed = sh("printf x; kill -9 $$").outputSync();
+  assertEquals([killed.success, killed.code, killed.signal, dec.decode(killed.stdout)], [false, 137, "SIGKILL", "x"]);
+  assertThrows(() => new Deno.Command("buno_no_such_command").outputSync(), Deno.errors.NotFound);
+});
+
+Deno.test({ name: "outputSync() works while Promise.prototype.then and array iteration are replaced", ignore }, () => {
+  sh("true").outputSync(); // Loads what it needs.
+  const then = Promise.prototype.then;
+  const iterator = Array.prototype[Symbol.iterator];
+  let got: unknown;
+  Promise.prototype.then = Array.prototype[Symbol.iterator] = (() => {
+    throw new Error("replaced");
+  }) as never;
+  try {
+    const { stdout, signal } = sh("printf x; kill -9 $$").outputSync();
+    got = `${stdout.length} ${signal}`;
+  } catch (e) {
+    got = e;
+  } finally {
+    Promise.prototype.then = then;
+    Array.prototype[Symbol.iterator] = iterator;
+  }
+  assertStrictEquals(got, "1 SIGKILL");
+});
+
+Deno.test({ name: "outputSync(): detached is ignored, spawn() honors it", ignore: Deno.build.os !== "linux" }, async () => {
+  // The fifth field is the process group: the child's own when it is detached.
+  const own = ["-c", "read -r _ _ _ _ group _ < /proc/$$/stat; [ $group = $$ ] && echo own || echo ours"];
+  const command = new Deno.Command("sh", { args: own, detached: true, stdout: "piped" });
+  assertStrictEquals(dec.decode(command.outputSync().stdout), "ours\n");
+  assertStrictEquals(await command.spawn().stdout.text(), "own\n");
+});
+
+Deno.test({ name: "cancelling stdout ends a child that keeps writing", ignore }, async () => {
+  const child = new Deno.Command("yes", { stdout: "piped", stderr: "null" }).spawn();
+  const reader = child.stdout.getReader();
+  assert((await reader.read()).value!.length > 0);
+  await reader.cancel();
+  assertStrictEquals((await child.status).success, false);
+  // Cancelled before any read.
+  const other = new Deno.Command("yes", { stdout: "piped", stderr: "null" }).spawn();
+  await other.stdout.cancel();
+  assertStrictEquals((await other.status).success, false);
+});
+
+Deno.test({ name: "unref() lets the process exit while the child's output is read", ignore }, async () => {
+  const run = async (read: string, wait = "") => {
+    const { stdout, stderr } = await runScript(`
+      const child = new Deno.Command("sh", { args: ["-c", "echo first; sleep 0.5; echo second; sleep 9"], stdout: "piped", stderr: "piped" }).spawn();
+      const show = ({ value }) => console.log(value === undefined ? "end" : new TextDecoder().decode(value).trim());
+      ${read}
+      child.unref();
+      ${wait}
+      console.log("main done");`);
+    return stdout + stderr;
+  };
+  const started = performance.now();
+  assertStrictEquals(await run("child.output();"), "main done\n");
+  assertStrictEquals(await run("child.stderr.text();"), "main done\n");
+  // Bun's own sockets, used elsewhere, hold the event loop once something was read.
+  if (Deno.build.os === "linux") {
+    const reader = "const reader = child.stdout.getReader(); show(await reader.read()); reader.read().then(show);";
+    assertStrictEquals(await run(reader), "first\nmain done\n");
+    // Output still arrives for as long as something else runs.
+    const wait = "await new Promise((r) => setTimeout(r, 1000));";
+    assertStrictEquals(await run(reader, wait), "first\nsecond\nmain done\n");
+  }
+  assert(performance.now() - started < 8000, "a child held the process");
+});
+
+Deno.test({ name: "ref() after unref() waits for the output again", ignore }, async () => {
+  const { stdout } = await runScript(`
+    const child = new Deno.Command("sh", { args: ["-c", "sleep 0.3; echo late"], stdout: "piped" }).spawn();
+    child.stdout.text().then((text) => console.log(text.trim()));
+    child.unref();
+    child.ref();`);
+  assertStrictEquals(stdout, "late\n");
+});
+
+Deno.test({ name: "stdout in small pieces: a byte stream reader, then text()", ignore }, async () => {
+  const child = sh("printf abc; sleep 0.1; printf defg", { stdout: "piped" }).spawn();
+  const reader = child.stdout.getReader({ mode: "byob" });
+  let text = "";
+  for (let i = 0; i < 5; i++) text += dec.decode((await reader.read(new Uint8Array(1))).value);
+  reader.releaseLock();
+  assertEquals([text, await child.stdout.text()], ["abcde", "fg"]);
+});
+
+Deno.test({ name: "cancelling stdout while a read waits", ignore }, async () => {
+  const child = sh("sleep 0.3; echo a; echo b; echo c", { stdout: "piped" }).spawn();
+  const reader = child.stdout.getReader();
+  const read = reader.read();
+  await reader.cancel("why");
+  assertEquals(await read, { done: true, value: undefined });
+  assertStrictEquals((await child.status).success, false);
 });
 
 Deno.test({ name: "kill, then kill after exit", ignore }, async () => {

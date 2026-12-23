@@ -269,15 +269,18 @@ function canonicalSignal(name: string): string {
 }
 
 /** Signal name for a number (first matching name), used for `ChildProcess.status.signal`. */
+// `outputSync()` calls it, so it iterates no arrays (see src/command.ts).
 export function signalName(signo: number): string | undefined {
   const table = isWindows ? WINDOWS_SIGNALS : (os.constants.signals as Record<string, number>);
   // Prefer canonical names over aliases (SIGIOT, SIGPOLL, SIGUNUSED).
-  const aliases = new Set(["SIGIOT", "SIGPOLL", "SIGUNUSED", "SIGCLD", "SIGINFO", "SIGLOST"]);
+  const aliases = ["SIGIOT", "SIGPOLL", "SIGUNUSED", "SIGCLD", "SIGINFO", "SIGLOST"];
   let fallback: string | undefined;
-  for (const [k, v] of Object.entries(table)) {
-    if (v !== signo) continue;
-    if (!aliases.has(k)) return k;
-    fallback ??= k;
+  const names = Object.keys(table);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i]!;
+    if (table[name] !== signo) continue;
+    if (!aliases.includes(name)) return name;
+    fallback ??= name;
   }
   return fallback;
 }

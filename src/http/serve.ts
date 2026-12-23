@@ -43,6 +43,10 @@
  * idle timeout; the adapter in `websocket.ts` implements Deno's per-upgrade
  * `idleTimeout`. `automaticCompression` is in `compression.ts`.
  *
+ * Known difference: Bun closes a connection whose request has a method it does
+ * not know (`LIST`) before any JavaScript runs. Only this process's own `fetch`
+ * can send one to the handler (methods.ts).
+ *
  * Known difference: for an absolute-form request target (`GET
  * https://host/path`, as a direct-TCP client sends for `https:` URLs) Deno's
  * `req.url` is that target; `Bun.serve` rebuilds it from `Host` and the path
@@ -52,8 +56,9 @@
 import type { Server, ServerWebSocket } from "bun";
 import { NotSupported } from "../errors.ts";
 // conn.ts imports node:net only as types, so this does not load it.
-import { lookupError, mapSocketError } from "../net/conn.ts";
+import { mapSocketError } from "../net/conn.ts";
 import { automaticCompression, maybeCompress } from "./compression.ts";
+import { addLocalServer, CARRIER_METHOD, restoreMethod } from "./methods.ts";
 import {
   type BunSocketData,
   disposeUnattached,
@@ -245,6 +250,12 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
       throw new TypeError("Both 'cert' and 'key' must be provided to enable HTTPS");
     }
   }
+  // Checked as `Deno.listenTls` does: Bun has BoringSSL's rules and messages.
+  let tls: { cert: string; key: string } | undefined;
+  if (wantsHttps) {
+    const { loadKeyPair, verifyKeyPair } = require("../net/tls.ts") as typeof import("../net/tls.ts");
+    tls = verifyKeyPair(loadKeyPair(opts.cert!, opts.key!));
+  }
 
   // Deno has no Unix-socket listener on Windows.
   if (wantsUnix && process.platform === "win32") {
@@ -297,7 +308,7 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
           // elsewhere a second server on the port gets AddrInUse.
           reusePort: !!opts.reusePort && process.platform === "linux",
           http2: true,
-          ...(wantsHttps ? { tls: { cert: opts.cert, key: opts.key } } : {}),
+          ...(tls ? { tls } : {}),
         } as never);
       let hostname = opts.hostname ?? "0.0.0.0";
       // Bun would bind every interface for an empty host; Deno refuses it.
@@ -319,11 +330,11 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
       }
     }
   } catch (err) {
-    // A hostname that does not resolve: Bun.serve reports ENXIO from
-    // `listen` (or ENOTFOUND); Deno, `failed to lookup address information`.
-    const e = err as { code?: unknown; syscall?: unknown } | null;
-    if (!wantsUnix && e?.code === "ENXIO" && e.syscall === "listen") throw lookupError();
-    throw mapSocketError(err);
+    // A hostname that does not resolve: Bun.serve reports ENXIO from `listen`
+    // (or ENOTFOUND), and EAGAIN when no DNS server answered.
+    const { code, syscall } = (err ?? {}) as { code?: string; syscall?: unknown };
+    const lookup = !wantsUnix && syscall === "listen" ? { ENXIO: "ENOTFOUND", EAGAIN: "EAI_AGAIN" }[code!] : undefined;
+    throw mapSocketError(lookup === undefined ? err : { code: lookup });
   }
 
   let addr: Addr;
@@ -338,6 +349,11 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
     });
   }
 
+  // Not a port other processes may listen on too.
+  const forget = addr.transport !== "tcp" || opts.reusePort
+    ? undefined
+    : addLocalServer({ hostname: (addr as NetAddr).hostname, port: (addr as NetAddr).port, tls: wantsHttps });
+
   const { promise: finished, resolve: resolveFinished } = Promise.withResolvers<void>();
   let stopping: Promise<void> | undefined;
   let aborted = false;
@@ -350,6 +366,7 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
         // for them to close, then closes idle keep-alive connections. Bun's
         // stop() neither closes WebSockets nor idle connections itself.
         draining = true;
+        forget?.();
         ignoreRejection(server.stop());
         const tick = () => new Promise((r) => setTimeout(r, 5));
         while (!aborted && server.pendingRequests > 0) await tick();
@@ -368,6 +385,7 @@ export function serve(arg1?: unknown, arg2?: unknown): HttpServer {
   // WebSockets close, and `finished` resolves.
   const onAbort = () => {
     aborted = true;
+    forget?.();
     ignoreRejection(server.stop(true));
     void shutdown();
   };
@@ -467,6 +485,7 @@ function makeDispatcher(
   };
 
   return function dispatch(request: Request, server: Server<BunSocketData>): Response | Promise<Response | undefined> | undefined {
+    if (request.method === CARRIER_METHOD) restoreMethod(request);
     const ctx: ServeContext = {
       server,
       request,

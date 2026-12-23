@@ -82,6 +82,81 @@ Deno.test("fetch without a client is plain fetch", async () => {
   }
 });
 
+Deno.test("a string body has a content type, unless the caller names one", async () => {
+  const server = listen(async (req) => Response.json([req.headers.get("content-type"), await req.text()]));
+  const url = `http://127.0.0.1:${server.addr.port}/`;
+  using client = Deno.createHttpClient({});
+  const text = "text/plain;charset=UTF-8";
+  try {
+    for (const [body, type] of [["b", text], ["", text], [new Uint8Array([98]), null], [new URLSearchParams("b"), "application/x-www-form-urlencoded;charset=UTF-8"]] as const) {
+      const init = { method: "POST", body };
+      assertStrictEquals(new Request(url, init).headers.get("content-type"), type);
+      for (const sent of [fetch(url, init), fetch(url, { ...init, client }), fetch(new Request(url, init)), fetch(url, new Request(url, init))]) {
+        assertEquals(((await (await sent).json()) as unknown[])[0], type);
+      }
+    }
+    const own = { method: "POST", body: "b", headers: { "Content-Type": "a/b" } };
+    assertEquals(await (await fetch(url, own)).json(), ["a/b", "b"]);
+    assertEquals(await (await fetch(new Request(url, own), { headers: { "x-other": "1" } })).json(), [null, "b"]);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("fetch with a client reads options that are inherited or accessors", async () => {
+  const server = listen(async (req) => Response.json([req.method, req.headers.get("x-a"), await req.text()]));
+  const url = `http://127.0.0.1:${server.addr.port}/`;
+  try {
+    for (const proxy of [undefined, { transport: "tcp", hostname: "127.0.0.1", port: server.addr.port } as const]) {
+      using client = Deno.createHttpClient({ proxy });
+      class Init {
+        client = client;
+        get method() {
+          return "POST";
+        }
+        get headers() {
+          return { "x-a": "1" };
+        }
+        get body() {
+          return "b";
+        }
+      }
+      const inherited = Object.assign(Object.create({ method: "POST", headers: { "x-a": "1" }, body: "b" }), { client });
+      for (const init of [new Init(), inherited]) assertEquals(await (await fetch(url, init)).json(), ["POST", "1", "b"]);
+      const aborted = Object.assign(Object.create({ signal: AbortSignal.abort(new RangeError("mine")) }), { client });
+      await assertRejects(() => fetch(url, aborted), RangeError, "mine");
+    }
+  } finally {
+    await server.shutdown();
+  }
+});
+
+Deno.test("createHttpClient checks the certificates it is given", async () => {
+  const shape = (options: Deno.CreateHttpClientOptions) => {
+    try {
+      Deno.createHttpClient(options).close();
+      return "ok";
+    } catch (e) {
+      return [(e as Error).name, (e as Error).message];
+    }
+  };
+  const cut = 'Unable to add pem file to certificate store: section end "CERTIFICATE" missing';
+  assertEquals(shape({ caCerts: [caCert + caCert.slice(0, 200)] }), ["TypeError", cut]);
+  assertEquals(shape({ caCerts: ["-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"] }), ["TypeError", "invalid peer certificate: BadEncoding"]);
+  assertEquals(shape({ cert: serverCert, key: "x" } as Deno.CreateHttpClientOptions), ["InvalidData", "No keys found in key data"]);
+  assertEquals(shape({ cert: serverCert, key: serverKey } as Deno.CreateHttpClientOptions), "ok");
+  // Text without a certificate adds none, and spoils nothing.
+  const server = listen(() => new Response("secure"), { cert: serverCert, key: serverKey });
+  try {
+    for (const caCerts of [["", caCert], ["no certificate", caCert], [serverCert + caCert]]) {
+      using client = Deno.createHttpClient({ caCerts });
+      assertStrictEquals(await (await fetch(`https://localhost:${server.addr.port}/`, { client })).text(), "secure");
+    }
+  } finally {
+    await server.shutdown();
+  }
+});
+
 Deno.test("caCerts: a private CA verifies, without it the request fails", async () => {
   const server = listen(() => new Response("secure"), { cert: serverCert, key: serverKey });
   const client = Deno.createHttpClient({ caCerts: [caCert], http1: true, http2: false, poolIdleTimeout: 5000 });
@@ -267,6 +342,29 @@ Deno.test({ name: "Unix proxy: requests go over the socket with the URL's author
   } finally {
     client.close();
     await server.shutdown();
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test({ name: "Unix proxy: an https: URL goes over the socket without TLS", ignore: !unix }, async () => {
+  const dir = await Deno.makeTempDir({ prefix: "buno_client_" });
+  const path = `${dir}/s.sock`;
+  const listener = Deno.listen({ transport: "unix", path });
+  const client = Deno.createHttpClient({ proxy: { transport: "unix", path } });
+  try {
+    const served = (async () => {
+      using conn = await listener.accept();
+      const buf = new Uint8Array(4096);
+      const text = new TextDecoder().decode(buf.subarray(0, (await conn.read(buf)) ?? 0));
+      await conn.write(new TextEncoder().encode("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"));
+      return [text.split("\r\n")[0], /\r\nhost: (.*)\r\n/i.exec(text)?.[1]];
+    })();
+    const r = await fetch("https://foo.bar/x?y", { client });
+    assertEquals([await r.text(), r.url], ["ok", "https://foo.bar/x?y"]);
+    assertEquals(await served, ["GET https://foo.bar/x?y HTTP/1.1", "foo.bar"]);
+  } finally {
+    client.close();
+    listener.close();
     await Deno.remove(dir, { recursive: true });
   }
 });

@@ -4,7 +4,7 @@
 
 import { assert, assertEquals, assertRejects, assertStrictEquals, errorShape } from "./_assert.ts";
 import { isBun } from "./_child.ts";
-import { caCert, serverCert, serverKey } from "./_tls.ts";
+import { caCert, clientKey, serverCert, serverKey } from "./_tls.ts";
 
 const unix = Deno.build.os !== "windows";
 
@@ -340,6 +340,35 @@ Deno.test("TLS: https with a custom-CA client; default listen message", async ()
   `);
   assertStrictEquals(out.code, 0, out.stderr);
   assertStrictEquals(out.stderr.trim(), `Listening on https://127.0.0.1:${out.stdout.trim()}/`);
+});
+
+Deno.test("TLS: serve checks the certificate and key", async () => {
+  const pem = (label: string, body: string) => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`;
+  const shape = (cert: string, key: string) => {
+    let server: Deno.HttpServer;
+    try {
+      server = listen(() => new Response(), { cert, key } as Partial<Deno.ServeTcpOptions>);
+    } catch (e) {
+      return [(e as Error).name, (e as Error).message];
+    }
+    void server.shutdown();
+    return "ok";
+  };
+  assertEquals(shape("x", serverKey), ["InvalidData", "No certificates found in certificate data"]);
+  assertEquals(shape(serverCert, "x"), ["InvalidData", "No keys found in key data"]);
+  assertEquals(shape(pem("CERTIFICATE", "****"), serverKey), ["InvalidData", "Unable to decode certificate"]);
+  assertEquals(shape(serverCert + caCert.slice(0, 200), serverKey), ["InvalidData", "Unable to decode certificate"]);
+  assertEquals(shape(pem("CERTIFICATE", "AAAA"), serverKey), ["Error", "invalid peer certificate: BadEncoding"]);
+  assertEquals(shape(serverCert, clientKey), ["Error", "keys may not be consistent: KeyMismatch"]);
+  // What Deno takes, Bun's own parser refuses: no padding, and a second certificate that is none.
+  const odd = serverCert.replace(/=+(?=\n-----END)/, "") + pem("CERTIFICATE", "AAAA");
+  const server = listen(() => new Response("ok"), { cert: odd, key: serverKey.replace(/=+(?=\n-----END)/, "") } as Partial<Deno.ServeTcpOptions>);
+  using client = Deno.createHttpClient({ caCerts: [caCert] });
+  try {
+    assertStrictEquals(await (await fetch(`https://localhost:${port(server)}/`, { client })).text(), "ok");
+  } finally {
+    await server.shutdown();
+  }
 });
 
 Deno.test("a streaming response survives a pause past Bun's 10 s idle timeout", async () => {

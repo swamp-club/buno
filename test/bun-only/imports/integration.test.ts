@@ -9,7 +9,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   createDenoImportsPlugin,
   createDenoResolver,
@@ -413,6 +413,58 @@ describe(".wasm imports (Bun.build)", () => {
     });
     expect(r.success).toBe(false);
     expect(r.logs.map(String).join("\n")).toContain(`${join(dir, "bad.wasm")} is not a valid WebAssembly module`);
+  });
+});
+
+describe("a script imported as something else and as a module (Bun.build)", () => {
+  // Valid as a script and as JSON, so it can be imported as either.
+  const both = `["not", "json", "alone"]\n`;
+  const snippet = `import { helper } from "helper";\nexport const value: string = helper;\n`;
+  const imports = [
+    `import { value } from "snippet";`,
+    `import text from "snippet" with { type: "text" };`,
+    `import file from "snippet" with { type: "file" };`,
+    `import json from "both" with { type: "json" };`,
+    `import jsonText from "both" with { type: "text" };`,
+    `import "both";`,
+    `import relative from "./snippet.ts" with { type: "text" };`,
+    `import { value as again } from "./snippet.ts";`,
+  ];
+  const use = `const dynamic = (await import("snippet", { with: { type: "text" } })).default;\n` +
+    `console.log(JSON.stringify({ value, text, file, json, jsonText, relative, again, dynamic }));\n`;
+  const dir = tree({
+    "deno.json": { imports: { helper: "./helper.ts", snippet: "./snippet.ts", both: "./both.js" } },
+    "helper.ts": `export const helper = "helper";\n`,
+    "snippet.ts": snippet,
+    "both.js": both,
+    "module-first.ts": [...imports, use].join("\n"),
+    "module-last.ts": [...imports.toReversed(), use].join("\n"),
+  });
+
+  test.each(["module-first", "module-last"])("loads each way in one bundle (%s)", async (name) => {
+    const outdir = join(dir, `out-${name}`);
+    const r = await Bun.build({
+      entrypoints: [join(dir, `${name}.ts`)],
+      target: "bun",
+      throw: false,
+      outdir,
+      plugins: [createDenoImportsPlugin()],
+    });
+    expect(r.logs.map(String)).toEqual([]);
+    const ran = await run([join(outdir, `${name}.js`)], tmpdir());
+    expect(ran.stderr).toBe("");
+    const got = JSON.parse(ran.stdout);
+    expect(got).toEqual({
+      value: "helper",
+      text: snippet,
+      file: expect.stringMatching(/^(?:.*[\\/])?snippet-[a-z0-9]+\.ts$/),
+      json: ["not", "json", "alone"],
+      jsonText: both,
+      relative: snippet,
+      again: "helper",
+      dynamic: snippet,
+    });
+    expect(await Bun.file(join(outdir, basename(got.file))).text()).toBe(snippet);
   });
 });
 

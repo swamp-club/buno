@@ -12,7 +12,8 @@
  * and a `NetworkError` `DOMException` as `error`, then `close` with code 0;
  * one closed while connecting gets `Interrupted: operation canceled`.
  *
- * Known differences, where Bun does not report enough:
+ * Known differences, where Bun's `fetch` does not report enough (`node:https`,
+ * which `direct_tcp.ts` uses, does say why a handshake failed):
  * - After a redirect the URL is the first one, not the hop that failed, and a
  *   redirect to an invalid URL does not name it (Deno: `Invalid URL: '<url>'
  *   with base '<base>'`).
@@ -32,7 +33,7 @@
  *   keep Bun's text.
  */
 
-import { formatOsErrorMessage, Interrupted } from "../errors.ts";
+import { abortReason, formatOsErrorMessage, Interrupted } from "../errors.ts";
 
 /** Codes of a certificate whose issuer is not trusted. */
 const UNKNOWN_ISSUER = new Set([
@@ -47,11 +48,12 @@ const UNKNOWN_ISSUER = new Set([
 const TCP_CONNECT = new Set(["ECONNREFUSED", "ENETUNREACH", "ENETDOWN", "EHOSTUNREACH", "EHOSTDOWN", "ETIMEDOUT", "EADDRNOTAVAIL", "EACCES", "EINVAL"]);
 
 /**
- * Deno's text for a name that does not resolve (as `lookupError()` in
- * `net/conn.ts`, for `Deno.connect`), or `undefined` for another code.
+ * Deno's text for a name that does not resolve (also for `Deno.connect` and
+ * the listeners), or `undefined` for another code: Rust's `gai_strerror` text
+ * on POSIX; on Windows the OS error alone (WSAHOST_NOT_FOUND).
  */
-function resolverText(code: string): string | undefined {
-  if (code !== "ENOTFOUND" && code !== "EAI_AGAIN" && code !== "ENODATA") return undefined;
+export function resolverText(code: string): string | undefined {
+  if (code !== "ENOTFOUND" && code !== "EAI_NONAME" && code !== "EAI_AGAIN" && code !== "ENODATA") return undefined;
   if (process.platform === "win32") return "No such host is known. (os error 11001)";
   const text = code === "EAI_AGAIN"
     ? "Temporary failure in name resolution"
@@ -72,8 +74,9 @@ const ALERT_NAMES: Record<string, string> = {
 };
 
 /**
- * Deno's text for a failed TLS handshake (`EPROTO`) from the BoringSSL error a
- * WebSocket's `reason` ends with, or `undefined` for one it has no text for.
+ * Deno's text for a failed TLS handshake from the BoringSSL error that a
+ * WebSocket's `reason` (`EPROTO`) or an error of `node:https` ends with, or
+ * `undefined` for one it has no text for.
  */
 function handshakeText(reason: string): string | undefined {
   const alert = /:(?:SSLV3|TLSV1)_ALERT_([A-Z0-9_]+)$/.exec(reason)?.[1];
@@ -151,7 +154,8 @@ export function requestError(err: Error, url: URL, unix = false): TypeError {
   else if (code.startsWith("HPE_") || Object.hasOwn(PARSE_ERRORS, code)) detail = `(SendRequest): ${PARSE_ERRORS[code] ?? err.message}`;
   else if (code === PROXY_TUNNEL) detail = `(Connect): ${/: 407\b/.test(err.message) ? "proxy authentication required" : "unsuccessful tunnel"}`;
   else if (code === "EPROTO") detail = `(Connect): ${NOT_TLS}`;
-  else detail = `(Connect): ${protocolText(code, url) ?? err.message}`;
+  else if (code === "ERR_SOCKET_CLOSED") detail = "(Connect): tls handshake eof";
+  else detail = `(Connect): ${protocolText(code, url) ?? handshakeText(err.message) ?? err.message}`;
   const shown = new URL(url);
   shown.username = "";
   shown.password = "";
@@ -161,14 +165,52 @@ export function requestError(err: Error, url: URL, unix = false): TypeError {
   });
 }
 
+/** Bun's error, which has no `code`, for a redirect after a streaming body. */
+const BODY_NOT_REUSABLE = "Request body is a ReadableStream and cannot be replayed for this redirect";
+
 /** Deno's redirect errors, which have no `cause` (an invalid URL's in our words; see above). */
 export const REDIRECT_ERRORS = {
   TooManyRedirects: "Fetch failed: Maximum number of redirects (20) reached",
   UnexpectedRedirect: "Fetch failed: Encountered redirect while redirect mode is set to 'error'",
   UnsupportedRedirectProtocol: "Fetch failed: Can not redirect to a non HTTP(s) url",
+  RequestBodyNotReusable: "Fetch failed: Can not redeliver a streaming request body after a redirect",
   RedirectURLInvalid: "Fetch failed: Redirect to an invalid URL",
   InvalidRedirectURL: "Fetch failed: Redirect to an invalid URL",
 } as const;
+
+/** Deno's error for `url`, whose scheme it does not fetch or which names no `Blob`. */
+export function schemeError(url: URL): TypeError {
+  return new TypeError(url.protocol === "blob:" ? "Blob for the given URL not found." : `Url scheme '${url.protocol.slice(0, -1)}' not supported`);
+}
+
+/**
+ * `fetch` of a `file:` URL. Rejects with Deno's error for a method other than
+ * `GET` and for a file that cannot be opened; Bun's own `fetch` does the rest.
+ */
+export async function fetchFile(
+  native: (url: string) => Promise<Response>,
+  { href }: URL,
+  method: unknown,
+  signal: AbortSignal | null | undefined,
+): Promise<Response> {
+  if (signal?.aborted) throw abortReason(signal);
+  if (method !== "GET") throw new TypeError(`Fetching files only supports the GET method: received ${method}`);
+  const { fileURLToPath } = require("node:url") as typeof import("node:url");
+  const { constants, promises } = require("node:fs") as typeof import("node:fs");
+  let path: string | undefined;
+  try {
+    path = fileURLToPath(href);
+  } catch {
+    // Bun's `fetch` refuses it too.
+  }
+  if (path !== undefined) {
+    await promises.access(path, constants.R_OK).catch((err: NodeJS.ErrnoException) => {
+      const nul = err.code === "ERR_INVALID_ARG_VALUE";
+      throw new TypeError(`Error fetching file '${href}': ${nul ? "file name contained an unexpected NUL byte" : formatOsErrorMessage(err.code!)}`);
+    });
+  }
+  return await native(href);
+}
 
 /**
  * The error Deno's `fetch(input, init)` would reject with where Bun's rejected
@@ -179,7 +221,8 @@ export const REDIRECT_ERRORS = {
  */
 export function fetchError(err: unknown, input: string | URL | Request, init: RequestInit | undefined): unknown {
   const code = codeOf(err);
-  if (!(err instanceof Error) || code === undefined) return err;
+  if (!(err instanceof Error)) return err;
+  if (code === undefined) return err.message === BODY_NOT_REUSABLE ? new TypeError(REDIRECT_ERRORS.RequestBodyNotReusable) : err;
   if (!(err instanceof TypeError) && code !== PROXY_TUNNEL) return err;
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   if (signal?.aborted && err === signal.reason) return err;
@@ -189,10 +232,7 @@ export function fetchError(err: unknown, input: string | URL | Request, init: Re
   );
   const unsupported = code === "ERR_INVALID_ARG_VALUE" && err.message.startsWith("protocol must be ");
   if (!unsupported && !Object.hasOwn(err, "errno") && code !== PROXY_TUNNEL) return err;
-  // Bun looks up the scheme of a URL without `//` (`mailto:x`) as a host name. It does fetch `s3:` URLs.
-  if (unsupported || !["http:", "https:", "s3:"].includes(url.protocol)) {
-    return new TypeError(url.protocol === "blob:" ? "Blob for the given URL not found." : `Url scheme '${url.protocol.slice(0, -1)}' not supported`);
-  }
+  if (unsupported || !["http:", "https:", "s3:"].includes(url.protocol)) return schemeError(url);
   if (Object.hasOwn(REDIRECT_ERRORS, code)) return new TypeError(REDIRECT_ERRORS[code as keyof typeof REDIRECT_ERRORS]);
   // Bun's own `unix` option, which `globals/fetch.ts` also sets for a client's Unix proxy.
   return requestError(err, url, typeof (init as { unix?: unknown } | undefined)?.unix === "string");
