@@ -34,7 +34,9 @@ function rawServer(reply?: string | Uint8Array): RawServer {
       if (reply === undefined) continue;
       (async () => {
         await conn.read(new Uint8Array(4096));
-        if (reply) await conn.write(typeof reply === "string" ? new TextEncoder().encode(reply) : reply);
+        let rest = typeof reply === "string" ? new TextEncoder().encode(reply) : reply;
+        // One write takes only what fits in the socket's buffer.
+        while (rest.length > 0) rest = rest.subarray(await conn.write(rest));
         open.delete(conn);
         conn.close();
       })().catch(() => {});

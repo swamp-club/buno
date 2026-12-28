@@ -181,12 +181,13 @@ describe.skipIf(!linux)("child output pipes", () => {
     expect(JSON.parse(r.stdout)).toEqual([20, 1, "a\nb\n"]);
   });
 
-  test("outputSync() where the system reaps children throws an error that can be caught", async () => {
+  // bash, not sh: dash (Ubuntu's sh) does not pass an ignored SIGCHLD on.
+  test.skipIf(!Bun.which("bash"))("outputSync() where the system reaps children throws an error that can be caught", async () => {
     const code = `
       try { new Deno.Command("true").outputSync(); } catch (e) { console.log(e.message); }
       await Bun.sleep(50);
       console.log("still here");`;
-    const p = Bun.spawn(["sh", "-c", `trap '' CHLD; exec "$@"`, "sh", process.execPath, "--preload", join(repo, "src/polyfill.ts"), "-e", code], {
+    const p = Bun.spawn(["bash", "-c", `trap '' CHLD; exec "$@"`, "bash", process.execPath, "--preload", join(repo, "src/polyfill.ts"), "-e", code], {
       stdout: "pipe",
       stderr: "pipe",
     });
