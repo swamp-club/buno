@@ -157,6 +157,28 @@ test("t", async () => {
   }
 });
 
+test("mock.module() of anything else is resolved from the test, as without the preload", async () => {
+  write({
+    "mocks/dep.ts": `export const v = "real";\n`,
+    "mocks/use.ts": `export { v } from "./dep.ts";\n`,
+    "mocks/a.test.ts": `import { expect, jest, mock, test, vi } from "bun:test";
+test("t", async () => {
+  mock.module("./dep.ts", () => ({ v: "mock" }));
+  expect((await import("./use.ts")).v).toBe("mock");
+  jest.mock("./dep.ts", () => ({ v: "jest" }));
+  expect((await import("./dep.ts")).v).toBe("jest");
+  vi.mock("./dep.ts", () => ({ v: "vi" }));
+  expect((await import("./dep.ts")).v).toBe("vi");
+});
+`,
+  });
+  for (const args of [[], ["--isolate"], ["--coverage"]]) {
+    const r = await run(["test", ...args, "--no-install", "--preload", preload, "./a.test.ts"], join(root, "mocks"));
+    expect(r.stderr).toContain("1 pass");
+    expect(r.code).toBe(0);
+  }
+});
+
 describe("Bun.build", () => {
   async function build(dir: string, config: Partial<Bun.BuildConfig>): Promise<string> {
     const result = await Bun.build({

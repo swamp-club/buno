@@ -83,6 +83,17 @@ describe("Bun.build with remote modules", () => {
     expect(JSON.parse(r.stdout)).toBe(`export const dep: string = "dep";`);
   });
 
+  test("a remote script's require() of a relative path is bundled", async () => {
+    writeFileSync(join(project, "requires.ts"), `import { js } from "${server.base}/requires.js";\nconsole.log(JSON.stringify(js));\n`);
+    const result = await build("requires.ts", { remoteCacheDir });
+    expect(result.logs.map(String)).toEqual([]);
+    const file = join(out, "requires.js");
+    await Bun.write(file, await result.outputs[0]!.text());
+    const r = await run([file], out);
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toBe("js");
+  });
+
   test("cache-only works offline; a miss fails the build cleanly", async () => {
     await server.stop();
     const { output } = await bundleAndRun("offline.js", { remoteCacheDir, allowRemote: "cache-only" });

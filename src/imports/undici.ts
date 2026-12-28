@@ -127,10 +127,12 @@ export function redirectMocks(): void {
   };
   const native = mock.module;
   if (REDIRECTS in native) return;
-  const redirecting: MockModule = function (this: unknown, specifier, factory) {
-    const mocked = native.call(this, specifier, factory);
-    if (specifier !== UNDICI) return mocked;
-    mockFile = (file) => native.call(this, file, factory);
+  const redirecting: MockModule = function (specifier, factory) {
+    // Bun resolves `specifier` (`./dep.ts`) from the file of its caller. This must stay a plain call in tail position:
+    // that takes this function off the stack, so the caller is still the test. Any other call makes it this file.
+    if (specifier !== UNDICI) return native(specifier, factory);
+    const mocked = native(specifier, factory);
+    mockFile = (file) => native(file, factory);
     const all = [mocked, ...[...found].map(mockFile)];
     return all.some((m) => m instanceof Promise) ? Promise.all(all).then(() => {}) : undefined;
   };

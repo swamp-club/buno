@@ -728,9 +728,14 @@ function bundlesAsEsModule(source: string, loader: ScriptLoader): boolean {
  * throws when the bundle loads. The declaration goes at the end (a `var` is
  * hoisted), so line numbers stay, and so do a `#!` line and directives
  * (`"use client"`), which count only as the first statements.
+ *
+ * `typeof module` alone Bun gets right, and a module that asks it keeps an
+ * undeclared `module`: a bundle without any `import` or `export` may be run as
+ * CommonJS, where a `var module` at its top level is the wrapper's, not undefined.
  */
 export function withoutCommonJsGlobals(source: string, loader: ScriptLoader): string | undefined {
-  if (!/\btypeof\s*\(?\s*(?:module|exports)\b/.test(source)) return undefined;
+  const asks = (name: string) => new RegExp(`\\btypeof\\s*\\(?\\s*${name}\\b`).test(source);
+  if (!asks("exports")) return undefined;
   try {
     // Any other file Bun wraps as CommonJS, where both exist.
     if (!bundlesAsEsModule(source, loader)) return undefined;
@@ -741,7 +746,7 @@ export function withoutCommonJsGlobals(source: string, loader: ScriptLoader): st
   // One the module declares itself (`import module from …`, `function module() {}`)
   // is left alone: a `let` of that name does not parse there. (Bun's parser
   // accepts a `var` next to a function, which then throws when the bundle loads.)
-  const undeclared = ["module", "exports"].filter((name) => {
+  const undeclared = (asks("module") ? ["exports"] : ["module", "exports"]).filter((name) => {
     try {
       transpilerFor(loader).scan(withoutHashbang(declare(`let ${name};`)));
       return true;

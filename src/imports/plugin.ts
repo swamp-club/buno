@@ -550,7 +550,7 @@ function setupBuild(build: PluginBuilder & { config: Bun.BuildConfig }, given: D
         const mixed = (types.get(specifier)?.size ?? 1) > 1;
         if (type === undefined || !(mixed || isRelative(specifier))) return other;
         return then(marks(specifier, type, mixed), (marked) => (marked ? markTyped(specifier, type) : other));
-      }, { escapes: url !== undefined });
+      }, { escapes: url !== undefined, require: url !== undefined });
     return then(answered, (text) =>
       then(
         withUndici(text ?? source, loader, importer),

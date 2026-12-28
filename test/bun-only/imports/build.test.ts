@@ -170,6 +170,18 @@ describe("ES modules that ask whether they run as CommonJS (Bun.build)", () => {
     });
   });
 
+  test("keep it in a bundle that is run as CommonJS", async () => {
+    // Without an import or export the bundle is CommonJS to Bun and Node, for want of the `// @bun` of target "bun".
+    const file = join(out, "guard-main.js");
+    writeFileSync(
+      file,
+      `if (typeof module === "object" && typeof exports === "object") throw new Error("cjs");\n` +
+        `console.log(JSON.stringify(typeof module));\nexport {};\n`,
+    );
+    const code = await bundle({ entrypoints: [file], target: "node", plugins: [createDenoImportsPlugin()] });
+    expect(await runBundle("guard-main-bundle.js", code)).toBe("undefined");
+  });
+
   test("keep their directives", async () => {
     const file = join(out, "directive.js");
     writeFileSync(file, `"use client";\nexport const kind = typeof module; // esm`);

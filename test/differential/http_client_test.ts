@@ -98,6 +98,9 @@ Deno.test("a string body has a content type, unless the caller names one", async
     const own = { method: "POST", body: "b", headers: { "Content-Type": "a/b" } };
     assertEquals(await (await fetch(url, own)).json(), ["a/b", "b"]);
     assertEquals(await (await fetch(new Request(url, own), { headers: { "x-other": "1" } })).json(), [null, "b"]);
+    // Headers that can be read only once.
+    const once = { method: "POST", body: "b", headers: new Headers({ "content-type": "a/b" }).entries() as unknown as HeadersInit };
+    assertEquals(await (await fetch(url, once)).json(), ["a/b", "b"]);
   } finally {
     await server.shutdown();
   }

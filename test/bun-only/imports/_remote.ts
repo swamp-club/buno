@@ -27,6 +27,7 @@ const routes: Record<string, Route> = {
   },
   "/dep.ts": { type: "text/typescript", body: `export const dep: string = "dep";` },
   "/lib.js": { type: JS, body: `export const js = "js";` },
+  "/requires.js": { type: JS, body: `const lib = require("./lib.js");\nexport const js = lib.js;` },
   "/data.json": { type: "application/json", body: `{ "json": true }` },
   "/old/entry.ts": { redirect: "/v2/entry.ts" },
   "/old/rel.ts": { type: TS, body: `export const rel = "WRONG: resolved against the requested URL";` },

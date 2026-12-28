@@ -91,11 +91,9 @@ function isText(body: unknown): boolean {
   return body !== null && body !== undefined && typeof body !== "object" && typeof body !== "function";
 }
 
-/** The type of a body sent as text, which Bun leaves out, for `headers` without one. */
-function addTextType(headers: Headers): Headers | undefined {
-  if (headers.has("content-type")) return undefined;
-  headers.set("content-type", "text/plain;charset=UTF-8");
-  return headers;
+/** Gives `headers` without a type that of a body sent as text, which Bun leaves out. */
+function addTextType(headers: Headers): void {
+  if (!headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8");
 }
 
 /** Deno's error for a URL it cannot parse: no `code`, the input quoted, and the base when not empty. */
@@ -162,8 +160,9 @@ function makeFetch(native: Fetch): Fetch {
       const changes: Changes = {};
       if (isText(init?.body)) {
         changes.body = `${init!.body}`;
-        const headers = addTextType(new Headers(init!.headers ?? request?.headers));
-        if (headers) changes.headers = headers;
+        // Always these: `init.headers` may be an iterator, which gives its entries only once.
+        const headers = changes.headers = new Headers(init!.headers ?? request?.headers);
+        addTextType(headers);
       }
       if (request && init?.body === null) changes.body = undefined;
       if (settings && !direct) changes.session = settings.session;
