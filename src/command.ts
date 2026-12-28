@@ -418,6 +418,27 @@ function openPipes(spec: SpawnSpec): OutputPipes {
   };
 }
 
+/** What `spawn()` reads our own pipes with. */
+interface OutputReaders {
+  stdout: PipeReader | undefined;
+  stderr: PipeReader | undefined;
+}
+
+/**
+ * Made before the child is spawned: the first one in a process takes some
+ * milliseconds, and a child that exits within them would be gone before the
+ * caller has its stdin, where the first write would throw `BrokenPipe`.
+ */
+function openReaders({ stdout, stderr }: OutputPipes): OutputReaders {
+  try {
+    return { stdout: stdout && new PipeReader(stdout), stderr: stderr && new PipeReader(stderr) };
+  } catch (err) {
+    stdout?.close();
+    stderr?.close();
+    throw err;
+  }
+}
+
 function bunSpawn(p: Prepared, spec: SpawnSpec, pipes: OutputPipes = openPipes(spec)): Spawned {
   const o = p.options;
   const { stdout, stderr } = pipes;
@@ -590,6 +611,7 @@ const illegalConstructorKey = Symbol("illegalConstructorKey");
 
 interface ChildInit {
   spawned: Spawned;
+  readers: OutputReaders;
   spec: SpawnSpec;
   signal: AbortSignal | undefined;
 }
@@ -627,13 +649,12 @@ export class ChildProcess implements AsyncDisposable {
     if (key !== illegalConstructorKey || !init) {
       throw new TypeError("Illegal constructor");
     }
-    const { spawned, spec, signal } = init;
-    const { proc } = spawned;
+    const { spawned: { proc }, readers, spec, signal } = init;
     this.#proc = proc;
     this.#pid = proc.pid;
     if (spec.stdin === "piped") this.#stdin = wrapWritable(proc.stdin as Bun.FileSink);
-    if (spec.stdout === "piped") this.#stdout = this.#output(spawned, "stdout");
-    if (spec.stderr === "piped") this.#stderr = this.#output(spawned, "stderr");
+    if (spec.stdout === "piped") this.#stdout = this.#output(proc, readers, "stdout");
+    if (spec.stderr === "piped") this.#stderr = this.#output(proc, readers, "stderr");
 
     const onAbort = () => {
       try {
@@ -651,13 +672,12 @@ export class ChildProcess implements AsyncDisposable {
     });
   }
 
-  #output(spawned: Spawned, name: "stdout" | "stderr"): ReadableStreamWithCollectors {
-    const pipe = spawned[name];
+  #output(proc: Subprocess, readers: OutputReaders, name: "stdout" | "stderr"): ReadableStreamWithCollectors {
+    const reader = readers[name];
     // On Bun 1.4.5 merely materializing `Subprocess.stdout`/`stderr` refs the
     // event loop until the pipe closes, whatever `unref()` says, so they are
     // touched only when a consumer reads.
-    if (!pipe) return wrapReadable(() => (spawned.proc[name] as ReadableStream<Uint8Array>).getReader());
-    const reader = new PipeReader(pipe);
+    if (!reader) return wrapReadable(() => (proc[name] as ReadableStream<Uint8Array>).getReader());
     this.#pipes.push(reader);
     const stream = wrapReadable(() => reader);
     reader.drainAfter(stream);
@@ -725,10 +745,15 @@ function spawnChild(command: string | URL, options: CommandOptions | undefined):
     detached: !!options?.detached,
   };
   const cleanup = writeEvalScript(p);
+  let readers: OutputReaders | undefined;
   let spawned: Spawned;
   try {
-    spawned = bunSpawn(p, spec);
+    const pipes = openPipes(spec);
+    readers = openReaders(pipes);
+    spawned = bunSpawn(p, spec, pipes);
   } catch (err) {
+    void readers?.stdout?.cancel();
+    void readers?.stderr?.cancel();
     cleanup();
     throw err;
   }
@@ -737,7 +762,7 @@ function spawnChild(command: string | URL, options: CommandOptions | undefined):
     trackEvalChild(p, proc);
     proc.exited.then(cleanup, cleanup);
   }
-  return new ChildProcess(illegalConstructorKey, { spawned, spec, signal: options?.signal });
+  return new ChildProcess(illegalConstructorKey, { spawned, readers, spec, signal: options?.signal });
 }
 
 /**

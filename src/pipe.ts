@@ -159,7 +159,8 @@ const owners = new FinalizationRegistry<PipeReader>((reader) => void reader.drai
  * A web stream of Bun's holds the event loop until the output ends, whatever
  * `Subprocess.unref()` says; this holds it only while a read waits, and not
  * after `unref()`, as in Deno. For that the first one in a process loads
- * node:stream (about 7 ms); `Command#output()` and `outputSync()` do not.
+ * node:stream (about 7 ms), so make it before the child is spawned;
+ * `Command#output()` and `outputSync()` do not.
  */
 export class PipeReader {
   #stream: NativeReadable;

@@ -45,11 +45,35 @@ describe.skipIf(!linux)("child output pipes", () => {
       await check("failed");
       for (let i = 0; i < 20; i++) for (const m of ["output", "outputSync"]) { try { sh("true", { stdin: "bogus" })[m](); } catch {} }
       await check("invalid option");
+      let threw = 0;
+      const piped = { stdin: "piped", stdout: "piped", stderr: "piped" };
+      for (let i = 0; i < 20; i++) for (const c of [new Deno.Command("/no/such/command", piped), sh("true", { ...piped, stdin: "bogus" })]) { try { c.spawn(); } catch { threw++; } }
+      await check("failed spawn(), " + threw);
       for (let i = 0; i < 20; i++) sh("echo a").outputSync();
       await check("sync");
       console.log(JSON.stringify(got));`);
     expect(r.stderr).toBe("");
-    expect(JSON.parse(r.stdout)).toEqual([["output", 0], ["text", 0], ["cancel", 0], ["failed", 0], ["invalid option", 0], ["sync", 0]]);
+    expect(JSON.parse(r.stdout)).toEqual([["output", 0], ["text", 0], ["cancel", 0], ["failed", 0], ["invalid option", 0], ["failed spawn(), 40", 0], ["sync", 0]]);
+  });
+
+  // The first reader in a process takes some milliseconds. Made after the
+  // child was spawned, one that exited within them (ssh, for a host it cannot
+  // resolve) was gone before the caller had its stdin: BrokenPipe.
+  test("are being read before spawn() starts the child", async () => {
+    const r = await run(`
+      const { Readable } = require("node:stream");
+      const calls = [];
+      const { fromWeb } = Readable;
+      Readable.fromWeb = (...args) => (calls.push("reader"), fromWeb(...args));
+      const { spawn } = Bun;
+      Bun.spawn = (...args) => (calls.push("spawn"), spawn(...args));
+      const c = new Deno.Command("cat", { stdin: "piped", stdout: "piped", stderr: "piped" }).spawn();
+      const w = c.stdin.getWriter();
+      await w.write(new TextEncoder().encode("hello"));
+      await w.close();
+      console.log(JSON.stringify([calls, new TextDecoder().decode((await c.output()).stdout)]));`);
+    expect(r.stderr).toBe("");
+    expect(JSON.parse(r.stdout)).toEqual([["reader", "reader", "spawn"], "hello"]);
   });
 
   test("are closed when the child ends, though nobody has read its output yet", async () => {
